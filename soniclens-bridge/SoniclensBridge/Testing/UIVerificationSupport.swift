@@ -155,6 +155,56 @@ enum UIVerificationFixtures {
         return (points, hourlyList)
     }
 
+    /// 生成含连续 41 天空档的 90 天趋势数据（用于验证断轴折叠与铺满布局）
+    static func trendDataWithLongGap(days: Int = 90) -> (points: [TrendPoint], hourlyData: [HourlyData]) {
+        guard days > 0, let endDate = dayFormatter.date(from: referenceDateString) else {
+            return ([], [])
+        }
+
+        var points: [TrendPoint] = []
+        var hourlyList: [HourlyData] = []
+        points.reserveCapacity(days)
+        hourlyList.reserveCapacity(days)
+
+        for offset in stride(from: -(days - 1), through: 0, by: 1) {
+            guard let date = calendar.date(byAdding: .day, value: offset, to: endDate) else {
+                continue
+            }
+            let dateKey = dayFormatter.string(from: date)
+            // 最早 5 天活跃 + 中间 41 天空档（dayPos 5..<46）+ 最近 44 天活跃
+            let dayPos = offset + (days - 1)
+            let hourly: [Int: Int]
+
+            if dayPos >= 5 && dayPos < 46 {
+                hourly = [:]
+            } else if dateKey == peakDateString {
+                hourly = [
+                    0: 18, 1: 16, 2: 14, 3: 15, 4: 16,
+                    5: 17, 6: 16, 7: 16, 8: 16
+                ]
+            } else {
+                switch dayPos % 5 {
+                case 0:
+                    hourly = [13: 4, 14: 6, 17: 5, 20: 7, 22: 3]
+                case 1:
+                    hourly = [11: 3, 15: 6, 16: 8, 21: 4]
+                case 2:
+                    hourly = [12: 5, 18: 4, 19: 6, 23: 5]
+                case 3:
+                    hourly = [14: 2, 15: 4, 22: 3]
+                default:
+                    hourly = [12: 3, 19: 4]
+                }
+            }
+
+            let total = hourly.values.reduce(0, +)
+            points.append(TrendPoint(date: dateKey, count: total))
+            hourlyList.append(HourlyData(date: dateKey, hourly: hourly))
+        }
+
+        return (points, hourlyList)
+    }
+
     static func homeSnapshot(
         days: Int = 90,
         kind: UIVerificationFixtureKind = .dense

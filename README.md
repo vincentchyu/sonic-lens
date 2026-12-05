@@ -109,6 +109,18 @@ Web 后台主要用于大屏数据可视化展现、系统管理与日常运维�
 
 基于 SwiftUI 开发，深度融合 macOS 原生体验，支持毛玻璃视图体验和更完整的桌面多栏视图交互。
 
+<details open>
+<summary>v1.0.1 最新特性：正在播放流体剧场、音眸伴读与模型自由选配</summary>
+
+| | |
+| :---: | :---: |
+| <img src="static/img/1.0.1/Xnip2026-12-05_15-10-06.png" width="100%"> | <img src="static/img/1.0.1/Xnip2026-12-05_15-10-23.png" width="100%"> |
+| <img src="static/img/1.0.1/Xnip2026-12-05_15-09-15.png" width="100%"> | <img src="static/img/1.0.1/Xnip2026-12-05_15-09-40.png" width="100%"> |
+| <img src="static/img/1.0.1/Xnip2026-12-05_15-09-54.png" width="100%"> | <img src="static/img/1.0.1/Xnip2026-12-05_15-10-48.png" width="100%"> |
+| <img src="static/img/1.0.1/Xnip2026-12-05_15-09-05.png" width="100%"> | |
+
+</details>
+
 <details>
 <summary>点击展开查看 Mac 端截图展示 (平铺布局)</summary>
 
@@ -239,6 +251,21 @@ xcodegen generate
 - 如果你改了 target、scheme、Info.plist 生成配置，应该先改 `project.yml` 再重新生成工程
 
 ## 三端打包指引
+
+### Homebrew 安装 macOS 客户端（推荐）
+
+已接入 Homebrew Cask 官方 Tap 分发（支持 Apple Silicon 与 Intel 通用架构）：
+
+```bash
+brew install --cask vincentchyu/tap/soniclens-bridge
+```
+
+> 说明：由于客户端当前为开源 Ad-hoc 自签名构建，首次安装打开若被 macOS Gatekeeper 拦截，可运行以下放行命令：
+> ```bash
+> xattr -dr com.apple.quarantine "/Applications/Soniclens Bridge.app"
+> ```
+
+### 本地源码编译与打包
 
 推荐使用根目录 `Makefile` 一键代理打包或验证编译：
 

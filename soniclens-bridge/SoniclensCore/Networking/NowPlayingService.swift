@@ -10,6 +10,7 @@ final class NowPlayingService {
     var onLibraryUpdate: ((Int64) -> Void)?
     var onInsightJobUpdate: ((InsightAnalysisJob) -> Void)?
     var onRecentPlaysUpdate: (() -> Void)?
+    var onTrackLyricsUpdate: ((TrackLyricsUpdatePayload) -> Void)?
     var onConnectionStateChange: ((Bool) -> Void)?
 
     init(server: ServerConfig) {
@@ -83,6 +84,13 @@ final class NowPlayingService {
             }
             logger.debug("dispatch recent_plays_updated")
             onRecentPlaysUpdate?()
+        } else if envelope.type == "track_lyrics_updated" {
+            guard let msg = try? JSONDecoders.defaultDecoder().decode(TrackLyricsUpdatedMessage.self, from: data) else {
+                logger.error("decode track_lyrics_updated message failed")
+                return
+            }
+            logger.debug("dispatch track_lyrics_updated track=\(msg.data.track, privacy: .public) status=\(msg.data.status.rawValue, privacy: .public)")
+            onTrackLyricsUpdate?(msg.data)
         }
     }
 

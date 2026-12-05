@@ -17,27 +17,122 @@ final class TrendHeatmapSnapshotTests: XCTestCase {
             layout: .fixedWidthScrollable(cellWidth: 8),
             axisLabelStyle: .dayStride(step: 3, rotationDegrees: 42)
         )
-        XCTAssertEqual(macHeight, 316, accuracy: 0.01)
+        // 无滚动提示条时仅包含 X 轴 + 网格 + 内边距（38 + 2 + 20 + 238 = 298）
+        XCTAssertEqual(macHeight, 298, accuracy: 0.01)
+
+        let macHeightWithHint = TrendHeatmapView.preferredHeight(
+            fallbackHeight: 276,
+            layout: .fixedWidthScrollable(cellWidth: 8),
+            axisLabelStyle: .dayStride(step: 3, rotationDegrees: 42),
+            includeScrollHint: true
+        )
+        XCTAssertEqual(macHeightWithHint, 316, accuracy: 0.01)
 
         let padHeight = TrendHeatmapView.preferredHeight(
             fallbackHeight: 276,
             layout: .fixedWidthScrollable(cellWidth: 7),
             axisLabelStyle: .dayStride(step: 3, rotationDegrees: 42)
         )
-        XCTAssertEqual(padHeight, 292, accuracy: 0.01)
+        XCTAssertEqual(padHeight, 274, accuracy: 0.01)
+    }
+
+    func testTimelineGapCollapseAndFullWidthLayout() {
+        let dense = UIVerificationFixtures.trendData(days: 90, kind: .dense)
+        let denseModel = TrendHeatmapView.RenderModel(
+            hourlyData: dense.hourlyData,
+            axisLabelStyle: .dayStride(step: 3, rotationDegrees: 42)
+        )
+        XCTAssertEqual(denseModel.slots.count, 90, "最大连续空档不足 5 天时不应折叠")
+        XCTAssertTrue(denseModel.slots.allSatisfy(\.isDay))
+
+        let gapTrend = UIVerificationFixtures.trendDataWithLongGap(days: 90)
+        let gapModel = TrendHeatmapView.RenderModel(
+            hourlyData: gapTrend.hourlyData,
+            axisLabelStyle: .dayStride(step: 3, rotationDegrees: 42)
+        )
+        let collapsedGaps = gapModel.slots.compactMap { slot -> TrendHeatmapView.CollapsedGap? in
+            if case let .gap(gap) = slot { return gap }
+            return nil
+        }
+        XCTAssertEqual(collapsedGaps.count, 1, "连续 41 天空档应合并为 1 个断轴槽位")
+        XCTAssertEqual(collapsedGaps.first?.dayCount, 41)
+        XCTAssertEqual(gapModel.slots.count, 50, "90 - 41 + 1 = 50 个槽位")
+
+        let empty = UIVerificationFixtures.trendData(days: 90, kind: .empty)
+        let emptyModel = TrendHeatmapView.RenderModel(
+            hourlyData: empty.hourlyData,
+            axisLabelStyle: .dayStride(step: 3, rotationDegrees: 42)
+        )
+        XCTAssertTrue(emptyModel.slots.isEmpty)
+
+        // 全零 14 天样本：应保留全部日期格子而不折叠成单个断轴
+        let allZero14 = (0..<14).map { idx in
+            HourlyData(date: String(format: "2026-11-%02d", idx + 1), hourly: [:])
+        }
+        let allZeroModel = TrendHeatmapView.RenderModel(
+            hourlyData: allZero14,
+            axisLabelStyle: .dayStride(step: 3, rotationDegrees: 42)
+        )
+        XCTAssertEqual(allZeroModel.slots.count, 14)
+        XCTAssertTrue(allZeroModel.slots.allSatisfy(\.isDay))
+
+        // 1. 宽视口（1000pt）含 41 天空档时：方格应封顶为 11x11 正方形，余宽弹性分配给断轴带并 100% 铺满
+        let wideGapLayout = TrendTimelineLayout.compute(
+            slotGapDays: gapModel.slotGapDays,
+            availableGridWidth: 1000,
+            minCellSize: 8,
+            maxCellSize: 11,
+            cellSpacing: 2,
+            minGapWidth: 30
+        )
+        XCTAssertEqual(wideGapLayout.resolvedCellSize, 11, accuracy: 0.01)
+        XCTAssertEqual(wideGapLayout.contentWidth, 1000, accuracy: 0.01)
+        let expandedGapFrame = zip(gapModel.slots, wideGapLayout.slotFrames).first { slot, _ in
+            if case .gap = slot { return true }
+            return false
+        }?.1
+        XCTAssertNotNil(expandedGapFrame)
+        XCTAssertGreaterThan(expandedGapFrame?.width ?? 0, 64, "宽视口下断轴应进入宽态弹性展示")
+
+        // 2. 宽视口（1000pt）90 天密集无空档时：方格在 (8, 11) 区间等比正方形并严格 100% 铺满
+        let wideDenseLayout = TrendTimelineLayout.compute(
+            slotGapDays: denseModel.slotGapDays,
+            availableGridWidth: 1000,
+            minCellSize: 8,
+            maxCellSize: 11,
+            cellSpacing: 2,
+            minGapWidth: 30
+        )
+        XCTAssertGreaterThan(wideDenseLayout.resolvedCellSize, 8)
+        XCTAssertLessThan(wideDenseLayout.resolvedCellSize, 11)
+        XCTAssertEqual(wideDenseLayout.contentWidth, 1000, accuracy: 0.01)
+
+        // 3. 窄视口（420pt）时：保持 minCellSize = 8 并超出触发横向滚动
+        let narrowLayout = TrendTimelineLayout.compute(
+            slotGapDays: denseModel.slotGapDays,
+            availableGridWidth: 420,
+            minCellSize: 8,
+            maxCellSize: 11,
+            cellSpacing: 2,
+            minGapWidth: 30
+        )
+        XCTAssertEqual(narrowLayout.resolvedCellSize, 8, accuracy: 0.01)
+        XCTAssertGreaterThan(narrowLayout.contentWidth, 420)
     }
 
     func testRenderTrendHeatmapSnapshots() throws {
         let trend90 = UIVerificationFixtures.trendData(days: 90, kind: .dense)
+        let trendGap = UIVerificationFixtures.trendDataWithLongGap(days: 90)
         let trend30 = UIVerificationFixtures.trendData(days: 30, kind: .dense)
         let emptyTrend = UIVerificationFixtures.trendData(days: 90, kind: .empty)
+        let subtitle = "按日期展开 24 小时播放分布，自动折叠连续空档，完整呈现近 90 天活跃时段。"
 
         let macLightURL = try SnapshotRenderer.render(
             snapshotContainer {
                 DashboardTrendSection(
                     points: trend90.points,
                     hourlyData: trend90.hourlyData,
-                    subtitle: "按日期展开 24 小时播放分布，保持时间轴比例，可横向浏览完整 90 天。",
+                    subtitle: subtitle,
                     heatmapLayout: .fixedWidthScrollable(cellWidth: 8),
                     axisLabelStyle: .dayStride(step: 3, rotationDegrees: 42)
                 )
@@ -48,12 +143,93 @@ final class TrendHeatmapSnapshotTests: XCTestCase {
         )
         assertValidPNG(at: macLightURL)
 
+        let macWideFitLightURL = try SnapshotRenderer.render(
+            snapshotContainer {
+                DashboardTrendSection(
+                    points: trend90.points,
+                    hourlyData: trend90.hourlyData,
+                    subtitle: subtitle,
+                    heatmapLayout: .fixedWidthScrollable(cellWidth: 8),
+                    axisLabelStyle: .dayStride(step: 3, rotationDegrees: 42)
+                )
+            },
+            named: "trend_macos_wide_fit_light.png",
+            size: CGSize(width: 1100, height: 540),
+            appearance: .light
+        )
+        assertValidPNG(at: macWideFitLightURL)
+
+        let macGapLightURL = try SnapshotRenderer.render(
+            snapshotContainer {
+                DashboardTrendSection(
+                    points: trendGap.points,
+                    hourlyData: trendGap.hourlyData,
+                    subtitle: subtitle,
+                    heatmapLayout: .fixedWidthScrollable(cellWidth: 8),
+                    axisLabelStyle: .dayStride(step: 3, rotationDegrees: 42)
+                )
+            },
+            named: "trend_macos_gap_light.png",
+            size: CGSize(width: 1100, height: 540),
+            appearance: .light
+        )
+        assertValidPNG(at: macGapLightURL)
+
+        let macGapDarkURL = try SnapshotRenderer.render(
+            snapshotContainer {
+                DashboardTrendSection(
+                    points: trendGap.points,
+                    hourlyData: trendGap.hourlyData,
+                    subtitle: subtitle,
+                    heatmapLayout: .fixedWidthScrollable(cellWidth: 8),
+                    axisLabelStyle: .dayStride(step: 3, rotationDegrees: 42)
+                )
+            },
+            named: "trend_macos_gap_dark.png",
+            size: CGSize(width: 1100, height: 540),
+            appearance: .dark
+        )
+        assertValidPNG(at: macGapDarkURL)
+
+        let macGapNarrowDarkURL = try SnapshotRenderer.render(
+            snapshotContainer {
+                DashboardTrendSection(
+                    points: trendGap.points,
+                    hourlyData: trendGap.hourlyData,
+                    subtitle: subtitle,
+                    heatmapLayout: .fixedWidthScrollable(cellWidth: 8),
+                    axisLabelStyle: .dayStride(step: 3, rotationDegrees: 42)
+                )
+            },
+            named: "trend_macos_gap_narrow_dark.png",
+            size: CGSize(width: 720, height: 470),
+            appearance: .dark
+        )
+        assertValidPNG(at: macGapNarrowDarkURL)
+
+        let macGapHoverLightURL = try SnapshotRenderer.render(
+            snapshotContainer {
+                DashboardTrendSection(
+                    points: trendGap.points,
+                    hourlyData: trendGap.hourlyData,
+                    subtitle: subtitle,
+                    heatmapLayout: .fixedWidthScrollable(cellWidth: 8),
+                    axisLabelStyle: .dayStride(step: 3, rotationDegrees: 42),
+                    previewHoveredGapIndex: 0
+                )
+            },
+            named: "trend_macos_gap_hover_light.png",
+            size: CGSize(width: 1100, height: 540),
+            appearance: .light
+        )
+        assertValidPNG(at: macGapHoverLightURL)
+
         let macDarkURL = try SnapshotRenderer.render(
             snapshotContainer {
                 DashboardTrendSection(
                     points: trend90.points,
                     hourlyData: trend90.hourlyData,
-                    subtitle: "按日期展开 24 小时播放分布，保持时间轴比例，可横向浏览完整 90 天。",
+                    subtitle: subtitle,
                     heatmapLayout: .fixedWidthScrollable(cellWidth: 8),
                     axisLabelStyle: .dayStride(step: 3, rotationDegrees: 42)
                 )
@@ -70,7 +246,7 @@ final class TrendHeatmapSnapshotTests: XCTestCase {
                 DashboardTrendSection(
                     points: trend90.points,
                     hourlyData: trend90.hourlyData,
-                    subtitle: "按日期展开 24 小时播放分布，保持时间轴比例，可横向浏览完整 90 天。",
+                    subtitle: subtitle,
                     heatmapLayout: .fixedWidthScrollable(cellWidth: 8),
                     axisLabelStyle: .dayStride(step: 3, rotationDegrees: 42),
                     previewHoveredCell: (dayIndex: 27, hourIndex: 18)
@@ -88,7 +264,7 @@ final class TrendHeatmapSnapshotTests: XCTestCase {
                 DashboardTrendSection(
                     points: trend90.points,
                     hourlyData: trend90.hourlyData,
-                    subtitle: "按日期展开 24 小时播放分布，保持时间轴比例，可横向浏览完整 90 天。",
+                    subtitle: subtitle,
                     heatmapLayout: .fixedWidthScrollable(cellWidth: 8),
                     axisLabelStyle: .dayStride(step: 3, rotationDegrees: 42),
                     previewHoveredCell: (dayIndex: 0, hourIndex: 0)
@@ -133,6 +309,61 @@ final class TrendHeatmapSnapshotTests: XCTestCase {
             appearance: .dark
         )
         assertValidPNG(at: emptyDarkURL)
+
+        let pausedNowPlaying = NowPlaying(
+            artist: "钟立风",
+            album: "三里屯音乐之我的祖国",
+            track: "大海啊，故乡",
+            duration: 166,
+            position: 40,
+            positionMs: 40_000,
+            sampleRate: 44_100,
+            artwork: nil,
+            isAppleMusicFav: nil,
+            isLastFmFav: nil,
+            appleMusicState: nil,
+            lastfmState: nil,
+            favoriteState: nil,
+            trackNumber: 1,
+            discNumber: 1,
+            receivedAt: Date().addingTimeInterval(-15)
+        )
+        let playbackModel = PlaybackBarContentModel()
+        playbackModel.update(nowPlaying: pausedNowPlaying, performanceModeEnabled: false)
+
+        let homeCompactURL = try SnapshotRenderer.render(
+            snapshotContainer(padding: 20) {
+                VStack(alignment: .leading, spacing: 14) {
+                    HomeHeroSection()
+
+                    DashboardTrendSection(
+                        points: trend90.points,
+                        hourlyData: trend90.hourlyData,
+                        subtitle: subtitle,
+                        heatmapLayout: .fixedWidthScrollable(cellWidth: 8),
+                        axisLabelStyle: .dayStride(step: 3, rotationDegrees: 42)
+                    )
+
+                    Spacer(minLength: 8)
+
+                    PlaybackBarSurface(
+                        style: .regular,
+                        height: PlaybackBarView.regularHeight,
+                        performanceModeEnabled: false
+                    ) {
+                        PlaybackBarContentView(
+                            model: playbackModel,
+                            style: .regular,
+                            onActivate: {}
+                        )
+                    }
+                }
+            },
+            named: "home_macos_top_compact.png",
+            size: CGSize(width: 1080, height: 680),
+            appearance: .dark
+        )
+        assertValidPNG(at: homeCompactURL)
 
         print("UI_SNAPSHOT_OUTPUT_DIR=\(SnapshotRenderer.outputDirectory().path)")
     }

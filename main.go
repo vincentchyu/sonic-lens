@@ -36,16 +36,18 @@ func main() {
 	initPprof()
 	rootCmd := NewCommand("sonic-lens", "", "")
 	// command.SetHelpTemplate("使用-c 设置配置文件路径\n使用-m 设置true/false")
-	rootCmd.Version = "1.0.0"
+	rootCmd.Version = "1.0.1"
 	rootCmd.Args = cobra.NoArgs
 	rootCmd.PersistentPreRun = func(cmd *cobra.Command, args []string) {
 		config.InitConfig(*configFile)
 	}
 	rootCmd.RunE = func(cmd *cobra.Command, args []string) error { return initServer() }
 
+	pflags := rootCmd.PersistentFlags()
+	pflags.SortFlags = false
+	pflags.StringVarP(configFile, "config", "c", "config/config.yaml", "config file")
 	flags := rootCmd.Flags()
 	flags.SortFlags = false
-	flags.StringVarP(configFile, "config", "c", "config/config.yaml", "config file")
 	flags.BoolVarP(isMobile, "mobile", "m", false, "it a mobile")
 
 	// 注册子命令扩展入口（具体命令接入规范见 cmd/commands.go）

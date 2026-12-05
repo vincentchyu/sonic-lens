@@ -611,19 +611,42 @@ struct InsightTaggedRow: Hashable {
 }
 
 enum InsightTaggedContentParser {
+    private final class CachedSegmentsBox: NSObject {
+        let segments: [InsightTaggedSegment]?
+
+        init(segments: [InsightTaggedSegment]?) {
+            self.segments = segments
+        }
+    }
+
     private static let compiledRegex: NSRegularExpression? = {
         try? NSRegularExpression(pattern: #"<(original|translation|explain)>([\s\S]*?)<(?:/)?\1>"#, options: [.caseInsensitive])
     }()
 
+    private static let cache: NSCache<NSString, CachedSegmentsBox> = {
+        let store = NSCache<NSString, CachedSegmentsBox>()
+        store.countLimit = 256
+        return store
+    }()
+
     static func parse(_ text: String) -> [InsightTaggedSegment]? {
+        let cacheKey = text as NSString
+        if let cached = cache.object(forKey: cacheKey) {
+            return cached.segments
+        }
+
         let cleaned = text.replacingOccurrences(of: "\\n", with: "\n")
         guard let regex = compiledRegex else {
+            cache.setObject(CachedSegmentsBox(segments: nil), forKey: cacheKey)
             return nil
         }
 
         let nsText = cleaned as NSString
         let matches = regex.matches(in: cleaned, options: [], range: NSRange(location: 0, length: nsText.length))
-        guard !matches.isEmpty else { return nil }
+        guard !matches.isEmpty else {
+            cache.setObject(CachedSegmentsBox(segments: nil), forKey: cacheKey)
+            return nil
+        }
 
         var segments: [InsightTaggedSegment] = []
         var rows: [InsightTaggedRow] = []
@@ -683,6 +706,7 @@ enum InsightTaggedContentParser {
             flushRows()
         }
 
+        cache.setObject(CachedSegmentsBox(segments: segments), forKey: cacheKey)
         return segments
     }
 }

@@ -633,6 +633,8 @@
     const LYRICS_CACHE_TTL_MS = 5 * 60 * 1000;
     const INSIGHT_CACHE_TTL_MS = 5 * 60 * 1000;
     let progressDetailHideTimer = null;
+    let lyricsReconcileTimer = null;
+    let lyricsRequestSeq = 0;
 
     function formatTime(seconds) {
         const safe = Math.max(0, Math.floor(Number(seconds) || 0));
@@ -1247,6 +1249,53 @@
         updateLyricHighlight();
     }
 
+    function clearLyricsReconcileTimer() {
+        if (lyricsReconcileTimer) {
+            clearTimeout(lyricsReconcileTimer);
+            lyricsReconcileTimer = null;
+        }
+    }
+
+    function applyResolvedLyricsData(data) {
+        if (!data || !data.lyrics) {
+            renderPlain("暂无歌词");
+            currentLyricsData = null;
+            return;
+        }
+
+        if (window.SonicLRC.isSyncedLRC(data.lyrics)) {
+            currentLyricsData = parseLRC(data.lyrics);
+            if (!currentLyricsData.length) {
+                renderPlain(data.lyrics);
+                return;
+            }
+            renderLRC(currentLyricsData);
+            startLyricSync();
+        } else {
+            currentLyricsData = null;
+            renderPlain(data.lyrics);
+            if (activeLyricIndex >= 0 && lyricsLines[activeLyricIndex]) {
+                lyricsLines[activeLyricIndex].classList.remove("active");
+            }
+            activeLyricIndex = -1;
+        }
+    }
+
+    function matchesCurrentTrackForLyrics(payload) {
+        if (!currentTrackInfo || !payload) return false;
+        const normalize = function (v) { return String(v || "").trim().toLowerCase(); };
+        const curArtist = normalize(currentTrackInfo.artist);
+        const curTrack = normalize(currentTrackInfo.title || currentTrackInfo.track);
+        const msgArtist = normalize(payload.artist);
+        const msgTrack = normalize(payload.track);
+        if (!curArtist || !curTrack || curArtist !== msgArtist || curTrack !== msgTrack) {
+            return false;
+        }
+        const curAlbum = normalize(currentTrackInfo.album);
+        const msgAlbum = normalize(payload.album);
+        return !curAlbum || !msgAlbum || curAlbum === msgAlbum;
+    }
+
     async function fetchLyrics(artist, album, track, trackNumber, discNumber) {
         const key = cacheKey(artist, album, track, trackNumber, discNumber);
         const cached = lyricsCache[key];
@@ -1262,7 +1311,9 @@
         const resp = await fetch("/api/track-lyrics?" + params.toString());
         if (!resp.ok) throw new Error("获取歌词失败");
         const data = await resp.json();
-        lyricsCache[key] = {ts: Date.now(), data: data};
+        if (data && data.status !== "pending" && data.lyrics) {
+            lyricsCache[key] = {ts: Date.now(), data: data};
+        }
         return data;
     }
 
@@ -1275,6 +1326,10 @@
         const discNumber = currentTrackInfo.disc_number || 0;
         if (!artist || !track) return;
 
+        clearLyricsReconcileTimer();
+        lyricsRequestSeq += 1;
+        const requestSeq = lyricsRequestSeq;
+
         const container = document.getElementById("lyricsContainer");
         container.innerHTML = '<div class="placeholder">正在加载歌词...</div>';
 
@@ -1285,35 +1340,30 @@
                 const resp = await fetch("/api/track-lyrics?" + params.toString());
                 if (!resp.ok) throw new Error("刷新歌词失败");
                 data = await resp.json();
-                lyricsCache[cacheKey(artist, album, track, trackNumber, discNumber)] = {ts: Date.now(), data: data};
+                if (data && data.status !== "pending" && data.lyrics) {
+                    lyricsCache[cacheKey(artist, album, track, trackNumber, discNumber)] = {ts: Date.now(), data: data};
+                }
             } else {
                 data = await fetchLyrics(artist, album, track, trackNumber, discNumber);
             }
 
-            if (!data.lyrics) {
-                renderPlain("暂无歌词");
-                currentLyricsData = null;
+            if (requestSeq !== lyricsRequestSeq) return;
+
+            if (data && data.status === "pending") {
+                container.innerHTML = '<div class="placeholder">正在加载歌词...</div>';
+                lyricsReconcileTimer = setTimeout(function () {
+                    if (requestSeq === lyricsRequestSeq) {
+                        loadLyricsForCurrentTrack(false);
+                    }
+                }, 25000);
                 return;
             }
 
-            if (window.SonicLRC.isSyncedLRC(data.lyrics)) {
-                currentLyricsData = parseLRC(data.lyrics);
-                if (!currentLyricsData.length) {
-                    renderPlain(data.lyrics);
-                    return;
-                }
-                renderLRC(currentLyricsData);
-                startLyricSync();
-            } else {
-                currentLyricsData = null;
-                renderPlain(data.lyrics);
-                if (activeLyricIndex >= 0 && lyricsLines[activeLyricIndex]) {
-                    lyricsLines[activeLyricIndex].classList.remove("active");
-                }
-                activeLyricIndex = -1;
-            }
+            applyResolvedLyricsData(data);
         } catch (e) {
-            renderPlain("歌词加载失败，请稍后重试");
+            if (requestSeq === lyricsRequestSeq) {
+                renderPlain("歌词加载失败，请稍后重试");
+            }
         }
     }
 
@@ -1395,7 +1445,33 @@
                     loadLyricsForCurrentTrack(false);
                     syncInsightForCurrentTrack();
                 }
+            } else if (data.type === "track_lyrics_updated") {
+                const payload = data.data || {};
+                if (!matchesCurrentTrackForLyrics(payload)) {
+                    return;
+                }
+                clearLyricsReconcileTimer();
+                if (payload.status === "ready" && payload.lyrics) {
+                    const resolved = {
+                        lyrics: payload.lyrics,
+                        has_lrc: !!payload.has_lrc,
+                        status: "ready"
+                    };
+                    const key = cacheKey(
+                        currentTrackInfo.artist || "",
+                        currentTrackInfo.album || "",
+                        currentTrackInfo.title || currentTrackInfo.track || "",
+                        currentTrackInfo.track_number || 0,
+                        currentTrackInfo.disc_number || 0
+                    );
+                    lyricsCache[key] = {ts: Date.now(), data: resolved};
+                    applyResolvedLyricsData(resolved);
+                } else if (payload.status === "not_found" || payload.status === "failed") {
+                    renderPlain("暂无歌词");
+                    currentLyricsData = null;
+                }
             } else if (data.type === "stop") {
+                clearLyricsReconcileTimer();
                 currentTrackInfo = null;
                 currentSource = "";
                 currentPosition = 0;

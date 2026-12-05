@@ -22,9 +22,11 @@ import (
 var (
 	appleMusicSetFavorite                  = applemusic.SetFavorite
 	lastfmSetFavorite                      = lastfm.SetFavorite
+	lastfmExtendedAPIAvailable             = lastfm.IsExtendedAPIAvailable
 	modelGetTrackByIdentity                = model.GetTrackByIdentity
 	modelGetTrackByIdentityWithSubtitle    = model.GetTrackByIdentityWithSubtitle
 	modelInsertTrackPlayRecord             = model.InsertTrackPlayRecord
+	modelBatchUpdateScrobbledStatus        = model.BatchUpdateScrobbledStatus
 	modelIsDuplicateTrackPlayRecord        = model.IsDuplicateTrackPlayRecord
 	modelProcessTrackPlayRecord            = model.ProcessTrackPlayRecord
 	modelSetAppleMusicFavorite             = model.SetAppleMusicFavorite
@@ -378,8 +380,30 @@ func (s *TrackServiceImpl) SetAppleMusicFavorite(
 
 // SetLastFmFavorite 设置Last.fm喜欢状态
 func (s *TrackServiceImpl) SetLastFmFavorite(params model.SetFavoriteParams) error {
+	return s.syncLastFmFavorite(params, false)
+}
+
+func (s *TrackServiceImpl) syncLastFmFavorite(
+	params model.SetFavoriteParams,
+	skipLocalOnProRequiredFavorite bool,
+) error {
 	err := lastfmSetFavorite(params.Ctx, params.Artist, params.Track, params.IsFavorite)
 	if err != nil {
+		if lastfm.IsProRequiredError(err) {
+			log.Info(
+				params.Ctx,
+				"Last.fm 远端收藏接口受 Pro 订阅限制，已自动降级处理",
+				zap.String("artist", params.Artist),
+				zap.String("album", params.Album),
+				zap.String("track", params.Track),
+				zap.Bool("is_favorite", params.IsFavorite),
+				zap.Bool("skip_local_on_pro_required_favorite", skipLocalOnProRequiredFavorite),
+			)
+			if skipLocalOnProRequiredFavorite && params.IsFavorite {
+				return nil
+			}
+			return modelSetLastFmFavorite(params)
+		}
 		return err
 	}
 	return modelSetLastFmFavorite(params)
@@ -439,14 +463,17 @@ func (s *TrackServiceImpl) SetTrackFavorite(
 	}
 
 	var callErr error
+	appleMusicSucceeded := false
 	// Apple Music 来源维持双写：Apple + Last.fm。
 	if strings.EqualFold(source, model.TrackFavoriteEventSourceAppleMusic) {
 		if amErr := s.SetAppleMusicFavorite(params); amErr != nil {
 			callErr = errors.Join(callErr, amErr)
+		} else {
+			appleMusicSucceeded = true
 		}
 	}
-	// Last.fm 仍是系统统一收藏标记位。
-	if lfmErr := s.SetLastFmFavorite(params); lfmErr != nil {
+	// Last.fm 仍是系统统一收藏标记位；若远端因 Pro 订阅限制不可用，则按策略自动降级。
+	if lfmErr := s.syncLastFmFavorite(params, appleMusicSucceeded); lfmErr != nil {
 		callErr = errors.Join(callErr, lfmErr)
 	}
 

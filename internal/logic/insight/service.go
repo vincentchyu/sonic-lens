@@ -104,11 +104,22 @@ type Service interface {
 	GetLyrics(ctx context.Context, artist, album, track string, trackNumber, discNumber int8) (
 		*model.TrackLyrics, error,
 	)
+	// GetLyricsAsync 优先从数据库返回歌词；未命中时单飞触发后台异步抓取并在完成后广播 WebSocket 通知。
+	GetLyricsAsync(
+		ctx context.Context, artist, album, track string, trackNumber, discNumber int8, force bool,
+	) (*GetLyricsResult, error)
+}
+
+// GetLyricsResult 描述曲目歌词查询或异步触发结果。
+type GetLyricsResult struct {
+	Lyrics *model.TrackLyrics
+	Status common.TrackLyricsFetchStatus
 }
 
 type serviceImpl struct {
-	llmCache  map[string]ai.LLMProvider
-	providers []lyrics.Provider
+	llmCache          map[string]ai.LLMProvider
+	providers         []lyrics.Provider
+	lyricsCoordinator *lyricsFetchCoordinator
 }
 
 type InsightWithScore struct {
@@ -154,6 +165,7 @@ func NewService() (Service, error) {
 			lyrics.NewLrcAPIProvider(config.ConfigObj.Lyrics.LrcAPI.BaseURL, config.ConfigObj.Lyrics.LrcAPI.Token),
 			lyrics.NewMxmProvider(),
 		},
+		lyricsCoordinator: newLyricsFetchCoordinator(),
 	}, nil
 }
 
@@ -924,20 +936,41 @@ func (s *serviceImpl) getOrFetchLyrics(
 	ctx context.Context, artist, album, track string, trackNumber, discNumber int8,
 ) (string, error) {
 	// 1. 先查询歌词表
-	trackObj, _ := model.GetTrackByIdentity(ctx, artist, album, track, trackNumber, discNumber)
-	lookup := model.TrackLyricsLookup{Artist: artist, Album: album, Track: track}
-	if trackObj != nil {
-		lookup.TrackID = trackObj.ID
-	}
+	lookup := s.buildTrackLyricsLookup(ctx, artist, album, track, trackNumber, discNumber)
 	lyricsRecord, err := model.GetTrackLyricsByLookup(ctx, lookup)
 	if err == nil && lyricsRecord.LyricsOriginal != "" {
 		return lyricsRecord.LyricsOriginal, nil
 	}
 
 	// 2. 如果没有，遍历 provider 获取
+	lyricsText, source, err := s.fetchLyricsFromProviders(ctx, artist, album, track)
+	if err != nil {
+		return "", err
+	}
+
+	// 3. 保存到歌词表
+	if _, err := s.saveTrackLyrics(ctx, lookup, artist, album, track, lyricsText, source, false); err != nil {
+		log.Warn(ctx, "保存歌词失败", zap.Error(err))
+	}
+
+	return lyricsText, nil
+}
+
+func (s *serviceImpl) buildTrackLyricsLookup(
+	ctx context.Context, artist, album, track string, trackNumber, discNumber int8,
+) model.TrackLyricsLookup {
+	trackObj, _ := model.GetTrackByIdentity(ctx, artist, album, track, trackNumber, discNumber)
+	lookup := model.TrackLyricsLookup{Artist: artist, Album: album, Track: track}
+	if trackObj != nil {
+		lookup.TrackID = trackObj.ID
+	}
+	return lookup
+}
+
+func (s *serviceImpl) fetchLyricsFromProviders(
+	ctx context.Context, artist, album, track string,
+) (string, string, error) {
 	var fetchErr error
-	lyricsText := ""
-	source := ""
 	for _, p := range s.providers {
 		l, lErr := p.GetLyrics(ctx, artist, album, track)
 		if lErr != nil {
@@ -949,28 +982,46 @@ func (s *serviceImpl) getOrFetchLyrics(
 			fetchErr = lErr
 			continue
 		}
-		if l != "" {
-			lyricsText = l
-			source = p.GetName()
+		if strings.TrimSpace(l) != "" {
+			source := p.GetName()
 			log.Info(
 				ctx, "成功从 Provider 获取歌词",
 				zap.String("provider", source),
 			)
-			break
+			return l, source, nil
 		}
 	}
 
-	if lyricsText == "" {
-		if fetchErr != nil {
-			return "", fetchErr
-		}
-		return "", errors.New("lyrics not found")
+	if fetchErr != nil {
+		return "", "", fetchErr
 	}
+	return "", "", nil
+}
 
-	// 3. 保存到歌词表
-	// 简单的语言检测逻辑（实际可换为库）
+func (s *serviceImpl) saveTrackLyrics(
+	ctx context.Context,
+	lookup model.TrackLyricsLookup,
+	artist, album, track, lyricsText, source string,
+	overwriteExisting bool,
+) (*model.TrackLyrics, error) {
 	langCode := detectLanguage(lyricsText)
 	synced := lyrics.IsSyncedLRC(lyricsText)
+
+	if overwriteExisting {
+		if existing, err := model.GetTrackLyricsByLookup(ctx, lookup); err == nil && existing != nil {
+			existing.LyricsOriginal = lyricsText
+			existing.LyricsSource = source
+			existing.LangCode = langCode
+			existing.Synced = synced
+			if lookup.TrackID > 0 && existing.TrackID == 0 {
+				existing.TrackID = lookup.TrackID
+			}
+			if err := model.UpdateTrackLyrics(ctx, existing); err != nil {
+				return nil, err
+			}
+			return existing, nil
+		}
+	}
 
 	newLyrics := &model.TrackLyrics{
 		TrackID:        lookup.TrackID,
@@ -982,13 +1033,20 @@ func (s *serviceImpl) getOrFetchLyrics(
 		LangCode:       langCode,
 		Synced:         synced,
 	}
+	return model.GetOrCreateTrackLyrics(ctx, newLyrics)
+}
 
-	// 使用 GetOrCreate 避免并发冲突
-	if _, err := model.GetOrCreateTrackLyrics(ctx, newLyrics); err != nil {
-		log.Warn(ctx, "保存歌词失败", zap.Error(err))
+func (s *serviceImpl) normalizeSyncedTrackLyrics(ctx context.Context, lyricsData *model.TrackLyrics) {
+	if lyricsData == nil {
+		return
 	}
-
-	return lyricsText, nil
+	normalizedSynced := lyrics.IsSyncedLRC(lyricsData.LyricsOriginal)
+	if lyricsData.Synced != normalizedSynced {
+		lyricsData.Synced = normalizedSynced
+		if err := model.UpdateTrackLyrics(ctx, lyricsData); err != nil {
+			log.Warn(ctx, "修正歌词同步标记失败", zap.Error(err))
+		}
+	}
 }
 
 func detectLanguage(text string) string {
@@ -1374,22 +1432,14 @@ func (s *serviceImpl) GetLyrics(
 		)
 		return nil, err
 	}
-
-	trackObj, _ := model.GetTrackByIdentity(ctx, artist, album, track, trackNumber, discNumber)
-	lookup := model.TrackLyricsLookup{Artist: artist, Album: album, Track: track}
-	if trackObj != nil {
-		lookup.TrackID = trackObj.ID
+	if lyricsText == "" {
+		return nil, errors.New("lyrics not found")
 	}
 
+	lookup := s.buildTrackLyricsLookup(ctx, artist, album, track, trackNumber, discNumber)
 	lyricsData, lookupErr := model.GetTrackLyricsByLookup(ctx, lookup)
 	if lookupErr == nil {
-		normalizedSynced := lyrics.IsSyncedLRC(lyricsData.LyricsOriginal)
-		if lyricsData.Synced != normalizedSynced {
-			lyricsData.Synced = normalizedSynced
-			if err := model.UpdateTrackLyrics(ctx, lyricsData); err != nil {
-				log.Warn(ctx, "修正歌词同步标记失败", zap.Error(err))
-			}
-		}
+		s.normalizeSyncedTrackLyrics(ctx, lyricsData)
 		log.Info(
 			ctx,
 			"获取歌词完成",

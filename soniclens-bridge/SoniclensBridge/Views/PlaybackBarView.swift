@@ -2,7 +2,9 @@ import SwiftUI
 import Nuke
 import NukeUI
 import Combine
-#if !os(macOS)
+#if os(macOS)
+import AppKit
+#else
 import UIKit
 #endif
 
@@ -39,35 +41,67 @@ struct PlaybackBarView: View {
         }
         .padding(.horizontal, style == .compact ? 12 : 16)
         .padding(.bottom, style == .compact ? 8 : 10)
-        .onAppear {
-            syncContentModel()
-        }
-        .onChange(of: playbackSyncToken) { _, _ in
-            syncContentModel()
-        }
-        .onChange(of: performanceModeEnabled) { _, _ in
-            syncContentModel()
+        .background {
+            // 隔离高频 WS 心跳与 PlaybackStore 读取，避免整条毛玻璃底板随每秒进度推送重求值
+            PlaybackBarSyncBridge(
+                performanceModeEnabled: performanceModeEnabled,
+                onUpdate: { nowPlaying, perf in
+                    contentModel.update(
+                        nowPlaying: nowPlaying,
+                        performanceModeEnabled: perf
+                    )
+                }
+            )
         }
         .onDisappear {
             contentModel.stop()
         }
     }
 
+    private func activatePlaybackBar() {
+        // 注意：仅在点击回调内读取最新 PlaybackStore，不建立 body 依赖；
+        // 且不能拿去重冻结后的 contentModel.nowPlaying.receivedAt 判超时。
+        guard PlaybackBarActivationPolicy.canExpand(
+            hasActiveStoreNowPlaying: playbackStore.hasActiveNowPlaying,
+            cachedNowPlayingExists: contentModel.nowPlaying != nil,
+            cachedPlaybackState: contentModel.playbackState
+        ) else { return }
+        isExpanded = true
+    }
+}
+
+enum PlaybackBarActivationPolicy {
+    static func canExpand(
+        hasActiveStoreNowPlaying: Bool,
+        cachedNowPlayingExists: Bool,
+        cachedPlaybackState: PlaybackActivityState
+    ) -> Bool {
+        hasActiveStoreNowPlaying || (cachedNowPlayingExists && !cachedPlaybackState.isInactive)
+    }
+}
+
+private struct PlaybackBarSyncBridge: View {
+    @Environment(PlaybackStore.self) private var playbackStore
+    let performanceModeEnabled: Bool
+    let onUpdate: (NowPlaying?, Bool) -> Void
+
     private var playbackSyncToken: PlaybackProgressSyncToken {
         PlaybackProgressSyncToken(nowPlaying: playbackStore.nowPlaying)
     }
 
-    private func syncContentModel() {
-        contentModel.update(
-            nowPlaying: playbackStore.nowPlaying,
-            performanceModeEnabled: performanceModeEnabled
-        )
-    }
-
-    private func activatePlaybackBar() {
-        guard let nowPlaying = playbackStore.nowPlaying,
-              nowPlaying.playbackActivityState() != .inactive else { return }
-        isExpanded = true
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .onAppear {
+                onUpdate(playbackStore.nowPlaying, performanceModeEnabled)
+            }
+            .onChange(of: playbackSyncToken) { _, _ in
+                onUpdate(playbackStore.nowPlaying, performanceModeEnabled)
+            }
+            .onChange(of: performanceModeEnabled) { _, newValue in
+                onUpdate(playbackStore.nowPlaying, newValue)
+            }
     }
 }
 
@@ -76,25 +110,53 @@ enum PlaybackBarStyle {
     case compact
 }
 
+private struct PlaybackBarDisplaySnapshot: Equatable {
+    let artist: String
+    let album: String?
+    let track: String
+    let duration: Int?
+    let artwork: String?
+
+    init?(nowPlaying: NowPlaying?) {
+        guard let nowPlaying else { return nil }
+        self.artist = nowPlaying.artist
+        self.album = nowPlaying.album
+        self.track = nowPlaying.track
+        self.duration = nowPlaying.duration
+        self.artwork = nowPlaying.artwork
+    }
+}
+
 @MainActor
 final class PlaybackBarContentModel: ObservableObject {
     @Published private(set) var nowPlaying: NowPlaying?
     @Published private(set) var performanceModeEnabled: Bool = false
+    @Published private(set) var playbackState: PlaybackActivityState = .inactive
 
     fileprivate let progressModel = PlaybackBarProgressModel()
     private var lastIdentity: String = ""
-    private var progressObservation: AnyCancellable?
+    private var lastDisplaySnapshot: PlaybackBarDisplaySnapshot?
 
     init() {
-        // 转发内层进度对象的更新，确保 minibar 会随着本地定时器持续刷新。
-        progressObservation = progressModel.objectWillChange.sink { [weak self] _ in
-            self?.objectWillChange.send()
+        // 仅在活动状态切换（active/pausedStale/inactive）时更新低频态，绝不把每秒进度跳变转发给整条毛玻璃底板
+        progressModel.onPlaybackStateChange = { [weak self] nextState in
+            guard let self, self.playbackState != nextState else { return }
+            self.playbackState = nextState
         }
     }
 
     func update(nowPlaying: NowPlaying?, performanceModeEnabled: Bool) {
-        self.performanceModeEnabled = performanceModeEnabled
-        self.nowPlaying = nowPlaying
+        if self.performanceModeEnabled != performanceModeEnabled {
+            self.performanceModeEnabled = performanceModeEnabled
+        }
+
+        let nextSnapshot = PlaybackBarDisplaySnapshot(nowPlaying: nowPlaying)
+        if nextSnapshot != lastDisplaySnapshot {
+            lastDisplaySnapshot = nextSnapshot
+            self.nowPlaying = nowPlaying
+        } else if (nowPlaying == nil) != (self.nowPlaying == nil) {
+            self.nowPlaying = nowPlaying
+        }
 
         let identity = Self.playbackIdentity(for: nowPlaying)
         defer { lastIdentity = identity }
@@ -142,7 +204,7 @@ struct PlaybackBarContentView: View {
         VStack(spacing: style == .compact ? 7 : 8) {
             playbackContent(
                 nowPlaying: model.nowPlaying,
-                playbackState: model.progressModel.playbackState
+                playbackState: model.playbackState
             )
         }
         .padding(.horizontal, style == .compact ? 14 : 18)
@@ -156,29 +218,6 @@ struct PlaybackBarContentView: View {
         )
         .onTapGesture(perform: onActivate)
         .accessibilityElement(children: .combine)
-    }
-
-    private var progressValue: Double {
-        guard let duration = model.nowPlaying?.duration,
-              duration > 0 else {
-            return 0
-        }
-        return min(max(model.progressModel.currentTime / Double(duration), 0), 1)
-    }
-
-    private var currentTimeText: String {
-        formatTime(model.progressModel.currentTime)
-    }
-
-    private var durationText: String {
-        formatTime(Double(model.nowPlaying?.duration ?? 0))
-    }
-
-    private func formatTime(_ seconds: Double) -> String {
-        let totalSeconds = max(Int(seconds.rounded(.down)), 0)
-        let minutes = totalSeconds / 60
-        let remainingSeconds = totalSeconds % 60
-        return String(format: "%d:%02d", minutes, remainingSeconds)
     }
 
     @ViewBuilder
@@ -215,29 +254,19 @@ struct PlaybackBarContentView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-
-                if let bannerText = playbackState.bannerText {
-                    PlaybackStatusBanner(text: bannerText)
-                        .padding(.top, 4)
-                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+
+            if let bannerText = playbackState.bannerText {
+                PlaybackStatusBanner(text: bannerText)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
         }
 
-        HStack(spacing: 10) {
-            Text(currentTimeText)
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .frame(width: 36, alignment: .leading)
-
-            ProgressBarView(progress: progressValue)
-                .frame(maxWidth: .infinity)
-
-            Text(durationText)
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .frame(width: 36, alignment: .trailing)
-        }
+        PlaybackBarProgressSection(
+            progressModel: model.progressModel,
+            duration: nowPlaying?.duration ?? 0
+        )
     }
 
     @ViewBuilder
@@ -272,7 +301,7 @@ struct PlaybackBarSurface<Content: View>: View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let borderColor: Color = {
             if colorScheme == .dark {
-                return Color.black.opacity(performanceModeEnabled ? 0.22 : 0.30)
+                return Color.white.opacity(performanceModeEnabled ? 0.10 : 0.14)
             }
 
             return SonicTheme.glassBorder.opacity(performanceModeEnabled ? 0.50 : 0.75)
@@ -281,32 +310,326 @@ struct PlaybackBarSurface<Content: View>: View {
         content()
             .frame(height: height)
             .frame(maxWidth: .infinity)
-            .background {
-                if performanceModeEnabled {
+            .modifier(
+                MacOSOrFallbackSurfaceModifier(
+                    shape: shape,
+                    cornerRadius: cornerRadius,
+                    borderColor: borderColor,
+                    performanceModeEnabled: performanceModeEnabled,
+                    colorScheme: colorScheme
+                )
+            )
+    }
+}
+
+private struct MacOSOrFallbackSurfaceModifier: ViewModifier {
+    let shape: RoundedRectangle
+    let cornerRadius: CGFloat
+    let borderColor: Color
+    let performanceModeEnabled: Bool
+    let colorScheme: ColorScheme
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if performanceModeEnabled {
+            content
+                .clipShape(shape)
+                .background {
                     shape
                         .fill(SonicTheme.card.opacity(0.92))
-                } else {
+                        .shadow(color: Color.black.opacity(0.03), radius: 6, x: 0, y: 2)
+                }
+                .overlay(shape.stroke(borderColor, lineWidth: 1))
+        } else {
+            #if os(macOS)
+            if #available(macOS 26.0, *) {
+                content
+                    .background(
+                        MacHardwareShadowBackdrop(
+                            cornerRadius: cornerRadius,
+                            radius: 14,
+                            yOffset: 5,
+                            opacity: 0.16
+                        )
+                    )
+                    .glassEffect(
+                        .regular
+                            .tint(colorScheme == .dark ? Color.black.opacity(0.24) : Color.white.opacity(0.18))
+                            .interactive(),
+                        in: .rect(cornerRadius: cornerRadius)
+                    )
+            } else {
+                content
+                    .background(
+                        MacPlaybackBarBackdropView(
+                            cornerRadius: cornerRadius,
+                            colorScheme: colorScheme
+                        )
+                    )
+            }
+            #else
+            content
+                .background {
                     PlaybackBackdropBlur()
                         .clipShape(shape)
                         .overlay {
                             shape
-                                .fill(Color.white.opacity(0.08))
+                                .fill(colorScheme == .dark ? Color.black.opacity(0.24) : Color.white.opacity(0.08))
                         }
                 }
-            }
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .stroke(borderColor, lineWidth: 1)
-            )
-            .clipShape(shape)
-            .shadow(
-                color: Color.black.opacity(performanceModeEnabled ? 0.03 : 0.06),
-                radius: performanceModeEnabled ? 6 : 10,
-                x: 0,
-                y: performanceModeEnabled ? 2 : 4
-            )
+                .overlay(shape.stroke(borderColor, lineWidth: 1))
+                .clipShape(shape)
+                .shadow(color: Color.black.opacity(0.10), radius: 10, x: 0, y: 4)
+            #endif
+        }
     }
 }
+
+#if os(macOS)
+private struct MacHardwareShadowBackdrop: NSViewRepresentable {
+    let cornerRadius: CGFloat
+    let radius: CGFloat
+    let yOffset: CGFloat
+    let opacity: CGFloat
+
+    func makeNSView(context: Context) -> MacHardwareShadowView {
+        let view = MacHardwareShadowView(frame: .zero)
+        view.configure(cornerRadius: cornerRadius, radius: radius, yOffset: yOffset, opacity: opacity)
+        return view
+    }
+
+    func updateNSView(_ nsView: MacHardwareShadowView, context: Context) {
+        nsView.configure(cornerRadius: cornerRadius, radius: radius, yOffset: yOffset, opacity: opacity)
+    }
+}
+
+private final class MacHardwareShadowView: NSView {
+    private var cornerRadius: CGFloat = 18
+    private var lastShadowBounds: CGRect = .zero
+    private var lastShadowCornerRadius: CGFloat = -1
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = false
+        layer?.backgroundColor = NSColor.clear.cgColor
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    func configure(cornerRadius: CGFloat, radius: CGFloat, yOffset: CGFloat, opacity: CGFloat) {
+        let needsShadowPath = self.cornerRadius != cornerRadius
+        self.cornerRadius = cornerRadius
+        layer?.shadowColor = NSColor.black.withAlphaComponent(opacity).cgColor
+        layer?.shadowOpacity = 1
+        layer?.shadowRadius = radius
+        layer?.shadowOffset = CGSize(width: 0, height: -yOffset)
+        if needsShadowPath {
+            updateShadowPathIfNeeded(force: true)
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        updateShadowPathIfNeeded(force: false)
+    }
+
+    private func updateShadowPathIfNeeded(force: Bool) {
+        guard let layer else { return }
+        if bounds.isEmpty {
+            if lastShadowBounds != .zero {
+                lastShadowBounds = .zero
+                layer.shadowPath = nil
+            }
+            return
+        }
+        guard force || bounds != lastShadowBounds || cornerRadius != lastShadowCornerRadius else {
+            return
+        }
+        lastShadowBounds = bounds
+        lastShadowCornerRadius = cornerRadius
+        layer.shadowPath = CGPath(
+            roundedRect: bounds,
+            cornerWidth: cornerRadius,
+            cornerHeight: cornerRadius,
+            transform: nil
+        )
+    }
+}
+
+private struct MacPlaybackBarBackdropView: NSViewRepresentable {
+    let cornerRadius: CGFloat
+    let colorScheme: ColorScheme
+
+    func makeNSView(context: Context) -> MacPlaybackBarBackdropHostView {
+        let view = MacPlaybackBarBackdropHostView(frame: .zero)
+        view.configure(cornerRadius: cornerRadius, colorScheme: colorScheme)
+        return view
+    }
+
+    func updateNSView(_ nsView: MacPlaybackBarBackdropHostView, context: Context) {
+        nsView.configure(cornerRadius: cornerRadius, colorScheme: colorScheme)
+    }
+}
+
+private final class MacPlaybackBarBackdropHostView: NSView {
+    private let effectView = NSVisualEffectView()
+    private let tintOverlayView = NSView()
+    private var cornerRadius: CGFloat = 18
+    private var colorScheme: ColorScheme = .dark
+    private var lastShadowBounds: CGRect = .zero
+    private var lastShadowCornerRadius: CGFloat = -1
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        commonInit()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    private func commonInit() {
+        wantsLayer = true
+        layer?.masksToBounds = false
+        layer?.shadowColor = NSColor.black.withAlphaComponent(0.14).cgColor
+        layer?.shadowOpacity = 1
+        layer?.shadowRadius = 12
+        // 向下投影需使用负值 Y 偏移
+        layer?.shadowOffset = CGSize(width: 0, height: -4)
+
+        effectView.translatesAutoresizingMaskIntoConstraints = false
+        effectView.blendingMode = .withinWindow
+        effectView.material = .popover
+        effectView.state = .active
+
+        tintOverlayView.translatesAutoresizingMaskIntoConstraints = false
+        tintOverlayView.wantsLayer = true
+        tintOverlayView.layer?.cornerCurve = .continuous
+        tintOverlayView.layer?.masksToBounds = true
+        tintOverlayView.layer?.borderWidth = 1
+
+        addSubview(effectView)
+        addSubview(tintOverlayView)
+
+        NSLayoutConstraint.activate([
+            effectView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            effectView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            effectView.topAnchor.constraint(equalTo: topAnchor),
+            effectView.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            tintOverlayView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            tintOverlayView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            tintOverlayView.topAnchor.constraint(equalTo: topAnchor),
+            tintOverlayView.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+    }
+
+    func configure(cornerRadius: CGFloat, colorScheme: ColorScheme) {
+        let needsCornerUpdate = self.cornerRadius != cornerRadius
+        let needsAppearanceUpdate = self.colorScheme != colorScheme || appearance == nil
+
+        self.cornerRadius = cornerRadius
+        self.colorScheme = colorScheme
+
+        let targetAppearanceName: NSAppearance.Name = colorScheme == .dark ? .darkAqua : .aqua
+        if appearance?.name != targetAppearanceName {
+            appearance = NSAppearance(named: targetAppearanceName)
+        }
+
+        if needsCornerUpdate {
+            effectView.maskImage = Self.roundedMaskImage(cornerRadius: cornerRadius)
+            tintOverlayView.layer?.cornerRadius = cornerRadius
+            updateShadowPathIfNeeded(force: true)
+        }
+        if needsAppearanceUpdate || needsCornerUpdate {
+            applyChrome()
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyChrome()
+    }
+
+    override func layout() {
+        super.layout()
+        updateShadowPathIfNeeded(force: false)
+    }
+
+    private func applyChrome() {
+        let isDark = colorScheme == .dark
+        if effectView.maskImage == nil {
+            effectView.maskImage = Self.roundedMaskImage(cornerRadius: cornerRadius)
+        }
+        tintOverlayView.layer?.cornerRadius = cornerRadius
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            if isDark {
+                tintOverlayView.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.18).cgColor
+                tintOverlayView.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
+            } else {
+                tintOverlayView.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.32).cgColor
+                tintOverlayView.layer?.borderColor = SonicTheme.glassBorderPlatformColor.withAlphaComponent(0.75).cgColor
+            }
+        }
+    }
+
+    private static func roundedMaskImage(cornerRadius: CGFloat) -> NSImage {
+        let edge = cornerRadius * 2 + 2
+        let size = NSSize(width: edge, height: edge)
+        let image = NSImage(size: size, flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius).fill()
+            return true
+        }
+        image.capInsets = NSEdgeInsets(top: cornerRadius, left: cornerRadius, bottom: cornerRadius, right: cornerRadius)
+        image.resizingMode = .stretch
+        return image
+    }
+
+    private func updateShadowPathIfNeeded(force: Bool) {
+        guard let layer else { return }
+        if bounds.isEmpty {
+            if lastShadowBounds != .zero {
+                lastShadowBounds = .zero
+                layer.shadowPath = nil
+            }
+            return
+        }
+        guard force || bounds != lastShadowBounds || cornerRadius != lastShadowCornerRadius else {
+            return
+        }
+        lastShadowBounds = bounds
+        lastShadowCornerRadius = cornerRadius
+        layer.shadowPath = CGPath(
+            roundedRect: bounds,
+            cornerWidth: cornerRadius,
+            cornerHeight: cornerRadius,
+            transform: nil
+        )
+    }
+}
+#endif
 
 private struct PlaybackBackdropBlur: View {
     var body: some View {
@@ -365,8 +688,8 @@ struct PlaybackArtworkView: View {
     }
 }
 
-struct ArtworkSquareView: View {
-    enum SurfaceStyle {
+struct ArtworkSquareView: View, Equatable {
+    enum SurfaceStyle: Equatable {
         case subtle
         case vivid
     }
@@ -377,10 +700,35 @@ struct ArtworkSquareView: View {
     let cornerRadius: CGFloat
     var style: SurfaceStyle = .vivid
 
+    static func == (lhs: ArtworkSquareView, rhs: ArtworkSquareView) -> Bool {
+        lhs.artworkURL == rhs.artworkURL &&
+        lhs.fallbackTitle == rhs.fallbackTitle &&
+        lhs.size == rhs.size &&
+        lhs.cornerRadius == rhs.cornerRadius &&
+        lhs.style == rhs.style
+    }
+
+    private var resolvedRequest: ImageRequest? {
+        guard let artworkURL, let url = URL(string: artworkURL) else {
+            return nil
+        }
+        return ImageRequest(
+            url: url,
+            processors: [
+                ImageProcessors.Resize(
+                    size: CGSize(width: size, height: size),
+                    unit: .points,
+                    contentMode: .aspectFill,
+                    crop: true
+                )
+            ]
+        )
+    }
+
     var body: some View {
         Group {
-            if let artworkURL, let url = URL(string: artworkURL) {
-                LazyImage(url: url) { state in
+            if let resolvedRequest {
+                LazyImage(request: resolvedRequest) { state in
                     if let image = state.image {
                         image
                             .resizable()
@@ -389,14 +737,6 @@ struct ArtworkSquareView: View {
                         placeholder
                     }
                 }
-                .processors([
-                    ImageProcessors.Resize(
-                        size: CGSize(width: size, height: size),
-                        unit: .points,
-                        contentMode: .aspectFill,
-                        crop: true
-                    )
-                ])
                 .onDisappear(.cancel)
             } else {
                 placeholder
@@ -496,20 +836,53 @@ struct ControlButton: View {
     }
 }
 
+private struct PlaybackBarProgressSection: View {
+    @ObservedObject var progressModel: PlaybackBarProgressModel
+    let duration: Int
+
+    private var progressValue: Double {
+        guard duration > 0 else { return 0 }
+        return min(max(progressModel.currentTime / Double(duration), 0), 1)
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(formatTime(progressModel.currentTime))
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 36, alignment: .leading)
+
+            ProgressBarView(progress: progressValue)
+                .frame(maxWidth: .infinity)
+
+            Text(formatTime(Double(duration)))
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(width: 36, alignment: .trailing)
+        }
+    }
+
+    private func formatTime(_ seconds: Double) -> String {
+        let totalSeconds = max(Int(seconds.rounded(.down)), 0)
+        let minutes = totalSeconds / 60
+        let remainingSeconds = totalSeconds % 60
+        return String(format: "%d:%02d", minutes, remainingSeconds)
+    }
+}
+
 struct ProgressBarView: View {
     let progress: Double
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(SonicTheme.progressTrack)
+        Capsule()
+            .fill(SonicTheme.progressTrack)
+            .overlay {
                 Capsule()
                     .fill(SonicTheme.progressFill)
-                    .frame(width: geo.size.width * max(0.02, progress))
+                    .scaleEffect(x: max(0.02, min(progress, 1.0)), y: 1, anchor: .leading)
             }
-        }
-        .frame(height: 6)
+            .clipShape(Capsule())
+            .frame(height: 6)
     }
 }
 
@@ -517,6 +890,7 @@ struct ProgressBarView: View {
 fileprivate final class PlaybackBarProgressModel: ObservableObject {
     @Published var currentTime: TimeInterval = 0
     @Published var playbackState: PlaybackActivityState = .inactive
+    var onPlaybackStateChange: ((PlaybackActivityState) -> Void)?
 
     private var timer: Timer?
     private var anchorDate: Date?
@@ -529,23 +903,25 @@ fileprivate final class PlaybackBarProgressModel: ObservableObject {
         anchorTime = startTime
         anchorDate = Date()
         lastSyncDate = receivedAt
-        playbackState = activityState(for: receivedAt)
+        updatePlaybackState(activityState(for: receivedAt))
         currentTime = startTime
 
-        timer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.tick()
             }
         }
-        timer?.tolerance = 0.12
+        timer?.tolerance = 0.15
     }
 
     func stop() {
         invalidateTimer()
         anchorDate = nil
         lastSyncDate = nil
-        playbackState = .inactive
-        currentTime = 0
+        updatePlaybackState(.inactive)
+        if currentTime != 0 {
+            currentTime = 0
+        }
     }
 
     func sync(position: Int?, positionMs: Int?, receivedAt: Date = Date()) {
@@ -555,28 +931,60 @@ fileprivate final class PlaybackBarProgressModel: ObservableObject {
             return
         }
 
-        playbackState = activityState(for: receivedAt)
+        let prevState = playbackState
+        let nextState = activityState(for: receivedAt)
+        updatePlaybackState(nextState)
         let incoming = resolvedTime(position: position, positionMs: positionMs)
-        if abs(incoming - currentTime) > 0.35 {
+        let now = Date()
+        let expectedTime: TimeInterval
+        if let anchorDate, prevState == .active {
+            expectedTime = anchorTime + now.timeIntervalSince(anchorDate)
+        } else {
+            expectedTime = currentTime
+        }
+        if prevState != nextState || abs(incoming - expectedTime) > 0.6 {
             anchorTime = incoming
-            anchorDate = Date()
+            anchorDate = now
             currentTime = incoming
         }
     }
 
     private func tick() {
         guard let anchorDate, let lastSyncDate else { return }
-        let silence = Date().timeIntervalSince(lastSyncDate)
+        let now = Date()
+        let silence = now.timeIntervalSince(lastSyncDate)
         if silence >= NowPlaying.inactiveTimeout {
             stop()
             return
         }
         if silence >= NowPlaying.pauseStaleTimeout {
-            playbackState = .pausedStale
+            if playbackState != .pausedStale {
+                let frozen = anchorTime + now.timeIntervalSince(anchorDate)
+                self.anchorTime = frozen
+                self.anchorDate = now
+                currentTime = frozen
+                updatePlaybackState(.pausedStale)
+            }
             return
         }
-        playbackState = .active
-        currentTime = anchorTime + Date().timeIntervalSince(anchorDate)
+        let prevState = playbackState
+        updatePlaybackState(.active)
+        if prevState != .active {
+            self.anchorTime = currentTime
+            self.anchorDate = now
+            return
+        }
+        let nextTime = anchorTime + now.timeIntervalSince(anchorDate)
+        // 仅在整秒切换时更新，将进度区刷新降至 1Hz
+        if Int(nextTime.rounded(.down)) != Int(currentTime.rounded(.down)) {
+            currentTime = nextTime
+        }
+    }
+
+    private func updatePlaybackState(_ nextState: PlaybackActivityState) {
+        guard playbackState != nextState else { return }
+        playbackState = nextState
+        onPlaybackStateChange?(nextState)
     }
 
     private func invalidateTimer() {

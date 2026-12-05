@@ -1,6 +1,7 @@
 #if os(macOS)
 import SwiftUI
 import AppKit
+import Observation
 
 @MainActor
 final class PlaybackBarWindowOverlayController {
@@ -122,6 +123,7 @@ private final class PlaybackBarWindowOverlayView: NSView {
     private let model: PlaybackBarContentModel
     private let activationRelay = PlaybackBarActivationRelay()
     private let glassView = NSVisualEffectView()
+    private let tintView = NSView()
     private let fallbackView = NSView()
     private let hostingView: NSHostingView<PlaybackBarWindowOverlayRootView>
     private var heightConstraint: NSLayoutConstraint?
@@ -165,7 +167,8 @@ private final class PlaybackBarWindowOverlayView: NSView {
         ? PlaybackBarView.compactHeight
         : PlaybackBarView.regularHeight
 
-        glassView.isHidden = performanceModeEnabled
+        glassView.isHidden = true
+        tintView.isHidden = performanceModeEnabled
         fallbackView.isHidden = !performanceModeEnabled
         applySurfaceChrome(performanceModeEnabled: performanceModeEnabled)
         updateCornerRadius(for: style)
@@ -177,18 +180,23 @@ private final class PlaybackBarWindowOverlayView: NSView {
 
     private func commonInit() {
         wantsLayer = true
-        layer?.shadowColor = NSColor.black.withAlphaComponent(0.08).cgColor
+        layer?.shadowColor = NSColor.black.withAlphaComponent(0.14).cgColor
         layer?.shadowOpacity = 1
-        layer?.shadowRadius = 10
+        layer?.shadowRadius = 12
         layer?.shadowOffset = CGSize(width: 0, height: 4)
 
         glassView.translatesAutoresizingMaskIntoConstraints = false
-        glassView.blendingMode = .behindWindow
-        glassView.material = .hudWindow
+        glassView.blendingMode = .withinWindow
+        glassView.material = .headerView
         glassView.state = .active
         glassView.isEmphasized = false
         glassView.wantsLayer = true
         glassView.layer?.masksToBounds = true
+        glassView.isHidden = true
+
+        tintView.translatesAutoresizingMaskIntoConstraints = false
+        tintView.wantsLayer = true
+        tintView.layer?.masksToBounds = true
 
         fallbackView.translatesAutoresizingMaskIntoConstraints = false
         fallbackView.wantsLayer = true
@@ -200,6 +208,7 @@ private final class PlaybackBarWindowOverlayView: NSView {
         hostingView.layer?.backgroundColor = NSColor.clear.cgColor
 
         addSubview(glassView)
+        addSubview(tintView)
         addSubview(fallbackView)
         addSubview(hostingView)
 
@@ -211,6 +220,11 @@ private final class PlaybackBarWindowOverlayView: NSView {
             glassView.trailingAnchor.constraint(equalTo: trailingAnchor),
             glassView.topAnchor.constraint(equalTo: topAnchor),
             glassView.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            tintView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            tintView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            tintView.topAnchor.constraint(equalTo: topAnchor),
+            tintView.bottomAnchor.constraint(equalTo: bottomAnchor),
 
             fallbackView.leadingAnchor.constraint(equalTo: leadingAnchor),
             fallbackView.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -227,21 +241,30 @@ private final class PlaybackBarWindowOverlayView: NSView {
         applySurfaceChrome(performanceModeEnabled: false)
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applySurfaceChrome(performanceModeEnabled: !fallbackView.isHidden)
+    }
+
     private func applySurfaceChrome(performanceModeEnabled: Bool) {
+        let dark = isDarkAppearance
+        glassView.blendingMode = .withinWindow
+        glassView.material = .headerView
+
         let borderWidth: CGFloat = performanceModeEnabled ? 0.5 : 0.75
         let borderColor = surfaceBorderColor(
             performanceModeEnabled: performanceModeEnabled,
-            isDarkAppearance: isDarkAppearance
+            isDarkAppearance: dark
         ).cgColor
         let fillColor = surfaceFillColor(
             performanceModeEnabled: performanceModeEnabled,
-            isDarkAppearance: isDarkAppearance
+            isDarkAppearance: dark
         ).cgColor
-        let glassTintColor = glassOverlayColor(isDarkAppearance: isDarkAppearance).cgColor
+        let glassTintColor = glassOverlayColor(isDarkAppearance: dark).cgColor
 
-        glassView.layer?.backgroundColor = glassTintColor
-        glassView.layer?.borderWidth = borderWidth
-        glassView.layer?.borderColor = borderColor
+        tintView.layer?.backgroundColor = glassTintColor
+        tintView.layer?.borderWidth = borderWidth
+        tintView.layer?.borderColor = borderColor
 
         fallbackView.layer?.backgroundColor = fillColor
         fallbackView.layer?.borderWidth = borderWidth
@@ -250,9 +273,9 @@ private final class PlaybackBarWindowOverlayView: NSView {
 
     private func glassOverlayColor(isDarkAppearance: Bool) -> PlatformColor {
         if isDarkAppearance {
-            return PlatformColor.sonicWhite(0.08, alpha: 0.44)
+            return NSColor(calibratedRed: 0.09, green: 0.10, blue: 0.13, alpha: 0.90)
         }
-        return PlatformColor.sonicWhite(1.0, alpha: 0.56)
+        return NSColor(calibratedWhite: 0.98, alpha: 0.92)
     }
 
     private func surfaceBorderColor(
@@ -260,11 +283,11 @@ private final class PlaybackBarWindowOverlayView: NSView {
         isDarkAppearance: Bool
     ) -> PlatformColor {
         if isDarkAppearance {
-            return PlatformColor.black.withAlphaComponent(performanceModeEnabled ? 0.16 : 0.24)
+            return PlatformColor.sonicWhite(1.0, alpha: performanceModeEnabled ? 0.10 : 0.16)
         }
 
         return PlatformColor
-            .sonicWhite(1.0, alpha: performanceModeEnabled ? 0.42 : 0.66)
+            .sonicWhite(1.0, alpha: performanceModeEnabled ? 0.42 : 0.70)
     }
 
     private func surfaceFillColor(
@@ -287,6 +310,7 @@ private final class PlaybackBarWindowOverlayView: NSView {
     private func updateCornerRadius(for style: PlaybackBarStyle) {
         let cornerRadius = style == .compact ? 16.0 : 18.0
         glassView.layer?.cornerRadius = cornerRadius
+        tintView.layer?.cornerRadius = cornerRadius
         fallbackView.layer?.cornerRadius = cornerRadius
         updateShadowPath()
     }
@@ -380,6 +404,10 @@ final class NowPlayingWindowOverlayController {
     private weak var window: NSWindow?
     private weak var hostView: NSView?
     private var overlayView: NowPlayingWindowOverlayView?
+    private var overlayConstraints: [NSLayoutConstraint] = []
+    private var fullScreenObservers: [NSObjectProtocol] = []
+    private var isOverlayVisible: Bool = false
+    private var savedToolbarVisibility: Bool?
     private var lastRenderState: NowPlayingWindowOverlayRenderState?
 
     func attach(to window: NSWindow?) {
@@ -395,57 +423,149 @@ final class NowPlayingWindowOverlayController {
         overlayView.translatesAutoresizingMaskIntoConstraints = false
         hostView.addSubview(overlayView, positioned: .above, relativeTo: nil)
 
-        NSLayoutConstraint.activate([
+        let constraints = [
             overlayView.leadingAnchor.constraint(equalTo: hostView.leadingAnchor),
             overlayView.trailingAnchor.constraint(equalTo: hostView.trailingAnchor),
             overlayView.topAnchor.constraint(equalTo: hostView.topAnchor),
             overlayView.bottomAnchor.constraint(equalTo: hostView.bottomAnchor)
-        ])
-
+        ]
+        NSLayoutConstraint.activate(constraints)
+        self.overlayConstraints = constraints
         self.overlayView = overlayView
+
+        registerFullScreenObservers(for: window)
     }
 
     func update(
-        nowPlaying: NowPlaying?,
+        hasActiveNowPlaying: Bool,
+        nowPlayingProvider: () -> NowPlaying?,
         appStore: AppStore,
         playbackStore: PlaybackStore,
+        performanceModeEnabled: Bool,
         isVisible: Bool,
         onClose: @escaping () -> Void
     ) {
+        isOverlayVisible = isVisible
         let state = NowPlayingWindowOverlayRenderState(
-            nowPlaying: nowPlaying,
-            isVisible: isVisible
+            isVisible: isVisible,
+            hasNowPlaying: hasActiveNowPlaying,
+            performanceModeEnabled: performanceModeEnabled
         )
 
-        guard lastRenderState != state else {
+        if lastRenderState == state {
             overlayView?.updateInteraction(onClose: onClose)
+            if isVisible {
+                bringOverlayToFrontAndSyncChrome()
+            } else {
+                restoreWindowChromeIfNeeded()
+            }
             return
         }
 
         lastRenderState = state
+        let resolvedNowPlaying = (isVisible && hasActiveNowPlaying) ? nowPlayingProvider() : nil
         overlayView?.update(
-            nowPlaying: nowPlaying,
+            nowPlaying: resolvedNowPlaying,
             appStore: appStore,
             playbackStore: playbackStore,
+            performanceModeEnabled: performanceModeEnabled,
             isVisible: isVisible,
             onClose: onClose
         )
+
+        if isVisible {
+            bringOverlayToFrontAndSyncChrome()
+        } else {
+            restoreWindowChromeIfNeeded()
+        }
     }
 
     func detach() {
+        restoreWindowChromeIfNeeded()
+        for observer in fullScreenObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        fullScreenObservers.removeAll()
+        isOverlayVisible = false
         lastRenderState = nil
+        NSLayoutConstraint.deactivate(overlayConstraints)
+        overlayConstraints.removeAll()
         overlayView?.removeFromSuperview()
         overlayView = nil
         hostView = nil
         window = nil
     }
+
+    private func registerFullScreenObservers(for window: NSWindow) {
+        let names: [Notification.Name] = [
+            NSWindow.willEnterFullScreenNotification,
+            NSWindow.didEnterFullScreenNotification,
+            NSWindow.willExitFullScreenNotification,
+            NSWindow.didExitFullScreenNotification
+        ]
+        let center = NotificationCenter.default
+        for name in names {
+            let token = center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.isOverlayVisible else { return }
+                    self.bringOverlayToFrontAndSyncChrome()
+                    // AppKit 会在全屏切换动画结束后的下一个 RunLoop 重排 NSTitlebarContainerView，二次置顶确保稳定压住工具栏
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.isOverlayVisible else { return }
+                        self.bringOverlayToFrontAndSyncChrome()
+                    }
+                }
+            }
+            fullScreenObservers.append(token)
+        }
+    }
+
+    private func bringOverlayToFrontAndSyncChrome() {
+        guard let window, let overlayView else { return }
+        let targetHost = window.contentView?.superview ?? window.contentView ?? hostView
+        guard let targetHost else { return }
+        self.hostView = targetHost
+
+        if targetHost.subviews.last !== overlayView {
+            targetHost.addSubview(overlayView, positioned: .above, relativeTo: nil)
+        }
+        if overlayView.superview === targetHost, !overlayConstraints.allSatisfy(\.isActive) {
+            NSLayoutConstraint.deactivate(overlayConstraints)
+            let constraints = [
+                overlayView.leadingAnchor.constraint(equalTo: targetHost.leadingAnchor),
+                overlayView.trailingAnchor.constraint(equalTo: targetHost.trailingAnchor),
+                overlayView.topAnchor.constraint(equalTo: targetHost.topAnchor),
+                overlayView.bottomAnchor.constraint(equalTo: targetHost.bottomAnchor)
+            ]
+            NSLayoutConstraint.activate(constraints)
+            overlayConstraints = constraints
+        }
+
+        if let toolbar = window.toolbar {
+            if savedToolbarVisibility == nil {
+                savedToolbarVisibility = toolbar.isVisible
+            }
+            if toolbar.isVisible {
+                toolbar.isVisible = false
+            }
+        }
+    }
+
+    private func restoreWindowChromeIfNeeded() {
+        if let saved = savedToolbarVisibility {
+            window?.toolbar?.isVisible = saved
+            savedToolbarVisibility = nil
+        }
+    }
 }
 
 struct NowPlayingWindowOverlayBridge: NSViewRepresentable {
     let controller: NowPlayingWindowOverlayController
-    let nowPlaying: NowPlaying?
+    let hasActiveNowPlaying: Bool
+    let nowPlayingProvider: () -> NowPlaying?
     let appStore: AppStore
     let playbackStore: PlaybackStore
+    let performanceModeEnabled: Bool
     let isVisible: Bool
     let onClose: () -> Void
 
@@ -463,9 +583,11 @@ struct NowPlayingWindowOverlayBridge: NSViewRepresentable {
         context.coordinator.controller = controller
         context.coordinator.controller?.attach(to: nsView.window)
         context.coordinator.controller?.update(
-            nowPlaying: nowPlaying,
+            hasActiveNowPlaying: hasActiveNowPlaying,
+            nowPlayingProvider: nowPlayingProvider,
             appStore: appStore,
             playbackStore: playbackStore,
+            performanceModeEnabled: performanceModeEnabled,
             isVisible: isVisible,
             onClose: onClose
         )
@@ -484,9 +606,19 @@ struct NowPlayingWindowOverlayBridge: NSViewRepresentable {
     }
 }
 
+/// 覆层内部环境状态容器，使性能模式变更仅触发 SwiftUI 局部环境更新，无需重建 NSHostingView.rootView。
+@MainActor
+@Observable
+private final class NowPlayingOverlayEnvironment {
+    var performanceModeEnabled: Bool = false
+}
+
 private final class NowPlayingWindowOverlayView: NSView {
     private let closeRelay = NowPlayingOverlayCloseRelay()
+    private let overlayEnvironment = NowPlayingOverlayEnvironment()
     private let hostingView = NSHostingView(rootView: AnyView(EmptyView()))
+    private var isHostingMounted = false
+    private var visibilitySequence: UInt64 = 0
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -502,25 +634,33 @@ private final class NowPlayingWindowOverlayView: NSView {
         nowPlaying: NowPlaying?,
         appStore: AppStore,
         playbackStore: PlaybackStore,
+        performanceModeEnabled: Bool,
         isVisible: Bool,
         onClose: @escaping () -> Void
     ) {
         closeRelay.onClose = onClose
+        if overlayEnvironment.performanceModeEnabled != performanceModeEnabled {
+            overlayEnvironment.performanceModeEnabled = performanceModeEnabled
+        }
 
         guard isVisible, let nowPlaying else {
             setVisible(false)
             return
         }
 
-        hostingView.rootView = AnyView(
-            NowPlayingWindowOverlayRootView(
-                nowPlaying: nowPlaying,
-                closeRelay: closeRelay
+        if !isHostingMounted {
+            hostingView.rootView = AnyView(
+                NowPlayingWindowOverlayRootView(
+                    nowPlaying: nowPlaying,
+                    closeRelay: closeRelay,
+                    overlayEnvironment: overlayEnvironment
+                )
+                .environmentObject(appStore)
+                .environment(playbackStore)
+                .environment(appStore.favoriteActionStore)
             )
-            .environmentObject(appStore)
-            .environment(playbackStore)
-            .environment(appStore.favoriteActionStore)
-        )
+            isHostingMounted = true
+        }
         setVisible(true)
     }
 
@@ -553,6 +693,9 @@ private final class NowPlayingWindowOverlayView: NSView {
             return
         }
 
+        visibilitySequence &+= 1
+        let sequence = visibilitySequence
+
         if visible {
             isHidden = false
         }
@@ -562,43 +705,20 @@ private final class NowPlayingWindowOverlayView: NSView {
             context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             animator().alphaValue = visible ? 1 : 0
         } completionHandler: { [weak self] in
-            guard let self else { return }
+            guard let self, self.visibilitySequence == sequence else { return }
             if !visible {
                 self.isHidden = true
                 self.hostingView.rootView = AnyView(EmptyView())
+                self.isHostingMounted = false
             }
         }
     }
 }
 
 private struct NowPlayingWindowOverlayRenderState: Equatable {
-    let nowPlayingToken: NowPlayingWindowOverlayToken
     let isVisible: Bool
-
-    init(nowPlaying: NowPlaying?, isVisible: Bool) {
-        self.nowPlayingToken = NowPlayingWindowOverlayToken(nowPlaying: nowPlaying)
-        self.isVisible = isVisible
-    }
-}
-
-private struct NowPlayingWindowOverlayToken: Equatable {
-    let artist: String
-    let album: String
-    let track: String
-    let artwork: String
-    let position: Int
-    let positionMs: Int
-    let receivedAt: Date?
-
-    init(nowPlaying: NowPlaying?) {
-        artist = nowPlaying?.artist ?? ""
-        album = nowPlaying?.album ?? ""
-        track = nowPlaying?.track ?? ""
-        artwork = nowPlaying?.artwork ?? ""
-        position = nowPlaying?.position ?? 0
-        positionMs = nowPlaying?.positionMs ?? 0
-        receivedAt = nowPlaying?.receivedAt
-    }
+    let hasNowPlaying: Bool
+    let performanceModeEnabled: Bool
 }
 
 private final class NowPlayingOverlayCloseRelay {
@@ -612,11 +732,13 @@ private final class NowPlayingOverlayCloseRelay {
 private struct NowPlayingWindowOverlayRootView: View {
     let nowPlaying: NowPlaying
     let closeRelay: NowPlayingOverlayCloseRelay
+    let overlayEnvironment: NowPlayingOverlayEnvironment
 
     var body: some View {
         NowPlayingView(nowPlaying: nowPlaying) {
             closeRelay.close()
         }
+        .environment(\.sonicPerformanceModeEnabled, overlayEnvironment.performanceModeEnabled)
         .ignoresSafeArea()
     }
 }

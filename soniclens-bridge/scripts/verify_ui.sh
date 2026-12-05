@@ -7,6 +7,11 @@ REPO_ROOT="$(cd "$BRIDGE_DIR/.." && pwd)"
 PROJECT_PATH="$BRIDGE_DIR/SoniclensBridge.xcodeproj"
 SNAPSHOT_MAC_DIR="$REPO_ROOT/.derivedData/ui_snapshots/macos"
 SNAPSHOT_IOS_DIR="$REPO_ROOT/.derivedData/ui_snapshots/ios"
+PHONE_BUNDLE_ID="com.vincentchyu.soniclens-bridge.phone"
+
+CLEANUP_SIM_UDID=""
+CLEANUP_TERMINATE_APP=0
+CLEANUP_SHUTDOWN_SIM=0
 
 usage() {
     cat <<'EOF'
@@ -17,9 +22,35 @@ SonicLens Bridge UI 自检与自动化验证脚本
   verify_ui.sh mac-ui
   verify_ui.sh phone-tests
   verify_ui.sh ios-ui
-  verify_ui.sh ios-sim [--tab home|albums|tracks|unreported|sonicLens] [--appearance light|dark] [--fixture dense|empty|longText] [--udid <UUID>]
+  verify_ui.sh ios-sim [--tab home|albums|tracks|unreported|sonicLens] [--appearance light|dark] [--fixture dense|empty|longText] [--udid <UUID>] [--keep-running]
+
+环境变量:
+  KEEP_SIM_RUNNING=1    保留本次启动的模拟器与 App 现场，不在脚本退出时自动清理
 EOF
 }
+
+is_sim_booted() {
+    local sim_udid="${1:-}"
+    [[ -n "$sim_udid" ]] || return 1
+    xcrun simctl list devices booted | grep -Fq "$sim_udid"
+}
+
+cleanup_sim() {
+    if [[ -z "$CLEANUP_SIM_UDID" ]]; then
+        return 0
+    fi
+
+    if [[ "$CLEANUP_TERMINATE_APP" == "1" ]]; then
+        xcrun simctl terminate "$CLEANUP_SIM_UDID" "$PHONE_BUNDLE_ID" >/dev/null 2>&1 || true
+    fi
+
+    if [[ "$CLEANUP_SHUTDOWN_SIM" == "1" ]]; then
+        xcrun simctl shutdown "$CLEANUP_SIM_UDID" >/dev/null 2>&1 || true
+        echo "🧹 已关闭本次临时启动的模拟器: $CLEANUP_SIM_UDID"
+    fi
+}
+
+trap cleanup_sim EXIT
 
 resolve_iphone_sim_udid() {
     local explicit_udid="${1:-}"
@@ -69,7 +100,7 @@ cmd_snapshots() {
         -configuration Debug \
         -destination 'platform=macOS' \
         -derivedDataPath "$REPO_ROOT/.derivedData/macOS_test" \
-        -only-testing:SoniclensBridgeMacTests/TrendHeatmapSnapshotTests \
+        -only-testing:SoniclensBridgeMacTests \
         CODE_SIGN_IDENTITY="-" \
         -quiet
 
@@ -102,6 +133,10 @@ cmd_phone_tests() {
         echo "❌ 未找到可用的 iPhone Simulator，请先在 Xcode 中安装 iOS Simulator Runtime。" >&2
         exit 1
     }
+    if [[ "${KEEP_SIM_RUNNING:-0}" != "1" ]] && ! is_sim_booted "$sim_udid"; then
+        CLEANUP_SIM_UDID="$sim_udid"
+        CLEANUP_SHUTDOWN_SIM=1
+    fi
     echo "🧪 在 iPhone Simulator ($sim_udid) 运行 SoniclensBridgePhoneTests..."
     xcodebuild test \
         -project "$PROJECT_PATH" \
@@ -120,6 +155,10 @@ cmd_ios_ui() {
         echo "❌ 未找到可用的 iPhone Simulator，请先在 Xcode 中安装 iOS Simulator Runtime。" >&2
         exit 1
     }
+    if [[ "${KEEP_SIM_RUNNING:-0}" != "1" ]] && ! is_sim_booted "$sim_udid"; then
+        CLEANUP_SIM_UDID="$sim_udid"
+        CLEANUP_SHUTDOWN_SIM=1
+    fi
     local result_bundle="$REPO_ROOT/.derivedData/ui_snapshots/ios_ui.xcresult"
     mkdir -p "$(dirname "$result_bundle")"
     rm -rf "$result_bundle"
@@ -142,6 +181,7 @@ cmd_ios_sim() {
     local appearance="dark"
     local fixture="dense"
     local explicit_udid=""
+    local keep_running="${KEEP_SIM_RUNNING:-0}"
 
     while [[ $# -gt 0 ]]; do
         case "$1" in
@@ -161,6 +201,10 @@ cmd_ios_sim() {
                 explicit_udid="${2:-}"
                 shift 2
                 ;;
+            --keep-running)
+                keep_running=1
+                shift
+                ;;
             *)
                 echo "未知参数: $1" >&2
                 usage
@@ -174,6 +218,19 @@ cmd_ios_sim() {
         echo "❌ 未找到可用的 iPhone Simulator，请先在 Xcode 中安装 iOS Simulator Runtime。" >&2
         exit 1
     }
+
+    local was_booted=0
+    if is_sim_booted "$sim_udid"; then
+        was_booted=1
+    fi
+
+    if [[ "$keep_running" != "1" ]]; then
+        CLEANUP_SIM_UDID="$sim_udid"
+        CLEANUP_TERMINATE_APP=1
+        if [[ "$was_booted" == "0" ]]; then
+            CLEANUP_SHUTDOWN_SIM=1
+        fi
+    fi
 
     echo "📱 目标模拟器 UDID: $sim_udid"
     xcrun simctl boot "$sim_udid" >/dev/null 2>&1 || true
@@ -196,9 +253,9 @@ cmd_ios_sim() {
     fi
 
     echo "📲 安装并启动 Mock 模式 (-ui-tab $tab -ui-appearance $appearance -ui-fixture $fixture)..."
-    xcrun simctl terminate "$sim_udid" com.vincentchyu.soniclens-bridge.phone >/dev/null 2>&1 || true
+    xcrun simctl terminate "$sim_udid" "$PHONE_BUNDLE_ID" >/dev/null 2>&1 || true
     xcrun simctl install "$sim_udid" "$app_path"
-    xcrun simctl launch "$sim_udid" com.vincentchyu.soniclens-bridge.phone \
+    xcrun simctl launch "$sim_udid" "$PHONE_BUNDLE_ID" \
         -ui-mock -ui-tab "$tab" -ui-appearance "$appearance" -ui-fixture "$fixture" >/dev/null
 
     sleep 2.5

@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 enum SonicTheme {
     // MARK: - Core Palette
@@ -7,18 +10,19 @@ enum SonicTheme {
         dark: .sonicRGBA(0.05, 0.06, 0.08, 1)
     )
 
-    static let card = dynamicColor(
-        // light: .sonicWhite(1.0, alpha: 0.45),
+    static let cardPlatformColor = PlatformColor.sonicDynamic(
         light: .sonicWhite(1.0, alpha: 0.8),
-        // dark: .sonicWhite(0.1, alpha: 0.3)
         dark: .sonicWhite(0.1, alpha: 0.7)
-
     )
 
-    static let glassBorder = dynamicColor(
+    static let glassBorderPlatformColor = PlatformColor.sonicDynamic(
         light: .sonicWhite(1.0, alpha: 0.6),
         dark: .sonicWhite(1.0, alpha: 0.12)
     )
+
+    static let card = Color(platformColor: cardPlatformColor)
+
+    static let glassBorder = Color(platformColor: glassBorderPlatformColor)
 
     static let textPrimary = dynamicColor(
         light: .sonicRGBA(0.1, 0.12, 0.18, 1),
@@ -61,6 +65,7 @@ struct GlassPanel<Content: View>: View {
     let clipsContent: Bool
     let content: Content
     @Environment(\.sonicPerformanceModeEnabled) private var performanceModeEnabled
+    @Environment(\.colorScheme) private var colorScheme
 
     init(
         cornerRadius: CGFloat = 16,
@@ -78,6 +83,26 @@ struct GlassPanel<Content: View>: View {
         let simplified = performanceModeEnabled
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
+        #if os(macOS)
+        Group {
+            if clipsContent {
+                content
+                    .padding(padding)
+                    .clipShape(shape)
+            } else {
+                content
+                    .padding(padding)
+            }
+        }
+        .background {
+            // macOS 上将填充、描边与解析 shadowPath 收口至单层原生 CALayer，避免滚动期间反复触发 SwiftUI 离屏阴影合成
+            MacGlassPanelBackdrop(
+                cornerRadius: cornerRadius,
+                simplified: simplified,
+                colorScheme: colorScheme
+            )
+        }
+        #else
         Group {
             if clipsContent {
                 content
@@ -103,8 +128,124 @@ struct GlassPanel<Content: View>: View {
             shape
                 .stroke(SonicTheme.glassBorder, lineWidth: 1)
         }
+        #endif
     }
 }
+
+#if os(macOS)
+private struct MacGlassPanelBackdrop: NSViewRepresentable {
+    let cornerRadius: CGFloat
+    let simplified: Bool
+    let colorScheme: ColorScheme
+
+    func makeNSView(context: Context) -> MacGlassPanelBackdropView {
+        let view = MacGlassPanelBackdropView(frame: .zero)
+        view.configure(cornerRadius: cornerRadius, simplified: simplified, colorScheme: colorScheme)
+        return view
+    }
+
+    func updateNSView(_ nsView: MacGlassPanelBackdropView, context: Context) {
+        nsView.configure(cornerRadius: cornerRadius, simplified: simplified, colorScheme: colorScheme)
+    }
+}
+
+private final class MacGlassPanelBackdropView: NSView {
+    private var cornerRadius: CGFloat = 16
+    private var simplified: Bool = false
+    private var colorScheme: ColorScheme = .dark
+    private var lastShadowBounds: CGRect = .zero
+    private var lastShadowCornerRadius: CGFloat = -1
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = false
+        layer?.cornerCurve = .continuous
+        layer?.borderWidth = 1
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    func configure(cornerRadius: CGFloat, simplified: Bool, colorScheme: ColorScheme) {
+        let needsAppearanceSync = self.simplified != simplified || self.colorScheme != colorScheme || self.appearance == nil
+        let needsGeometrySync = self.cornerRadius != cornerRadius
+
+        self.cornerRadius = cornerRadius
+        self.simplified = simplified
+        self.colorScheme = colorScheme
+
+        let targetAppearanceName: NSAppearance.Name = colorScheme == .dark ? .darkAqua : .aqua
+        if appearance?.name != targetAppearanceName {
+            appearance = NSAppearance(named: targetAppearanceName)
+        }
+
+        if needsGeometrySync {
+            layer?.cornerRadius = cornerRadius
+            updateShadowPathIfNeeded(force: true)
+        }
+        if needsAppearanceSync || needsGeometrySync {
+            applyChrome()
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyChrome()
+    }
+
+    override func layout() {
+        super.layout()
+        updateShadowPathIfNeeded(force: false)
+    }
+
+    private func applyChrome() {
+        guard let layer else { return }
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer.backgroundColor = SonicTheme.cardPlatformColor.cgColor
+            layer.borderColor = SonicTheme.glassBorderPlatformColor.cgColor
+            layer.shadowColor = NSColor.black.withAlphaComponent(simplified ? 0.04 : 0.06).cgColor
+        }
+        layer.cornerRadius = cornerRadius
+        layer.shadowOpacity = 1
+        layer.shadowRadius = simplified ? 6 : 10
+        // AppKit 默认非翻转坐标系中，负 Y 偏移表示向下投射阴影
+        layer.shadowOffset = CGSize(width: 0, height: simplified ? -3 : -5)
+    }
+
+    private func updateShadowPathIfNeeded(force: Bool) {
+        guard let layer else { return }
+        if bounds.isEmpty {
+            if lastShadowBounds != .zero {
+                lastShadowBounds = .zero
+                layer.shadowPath = nil
+            }
+            return
+        }
+        guard force || bounds != lastShadowBounds || cornerRadius != lastShadowCornerRadius else {
+            return
+        }
+        lastShadowBounds = bounds
+        lastShadowCornerRadius = cornerRadius
+        layer.shadowPath = CGPath(
+            roundedRect: bounds,
+            cornerWidth: cornerRadius,
+            cornerHeight: cornerRadius,
+            transform: nil
+        )
+    }
+}
+#endif
 
 struct AmbientBackgroundView: View {
     let gradient: LinearGradient
@@ -119,6 +260,25 @@ struct AmbientBackgroundView: View {
         let animated = !performanceModeEnabled && renderingStyle == .standard
         let visibleOrbs = renderingStyle == .standard ? Array(orbs.prefix(2)) : Array(orbs.prefix(1))
 
+        Group {
+            if simplified {
+                // 静态背景统一烘焙为不透明纹理，避免长滚动期间每帧重复着色径向渐变
+                backgroundContent(simplified: true, animated: false, visibleOrbs: visibleOrbs)
+                    .drawingGroup(opaque: true)
+            } else {
+                backgroundContent(simplified: false, animated: animated, visibleOrbs: visibleOrbs)
+            }
+        }
+        .ignoresSafeArea()
+        .onAppear { animate = animated }
+    }
+
+    @ViewBuilder
+    private func backgroundContent(
+        simplified: Bool,
+        animated: Bool,
+        visibleOrbs: [AmbientOrb]
+    ) -> some View {
         ZStack {
             gradient
             if !visibleOrbs.isEmpty {
@@ -158,8 +318,6 @@ struct AmbientBackgroundView: View {
                 }
             }
         }
-        .ignoresSafeArea()
-        .onAppear { animate = animated }
     }
 }
 

@@ -3,6 +3,7 @@ package scrobbler
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -127,10 +128,85 @@ func (a *AppleMusicTrackInfoWrapper) GetArtworkKey(ctx context.Context) string {
 	return cacheKey
 }
 
+const (
+	appleMusicSnapshotMaxAge         = 40 * time.Second
+	appleMusicFavoriteSnapshotMaxAge = 15 * time.Second
+)
+
 // AppleMusicPlayerController Apple Music播放器控制器
-type AppleMusicPlayerController struct{}
+type AppleMusicPlayerController struct {
+	helper *applemusic.HelperClient
+}
+
+// NewAppleMusicPlayerController 创建接入原生事件 Helper 与 AppleScript 自动降级的 Apple Music 控制器。
+func NewAppleMusicPlayerController() *AppleMusicPlayerController {
+	return &AppleMusicPlayerController{
+		helper: applemusic.NewHelperClient(""),
+	}
+}
+
+func (a *AppleMusicPlayerController) Start(ctx context.Context) (<-chan struct{}, func()) {
+	if a.helper == nil {
+		return nil, func() {}
+	}
+	return a.helper.Start(ctx)
+}
+
+func (a *AppleMusicPlayerController) CollectorHealth() *applemusic.HelperHealth {
+	if a.helper == nil {
+		fallback := applemusic.HelperHealth{Mode: "fallback"}
+		return &fallback
+	}
+	health := a.helper.Health()
+	return &health
+}
+
+// Snapshot 单次获取 Apple Music 状态与曲目快照；Helper 健康时零阻塞读取内存，否则透明降级至 AppleScript。
+func (a *AppleMusicPlayerController) Snapshot(ctx context.Context) (bool, string, common.PlayerInfoHandler, error) {
+	if a.helper != nil {
+		if snap, ok := a.helper.LatestSnapshot(appleMusicSnapshotMaxAge); ok {
+			mappedState := mapHelperState(snap.State)
+			if !snap.Running {
+				return false, string(common.PlayerStateStopped), nil, nil
+			}
+			if mappedState != common.PlayerStatePlaying || snap.Track == nil {
+				return true, mappedState, nil, nil
+			}
+			return true, mappedState, &AppleMusicTrackInfoWrapper{snap.ToTrackInfo(), BaseWrapper{}}, nil
+		}
+	}
+
+	// 降级路径：Helper 未就绪或超时时自动回退至 AppleScript
+	if !a.IsRunning(ctx) {
+		return false, string(common.PlayerStateStopped), nil, nil
+	}
+	state, err := a.GetState(ctx)
+	if err != nil {
+		return true, "", nil, err
+	}
+	if state != common.PlayerStatePlaying {
+		return true, state, nil, nil
+	}
+	return true, state, a.GetNowPlayingTrackInfo(ctx), nil
+}
+
+func mapHelperState(raw string) string {
+	switch raw {
+	case "playing":
+		return common.PlayerStatePlaying
+	case "paused":
+		return common.PlayerStatePaused
+	default:
+		return common.PlayerStateStopped
+	}
+}
 
 func (a *AppleMusicPlayerController) IsRunning(ctx context.Context) bool {
+	if a.helper != nil {
+		if snap, ok := a.helper.LatestSnapshot(appleMusicSnapshotMaxAge); ok {
+			return snap.Running
+		}
+	}
 	spanCtx, span := startPlayerControllerSpan(ctx, common.PlayerAppleMusic, "is_running")
 	defer span.End()
 
@@ -139,6 +215,11 @@ func (a *AppleMusicPlayerController) IsRunning(ctx context.Context) bool {
 }
 
 func (a *AppleMusicPlayerController) GetState(ctx context.Context) (string, error) {
+	if a.helper != nil {
+		if snap, ok := a.helper.LatestSnapshot(appleMusicSnapshotMaxAge); ok {
+			return mapHelperState(snap.State), nil
+		}
+	}
 	spanCtx, span := startPlayerControllerSpan(ctx, common.PlayerAppleMusic, "get_state")
 	defer span.End()
 
@@ -148,6 +229,14 @@ func (a *AppleMusicPlayerController) GetState(ctx context.Context) (string, erro
 }
 
 func (a *AppleMusicPlayerController) GetNowPlayingTrackInfo(ctx context.Context) common.PlayerInfoHandler {
+	if a.helper != nil {
+		if snap, ok := a.helper.LatestSnapshot(appleMusicSnapshotMaxAge); ok {
+			if !snap.Running || mapHelperState(snap.State) != common.PlayerStatePlaying || snap.Track == nil {
+				return nil
+			}
+			return &AppleMusicTrackInfoWrapper{snap.ToTrackInfo(), BaseWrapper{}}
+		}
+	}
 	spanCtx, span := startPlayerControllerSpan(ctx, common.PlayerAppleMusic, "get_now_playing")
 	defer span.End()
 
@@ -174,6 +263,11 @@ func (a *AppleMusicPlayerController) SetFavorite(ctx context.Context) error {
 	return nil
 }
 func (a *AppleMusicPlayerController) IsFavorite(ctx context.Context) bool {
+	if a.helper != nil {
+		if snap, ok := a.helper.LatestSnapshot(appleMusicFavoriteSnapshotMaxAge); ok && snap.Track != nil {
+			return snap.Track.Favorited
+		}
+	}
 	spanCtx, span := startPlayerControllerSpan(ctx, common.PlayerAppleMusic, "is_favorite")
 	defer span.End()
 

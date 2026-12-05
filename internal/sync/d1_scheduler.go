@@ -16,55 +16,34 @@ import (
 
 var (
 	schedulerOnce sync.Once
+	d1ClientMu    sync.Mutex
 	d1Client      *D1Client
 )
 
-// StartD1SyncScheduler 启动 D1 同步定时器
+const (
+	d1DefaultSyncInterval   = 24 * time.Hour
+	d1InitRetryBackoff      = 5 * time.Minute
+	d1DailyResetBuffer      = 5 * time.Minute
+	d1MinDailyResetWaitTime = time.Minute
+)
+
+// StartD1SyncScheduler 启动 D1 同步定时器（具备初始化自愈与日限额自动恢复能力）。
 func StartD1SyncScheduler(ctx context.Context) {
 	schedulerOnce.Do(
 		func() {
 			cfg := config.ConfigObj.Cloudflare
-			// 检查是否启用同步
 			if !cfg.SyncEnabled {
-				log.Info(ctx, "D1 sync is disabled in config")
+				log.Info(ctx, "D1 同步已在配置中禁用")
 				return
 			}
 			if cfg.AccountID == "" || cfg.APIToken == "" || cfg.D1DatabaseID == "" {
-				log.Warn(ctx, "D1 sync config incomplete, skip scheduler")
+				log.Warn(ctx, "D1 同步配置不完整，跳过启动调度器")
 				return
 			}
 
-			// 创建 D1 客户端
-			var err error
-			d1Client, err = NewD1Client(&cfg)
-			if err != nil {
-				log.Error(ctx, "Failed to create D1 client", zap.Error(err))
-				return
-			}
-
-			// 确保在上下文取消时关闭客户端
 			telemetry.GoOnlySafe(
 				ctx, func(asyncCtx context.Context) {
-					<-asyncCtx.Done()
-					if d1Client != nil {
-						if err := d1Client.Close(); err != nil {
-							log.Error(asyncCtx, "Failed to close D1 client", zap.Error(err))
-						}
-					}
-				},
-			)
-
-			// 首次启动时先完成一次同步，避免定时器与首轮同步并发抢跑。
-			log.Info(ctx, "Performing initial D1 sync")
-			if err := d1Client.SyncAll(ctx, true); err != nil {
-				if !errors.Is(err, ErrD1SyncAlreadyRunning) {
-					log.Error(ctx, "Initial D1 sync failed", zap.Error(err))
-				}
-			}
-
-			// 首轮同步结束后再启动定时同步，后续由单飞保护兜底。
-			telemetry.GoOnlySafe(
-				ctx, func(asyncCtx context.Context) {
+					defer closeGlobalD1Client(asyncCtx)
 					runSyncLoop(asyncCtx, &cfg)
 				},
 			)
@@ -72,48 +51,135 @@ func StartD1SyncScheduler(ctx context.Context) {
 	)
 }
 
-// runSyncLoop 运行同步循环
+func closeGlobalD1Client(ctx context.Context) {
+	d1ClientMu.Lock()
+	client := d1Client
+	d1Client = nil
+	d1ClientMu.Unlock()
+
+	if client != nil {
+		if err := client.Close(); err != nil {
+			log.Error(ctx, "关闭 D1 客户端失败", zap.Error(err))
+		}
+	}
+}
+
+func ensureD1Client(ctx context.Context, cfg *config.CloudflareConfig) (*D1Client, error) {
+	d1ClientMu.Lock()
+	defer d1ClientMu.Unlock()
+
+	if d1Client != nil {
+		return d1Client, nil
+	}
+	if cfg == nil {
+		return nil, fmt.Errorf("cloudflare config is nil")
+	}
+	client, err := NewD1Client(cfg)
+	if err != nil {
+		return nil, err
+	}
+	d1Client = client
+	return d1Client, nil
+}
+
+// durationUntilNextD1Reset 计算距离下一次 Cloudflare D1 日限额重置（次日 00:05 UTC）的等待时长。
+func durationUntilNextD1Reset(now time.Time) time.Duration {
+	utcNow := now.UTC()
+	nextReset := time.Date(utcNow.Year(), utcNow.Month(), utcNow.Day()+1, 0, 0, 0, 0, time.UTC).
+		Add(d1DailyResetBuffer)
+	wait := nextReset.Sub(utcNow)
+	return max(wait, d1MinDailyResetWaitTime)
+}
+
+func resolveNextWaitDuration(err error, syncInterval time.Duration, now time.Time) time.Duration {
+	if err == nil {
+		return syncInterval
+	}
+	if isD1DailyLimitError(err) {
+		return durationUntilNextD1Reset(now)
+	}
+	// 初始化尚未成功时按较短周期重试，防止偶发网络抖动需要干等整轮周期。
+	d1ClientMu.Lock()
+	hasClient := d1Client != nil
+	d1ClientMu.Unlock()
+	if !hasClient {
+		return min(d1InitRetryBackoff, syncInterval)
+	}
+	return syncInterval
+}
+
+func runSyncOnce(ctx context.Context, cfg *config.CloudflareConfig) error {
+	client, err := ensureD1Client(ctx, cfg)
+	if err != nil {
+		return fmt.Errorf("初始化 D1 客户端失败: %w", err)
+	}
+	if err := client.SyncAll(ctx, true); err != nil {
+		if errors.Is(err, ErrD1SyncAlreadyRunning) {
+			log.Warn(ctx, "已有 D1 同步任务正在运行，跳过本轮调度")
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+// runSyncLoop 运行 D1 定时同步主循环。
 func runSyncLoop(ctx context.Context, cfg *config.CloudflareConfig) {
-	// 默认同步间隔为 24 小时
-	syncInterval := 24 * time.Hour
-	if cfg.SyncInterval > 0 {
+	syncInterval := d1DefaultSyncInterval
+	if cfg != nil && cfg.SyncInterval > 0 {
 		syncInterval = time.Duration(cfg.SyncInterval) * time.Hour
 	}
 
-	log.Info(ctx, "D1 sync scheduler started", zap.Duration("interval", syncInterval))
-
-	ticker := time.NewTicker(syncInterval)
-	defer ticker.Stop()
+	log.Info(ctx, "D1 同步调度器已启动", zap.Duration("interval", syncInterval))
 
 	for {
-		select {
-		case <-ticker.C:
-			log.Info(ctx, "Starting scheduled D1 sync")
-			// 定时同步使用增量模式
-			if err := d1Client.SyncAll(ctx, true); err != nil {
-				if errors.Is(err, ErrD1SyncAlreadyRunning) {
-					log.Warn(ctx, "Skip scheduled D1 sync because another sync is still running")
-					continue
-				}
-				log.Error(ctx, "Scheduled D1 sync failed", zap.Error(err))
+		log.Info(ctx, "开始执行 D1 增量同步")
+		err := runSyncOnce(ctx, cfg)
+		if err != nil {
+			if isD1DailyLimitError(err) {
+				wait := durationUntilNextD1Reset(time.Now())
+				log.Warn(
+					ctx, "D1 每日写入限额已耗尽，调度器进入长退避等待次日 UTC 重置",
+					zap.Duration("wait_duration", wait),
+					zap.Time("resume_at", time.Now().Add(wait)),
+					zap.Error(err),
+				)
 			} else {
-				log.Info(ctx, "Scheduled D1 sync completed successfully")
+				log.Error(ctx, "D1 定时同步失败", zap.Error(err))
 			}
+		} else {
+			log.Info(ctx, "D1 增量同步完成")
+		}
+
+		waitDuration := resolveNextWaitDuration(err, syncInterval, time.Now())
+		timer := time.NewTimer(waitDuration)
+		select {
+		case <-timer.C:
 		case <-ctx.Done():
-			log.Info(ctx, "D1 sync scheduler stopped")
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			log.Info(ctx, "D1 同步调度器已停止")
 			return
 		}
 	}
 }
 
-// TriggerManualSync 手动触发同步(用于测试或管理)
+// TriggerManualSync 手动触发同步（用于测试或管理）。
 func TriggerManualSync(ctx context.Context, fullSync bool) error {
-	if d1Client == nil {
+	d1ClientMu.Lock()
+	client := d1Client
+	d1ClientMu.Unlock()
+
+	if client == nil {
 		return ErrD1ClientNotInitialized
 	}
 
-	log.Info(ctx, "Manual D1 sync triggered", zap.Bool("full_sync", fullSync))
-	return d1Client.SyncAll(ctx, !fullSync)
+	log.Info(ctx, "手动触发 D1 同步", zap.Bool("full_sync", fullSync))
+	return client.SyncAll(ctx, !fullSync)
 }
 
 var ErrD1ClientNotInitialized = fmt.Errorf("D1 client not initialized")

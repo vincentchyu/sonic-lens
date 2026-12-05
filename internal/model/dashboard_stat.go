@@ -220,6 +220,8 @@ func isLegacyDashboardSchemaError(err error) bool {
 	}
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "unknown column") ||
+		strings.Contains(msg, "no such column") ||
+		strings.Contains(msg, "has no column named") ||
 		strings.Contains(msg, "doesn't have a default value") ||
 		strings.Contains(msg, "doesn't exist") ||
 		strings.Contains(msg, "no such table")
@@ -232,7 +234,7 @@ func rebuildBrokenDashboardStatTable(ctx context.Context, rootErr error) error {
 
 	type tableModel struct {
 		name  string
-		model interface{}
+		model any
 	}
 	tables := []tableModel{
 		{name: "dashboard_stat", model: &DashboardStat{}},
@@ -250,6 +252,18 @@ func rebuildBrokenDashboardStatTable(ctx context.Context, rootErr error) error {
 			if err := migrator.DropTable(t.model); err != nil {
 				return err
 			}
+			if !isMySQL(db) && t.name == "dashboard_stat" {
+				return db.Exec(
+					`CREATE TABLE dashboard_stat (
+						id INTEGER PRIMARY KEY,
+						total_plays INTEGER DEFAULT 0,
+						total_tracks INTEGER DEFAULT 0,
+						total_artist INTEGER DEFAULT 0,
+						total_albums INTEGER DEFAULT 0,
+						updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+					)`,
+				).Error
+			}
 			return db.AutoMigrate(t.model)
 		}
 	}
@@ -264,13 +278,13 @@ func refreshDashboardStatsLightOnly(ctx context.Context, topN int) error {
 	if err := db.Transaction(
 		func(tx *gorm.DB) error {
 			if err := refreshDashboardOverview(tx); err != nil {
-				return err
+				return fmt.Errorf("refresh dashboard_stat failed: %w", err)
 			}
 			if err := refreshPlaySourceStats(tx); err != nil {
-				return err
+				return fmt.Errorf("refresh play_source_stat failed: %w", err)
 			}
 			if err := refreshTrackRankStats(tx, topN, periods); err != nil {
-				return err
+				return fmt.Errorf("refresh track_rank_stat failed: %w", err)
 			}
 			return nil
 		},
@@ -288,19 +302,19 @@ func refreshDashboardStatsHeavyWithOptions(ctx context.Context, topN, trendDays,
 			_ = ReconcileAlbumPlayCountsTx(tx)
 			_ = ReconcileGenrePlayCountsTx(tx)
 			if err := refreshTopArtistStats(tx, topN); err != nil {
-				return fmt.Errorf("refresh top artist stats failed: %w", err)
+				return fmt.Errorf("refresh top_artist_stat failed: %w", err)
 			}
 			if err := refreshTopAlbumStats(tx, topN); err != nil {
-				return fmt.Errorf("refresh top album stats failed: %w", err)
+				return fmt.Errorf("refresh top_album_stat failed: %w", err)
 			}
 			if err := refreshTopGenreStats(tx, topN); err != nil {
-				return fmt.Errorf("refresh top genre stats failed: %w", err)
+				return fmt.Errorf("refresh top_genre_stat failed: %w", err)
 			}
 			if err := refreshTrendStats(tx, trendDays, hourlyTrendDays); err != nil {
 				return fmt.Errorf("refresh trend stats failed: %w", err)
 			}
 			if err := refreshTrackRankStats(tx, topN, periods); err != nil {
-				return fmt.Errorf("refresh track rank stats failed: %w", err)
+				return fmt.Errorf("refresh track_rank_stat failed: %w", err)
 			}
 			return nil
 		},
@@ -612,10 +626,10 @@ func refreshTrendStats(tx *gorm.DB, trendDays, hourlyTrendDays int) error {
 	}
 
 	if err := tx.Where("1 = 1").Delete(&PlayTrendDailyStat{}).Error; err != nil {
-		return err
+		return fmt.Errorf("clear play_trend_daily_stat failed: %w", err)
 	}
 	if err := tx.Where("1 = 1").Delete(&PlayTrendHourlyStat{}).Error; err != nil {
-		return err
+		return fmt.Errorf("clear play_trend_hourly_stat failed: %w", err)
 	}
 
 	dailyItems := make([]PlayTrendDailyStat, 0, len(dailyRows))
@@ -628,7 +642,7 @@ func refreshTrendStats(tx *gorm.DB, trendDays, hourlyTrendDays int) error {
 	}
 	if len(dailyItems) > 0 {
 		if err := tx.Create(&dailyItems).Error; err != nil {
-			return err
+			return fmt.Errorf("insert play_trend_daily_stat failed: %w", err)
 		}
 	}
 
@@ -638,18 +652,12 @@ func refreshTrendStats(tx *gorm.DB, trendDays, hourlyTrendDays int) error {
 		if err != nil {
 			return err
 		}
-		h := row.Hour
-		if h < 0 {
-			h = 0
-		}
-		if h > 23 {
-			h = 23
-		}
+		h := min(max(row.Hour, 0), 23)
 		hourlyItems = append(hourlyItems, PlayTrendHourlyStat{StatDate: d, Hour: h, PlayCount: row.PlayCount})
 	}
 	if len(hourlyItems) > 0 {
 		if err := tx.Create(&hourlyItems).Error; err != nil {
-			return err
+			return fmt.Errorf("insert play_trend_hourly_stat failed: %w", err)
 		}
 	}
 

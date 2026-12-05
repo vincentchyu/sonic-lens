@@ -25,4 +25,14 @@ enum UIAccessibilityID {
 
     static let tracksScrollView = "tracks.scrollView"
     static let tracksList = "tracks.list"
+
+    static let nowPlayingStage = "nowPlaying.stage"
+    static let nowPlayingArtworkColumn = "nowPlaying.artworkColumn"
+    static let nowPlayingLyricsColumn = "nowPlaying.lyricsColumn"
+    static let nowPlayingInsightColumn = "nowPlaying.insightColumn"
+    static let nowPlayingInsightToggle = "nowPlaying.insightToggle"
+    static let nowPlayingInsightGenerateButton = "nowPlaying.insight.generateButton"
+    static let nowPlayingInsightRegenerateButton = "nowPlaying.insight.regenerateButton"
+    static let nowPlayingFollowButton = "nowPlaying.followButton"
+    static let nowPlayingCloseButton = "nowPlaying.closeButton"
 }

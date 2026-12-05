@@ -60,6 +60,7 @@ struct PadAppLayoutView: View {
     @Environment(PlaybackStore.self) private var playbackStore
     @Environment(\.scenePhase) private var scenePhase
     @State private var selection: PadSidebarDestination = .home
+    @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
     @State private var showNowPlaying = false
     @State private var albumSort: LibrarySort = .recent
     @State private var trackSort: LibrarySort = .recent
@@ -71,7 +72,7 @@ struct PadAppLayoutView: View {
     @State private var didApplyUIVerificationLaunchConfig = false
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
             PadSidebarView(selection: $selection)
         } detail: {
             NavigationStack {
@@ -166,6 +167,22 @@ struct PadAppLayoutView: View {
             }
             #endif
         }
+        .background(
+            Button("") {
+                guard let nextVisibility = SidebarVisibilityTogglePolicy.nextVisibility(
+                    from: columnVisibility,
+                    isNowPlayingVisible: showNowPlaying
+                ) else {
+                    return
+                }
+                withAnimation(.easeInOut(duration: 0.22)) {
+                    columnVisibility = nextVisibility
+                }
+            }
+            .keyboardShortcut("b", modifiers: .command)
+            .opacity(0)
+            .allowsHitTesting(false)
+        )
     }
 
     private var toolbarSubtitle: String? {

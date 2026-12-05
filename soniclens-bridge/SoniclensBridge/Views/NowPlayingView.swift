@@ -1,6 +1,8 @@
 import SwiftUI
 import NukeUI
-#if os(iOS)
+#if os(macOS)
+import AppKit
+#elseif os(iOS)
 import UIKit
 #endif
 
@@ -9,11 +11,35 @@ enum MacNowPlayingTab: String, CaseIterable {
     case insights = "音眸"
 }
 
+private struct NowPlayingStageTransitionKey: Equatable {
+    let stageMode: MacNowPlayingStageMode
+}
+
+struct MacNowPlayingInsightActionState: Equatable {
+    let generationState: InsightGenerationState
+    let statusMessage: String?
+    let activeModelLabel: String?
+    let isEnabled: Bool
+
+    static let idle = MacNowPlayingInsightActionState(
+        generationState: .idle,
+        statusMessage: nil,
+        activeModelLabel: nil,
+        isEnabled: false
+    )
+
+    var isBusy: Bool {
+        generationState == .loadingModels || generationState == .generating
+    }
+}
+
 struct NowPlayingView: View {
     @EnvironmentObject private var store: AppStore
+    @EnvironmentObject private var insightCoordinator: InsightAnalysisCoordinator
     @Environment(FavoriteActionStore.self) private var favoriteActionStore
     @Environment(PlaybackStore.self) private var playbackStore
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.sonicPerformanceModeEnabled) private var performanceModeEnabled
     @StateObject private var viewModel = PlayerViewModel()
     @State private var animate = false
     @State private var palette: LiquidPalette = .fallback
@@ -21,39 +47,102 @@ struct NowPlayingView: View {
     @State private var lyricsFollowMode = true
     @State private var isWindowFullscreen = false
     @State private var selectedTab: MacNowPlayingTab = .lyrics
+    @State private var isInsightPaneExpanded = false
+    @State private var hasManualInsightToggleForCurrentTrack = false
+    @State private var hasMountedSideLyrics = false
+    @State private var hasMountedPrimaryInsight = false
+    @State private var isChromeDimmed = false
+    @State private var isTopBarHovered = false
     @State private var topBarHeight: CGFloat = 0
-    @State private var progressBarHeight: CGFloat = 0
     @State private var favoriteNoticeDismissTask: Task<Void, Never>?
+    @State private var displayNowPlaying: NowPlaying
 
     let nowPlaying: NowPlaying
     let onClose: () -> Void
+
+    init(nowPlaying: NowPlaying, onClose: @escaping () -> Void) {
+        self.nowPlaying = nowPlaying
+        self.onClose = onClose
+        _displayNowPlaying = State(initialValue: nowPlaying)
+    }
 
     var body: some View {
         GeometryReader { geo in
             nowPlayingCanvas(geo: geo)
         }
+        .background {
+            // 将高频 WS 心跳与进度同步隔离在零视觉桥接视图中，避免主画布随 position 心跳整页重绘
+            NowPlayingPlaybackSyncBridge(
+                fallbackReceivedAt: displayNowPlaying.receivedAt,
+                onSyncProgress: { position, positionMs, receivedAt in
+                    viewModel.syncProgress(
+                        position: position,
+                        positionMs: positionMs,
+                        receivedAt: receivedAt
+                    )
+                },
+                onDisplayChange: { updated in
+                    displayNowPlaying = updated
+                },
+                onClose: onClose
+            )
+        }
         .task {
+            if let latest = playbackStore.nowPlaying,
+               NowPlayingDisplaySnapshot(nowPlaying: latest) != NowPlayingDisplaySnapshot(nowPlaying: displayNowPlaying) {
+                displayNowPlaying = latest
+            }
             await refreshNowPlaying(forcePaletteRefresh: true)
+            await syncMatchingInsightJob(forceRefresh: true, reconcileCoordinator: true)
+        }
+        .task(id: insightJobTaskToken) {
+            await syncMatchingInsightJob(forceRefresh: false, reconcileCoordinator: false)
         }
         .onChange(of: trackIdentity) { _, _ in
-            Task { await refreshNowPlaying(forcePaletteRefresh: true) }
+            hasManualInsightToggleForCurrentTrack = false
+            isInsightPaneExpanded = false
+            hasMountedSideLyrics = false
+            hasMountedPrimaryInsight = false
+            isChromeDimmed = false
+            Task {
+                await refreshNowPlaying(forcePaletteRefresh: true)
+                await syncMatchingInsightJob(forceRefresh: true, reconcileCoordinator: true)
+            }
         }
-        .onChange(of: playbackStore.nowPlaying?.artwork) { _, artwork in
+        .onChange(of: viewModel.selectedAIPlatform) { _, newValue in
+            guard viewModel.isModelPickerPresented,
+                  let server = store.currentServer,
+                  !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return
+            }
+            Task {
+                try? await viewModel.selectAIPlatform(newValue, using: server)
+            }
+        }
+        .onChange(of: selectedTab) { _, tab in
+            if tab == .insights {
+                hasMountedSideLyrics = true
+                hasMountedPrimaryInsight = true
+            }
+        }
+        .onChange(of: viewModel.insights) { _, insights in
+            guard !hasManualInsightToggleForCurrentTrack else { return }
+            isInsightPaneExpanded = !insights.isEmpty
+        }
+        .onChange(of: displayNowPlaying.artwork) { _, artwork in
             Task { await updatePalette(for: artwork) }
-        }
-        .onChange(of: playbackSyncToken) { _, token in
-            viewModel.syncProgress(
-                position: token.position,
-                positionMs: token.positionMs,
-                receivedAt: token.receivedAt ?? nowPlaying.receivedAt
-            )
         }
         .onChange(of: favoriteActionStore.state) { _, state in
             handleFavoriteActionStateChange(state)
         }
-        .onChange(of: playbackStore.hasActiveNowPlaying) { _, hasActive in
-            if !hasActive {
-                onClose()
+        .onChange(of: isWindowFullscreen) { _, fullscreen in
+            if !fullscreen {
+                isChromeDimmed = false
+            }
+        }
+        .onChange(of: performanceModeEnabled) { _, enabled in
+            if enabled {
+                isChromeDimmed = false
             }
         }
         .onDisappear {
@@ -67,48 +156,160 @@ struct NowPlayingView: View {
             refreshFullscreenState()
         }
         .modifier(FullscreenStateObserver(onChange: refreshFullscreenState))
+        .modifier(
+            QuietChromeActivityObserver(
+                isEnabled: isWindowFullscreen && !performanceModeEnabled,
+                isPaused: isTopBarHovered || favoriteActionLoading || favoriteActionNotice != nil || viewModel.playbackState.bannerText != nil || viewModel.isModelPickerPresented,
+                isChromeDimmed: $isChromeDimmed
+            )
+        )
+        .sheet(isPresented: modelPickerPresentedBinding) {
+            InsightModelPickerContent(
+                subjectLabel: "曲目",
+                selectedAIPlatform: $viewModel.selectedAIPlatform,
+                selectedAIModel: $viewModel.selectedAIModel,
+                availableAIPlatforms: viewModel.availableAIPlatforms,
+                availableAIModels: viewModel.availableAIModels,
+                isConfirmDisabled: isModelPickerConfirmDisabled,
+                onCancel: { viewModel.dismissModelPicker() },
+                onConfirm: { confirmInsightGeneration() }
+            )
+            .padding(22)
+            .frame(width: 380)
+            .preferredColorScheme(.dark)
+        }
         .background(
             Group {
                 Button("") { onClose() }.keyboardShortcut("j", modifiers: .command)
                 Button("") { onClose() }.keyboardShortcut(.escape, modifiers: [])
+                Button("") { toggleInsightShortcut() }.keyboardShortcut("i", modifiers: .command)
             }
             .opacity(0)
             .allowsHitTesting(false)
         )
     }
 
-    private var currentNowPlaying: NowPlaying {
-        playbackStore.nowPlaying ?? nowPlaying
+    private func toggleInsightShortcut() {
+        if isWindowFullscreen || lastKnownWideCanvas {
+            withAnimation(performanceModeEnabled ? nil : .easeInOut(duration: 0.22)) {
+                hasManualInsightToggleForCurrentTrack = true
+                isInsightPaneExpanded.toggle()
+            }
+        } else {
+            withAnimation(performanceModeEnabled ? nil : .easeOut(duration: 0.16)) {
+                selectedTab = selectedTab == .lyrics ? .insights : .lyrics
+            }
+        }
+    }
+
+    private var lastKnownWideCanvas: Bool {
+        #if os(macOS)
+        let width = (NSApp.keyWindow ?? NSApp.mainWindow)?.frame.width ?? 0
+        return width >= MacNowPlayingLayoutMetrics.wideCanvasThreshold
+        #else
+        return false
+        #endif
     }
 
     private var trackIdentity: String {
-        let active = currentNowPlaying
-        return "\(active.artist)::\(active.album ?? "")::\(active.track)"
+        "\(displayNowPlaying.artist)::\(displayNowPlaying.album ?? "")::\(displayNowPlaying.track)"
     }
 
-    private var playbackSyncToken: PlaybackProgressSyncToken {
-        PlaybackProgressSyncToken(nowPlaying: playbackStore.nowPlaying)
+    private var activeTrackSnapshot: Track {
+        PlayerViewModel.trackSnapshot(from: displayNowPlaying)
+    }
+
+    private var matchingInsightJob: InsightAnalysisJob? {
+        guard let activeJob = insightCoordinator.activeJob,
+              activeJob.matches(track: activeTrackSnapshot) else {
+            return nil
+        }
+        return activeJob
+    }
+
+    private var insightJobTaskToken: String {
+        guard let job = matchingInsightJob else { return "none::\(trackIdentity)" }
+        return "\(trackIdentity)::\(job.id)::\(job.phase.rawValue)::\(job.updatedAt ?? "")"
+    }
+
+    private var insightActionState: MacNowPlayingInsightActionState {
+        MacNowPlayingInsightActionState(
+            generationState: viewModel.insightGenerationState,
+            statusMessage: viewModel.generationStatusMessage,
+            activeModelLabel: viewModel.activeInsightModelLabel,
+            isEnabled: store.currentServer != nil
+        )
+    }
+
+    private var modelPickerPresentedBinding: Binding<Bool> {
+        Binding(
+            get: { viewModel.isModelPickerPresented },
+            set: { presented in
+                if !presented {
+                    viewModel.dismissModelPicker()
+                } else {
+                    viewModel.isModelPickerPresented = true
+                }
+            }
+        )
+    }
+
+    private var isModelPickerConfirmDisabled: Bool {
+        viewModel.selectedAIPlatform.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || viewModel.availableAIModels.isEmpty
+            || viewModel.insightGenerationState == .loadingModels
+            || viewModel.insightGenerationState == .generating
+            || viewModel.selectedAIModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func triggerInsightGeneration() {
+        guard let server = store.currentServer else { return }
+        isChromeDimmed = false
+        Task {
+            await viewModel.beginInsightGeneration(using: server)
+        }
+    }
+
+    private func confirmInsightGeneration() {
+        guard let server = store.currentServer else { return }
+        let snapshot = displayNowPlaying
+        Task {
+            await viewModel.confirmInsightGeneration(
+                using: server,
+                coordinator: insightCoordinator,
+                nowPlaying: snapshot
+            )
+        }
+    }
+
+    private func syncMatchingInsightJob(forceRefresh: Bool, reconcileCoordinator: Bool) async {
+        guard let server = store.currentServer else { return }
+        await viewModel.syncInsightJob(
+            insightCoordinator.activeJob,
+            using: server,
+            nowPlaying: displayNowPlaying,
+            coordinator: insightCoordinator,
+            forceRefresh: forceRefresh
+        )
+        if reconcileCoordinator {
+            await insightCoordinator.reconcileIfNeeded(using: server)
+        }
     }
 
     private var duration: TimeInterval {
-        TimeInterval(currentNowPlaying.duration ?? 0)
-    }
-
-    private var progress: Double {
-        guard duration > 0 else { return 0 }
-        return min(viewModel.currentTime / duration, 1.0)
+        TimeInterval(displayNowPlaying.duration ?? 0)
     }
 
     private var favoriteStatus: NowPlayingFavoriteStatus {
-        .init(projection: currentNowPlaying.favoriteProjection)
+        .init(projection: displayNowPlaying.favoriteProjection)
     }
 
     private var favoriteActionLoading: Bool {
-        favoriteActionStore.state.isLoading(matching: currentNowPlaying)
+        favoriteActionStore.state.isLoading(matching: displayNowPlaying)
     }
 
     private var favoriteActionNotice: FavoriteActionNotice? {
-        favoriteActionStore.state.notice(matching: currentNowPlaying)
+        favoriteActionStore.state.notice(matching: displayNowPlaying)
     }
 
     private var favoriteStatusTagText: String? {
@@ -128,7 +329,7 @@ struct NowPlayingView: View {
         case .partial:
             return .warning
         case .pending, .unfavoritePending:
-            return .loading
+            return .pending
         case .none:
             return nil
         }
@@ -136,7 +337,7 @@ struct NowPlayingView: View {
 
     private func refreshNowPlaying(forcePaletteRefresh: Bool) async {
         guard let server = store.currentServer else { return }
-        let active = currentNowPlaying
+        let active = displayNowPlaying
 
         viewModel.startProgress(
             position: active.position,
@@ -145,16 +346,24 @@ struct NowPlayingView: View {
         )
         await Task.yield()
 
-        await viewModel.load(
+        let shouldUpdatePalette = forcePaletteRefresh || lastArtworkURL != active.artwork
+        if shouldUpdatePalette {
+            lastArtworkURL = active.artwork
+        }
+
+        async let payloadTask: Void = viewModel.load(
             using: server,
             artist: active.artist,
             album: active.album,
-            track: active.track
+            track: active.track,
+            trackNumber: active.trackNumber,
+            discNumber: active.discNumber
         )
 
-        guard forcePaletteRefresh || lastArtworkURL != active.artwork else { return }
-        lastArtworkURL = active.artwork
-        await updatePalette(for: active.artwork)
+        if shouldUpdatePalette {
+            await updatePalette(for: active.artwork)
+        }
+        await payloadTask
     }
 
     private func updatePalette(for artworkURL: String?) async {
@@ -185,7 +394,7 @@ struct NowPlayingView: View {
         favoriteNoticeDismissTask?.cancel()
         favoriteNoticeDismissTask = nil
 
-        guard state.notice(matching: currentNowPlaying) != nil else { return }
+        guard state.notice(matching: displayNowPlaying) != nil else { return }
         favoriteNoticeDismissTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 3_500_000_000)
             guard !Task.isCancelled else { return }
@@ -195,15 +404,33 @@ struct NowPlayingView: View {
         }
     }
 
-    private func adaptivePanelViewportHeight(for windowHeight: CGFloat) -> CGFloat {
-        let reservedHeight = topBarHeight + progressBarHeight + 28 + 52 + 46 + 10
+    private func adaptivePanelViewportHeight(
+        for windowHeight: CGFloat,
+        topPadding: CGFloat,
+        bottomPadding: CGFloat
+    ) -> CGFloat {
+        let topSpacing: CGFloat = 22
+        let reservedHeight = topBarHeight + topSpacing + topPadding + bottomPadding
         return max(0, windowHeight - reservedHeight)
     }
 
     @ViewBuilder
     private func nowPlayingCanvas(geo: GeometryProxy) -> some View {
-        let displayNowPlaying = currentNowPlaying
-        let panelViewportHeight = adaptivePanelViewportHeight(for: geo.size.height)
+        let hasLyrics = !viewModel.lyricLines.isEmpty || viewModel.isLoadingLyrics
+        let hasInsights = !viewModel.insights.isEmpty
+        let metrics = MacNowPlayingLayoutMetrics.resolve(
+            canvasSize: geo.size,
+            isWindowFullscreen: isWindowFullscreen,
+            hasLyrics: hasLyrics,
+            hasInsights: hasInsights,
+            isInsightPaneExpanded: isInsightPaneExpanded
+        )
+        let showsArtworkColumn = !(metrics.stageMode == .compactDual && selectedTab == .insights)
+        let panelViewportHeight = adaptivePanelViewportHeight(
+            for: geo.size.height,
+            topPadding: metrics.topPadding,
+            bottomPadding: metrics.bottomPadding
+        )
 
         ZStack {
             NowPlayingLiquidBackground(
@@ -214,10 +441,17 @@ struct NowPlayingView: View {
 
             nowPlayingMainContent(
                 displayNowPlaying: displayNowPlaying,
+                metrics: metrics,
+                hasLyrics: hasLyrics,
+                hasInsights: hasInsights,
+                showsArtworkColumn: showsArtworkColumn,
                 panelViewportHeight: panelViewportHeight
             )
 
-            nowPlayingProgressOverlay
+            if !showsArtworkColumn {
+                nowPlayingProgressOverlay
+                    .transition(.opacity)
+            }
         }
         .clipped()
     }
@@ -225,102 +459,203 @@ struct NowPlayingView: View {
     @ViewBuilder
     private func nowPlayingMainContent(
         displayNowPlaying: NowPlaying,
+        metrics: MacNowPlayingLayoutMetrics,
+        hasLyrics: Bool,
+        hasInsights: Bool,
+        showsArtworkColumn: Bool,
         panelViewportHeight: CGFloat
     ) -> some View {
+        let primaryContentLeadingInset = metrics.lyricsStyle.horizontalPadding
+        let showsLyricsInPrimary = metrics.stageMode == .wideTheaterTriple
+            || metrics.stageMode == .wideTheaterDual
+            || (metrics.stageMode == .compactDual && selectedTab == .lyrics)
+        let shouldKeepSideLyricsAlive = metrics.stageMode == .compactDual && (hasMountedSideLyrics || !showsArtworkColumn)
+        let shouldKeepPrimaryLyricsAlive = metrics.stageMode != .wideInsightFocus
+        let shouldKeepPrimaryInsightAlive = !showsLyricsInPrimary || (metrics.stageMode == .compactDual && hasMountedPrimaryInsight)
+        let effectiveChromeDimmed = metrics.allowsQuietChrome
+            && isChromeDimmed
+            && !performanceModeEnabled
+            && !isTopBarHovered
+            && !favoriteActionLoading
+            && favoriteActionNotice == nil
+            && viewModel.playbackState.bannerText == nil
+        let stageTransitionKey = NowPlayingStageTransitionKey(
+            stageMode: metrics.stageMode
+        )
+
         let tabBinding = Binding<MacNowPlayingTab>(
             get: { selectedTab },
             set: { newValue in
-                withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
+                withAnimation(performanceModeEnabled ? nil : .easeOut(duration: 0.16)) {
                     selectedTab = newValue
                 }
             }
         )
 
-        VStack(spacing: 28) {
+        let insightExpandBinding = Binding<Bool>(
+            get: { isInsightPaneExpanded },
+            set: { newValue in
+                withAnimation(performanceModeEnabled ? nil : .easeInOut(duration: 0.24)) {
+                    hasManualInsightToggleForCurrentTrack = true
+                    isInsightPaneExpanded = newValue
+                }
+            }
+        )
+
+        let stageHeight = metrics.preferredStageMaxHeight.map { min(panelViewportHeight, $0) } ?? panelViewportHeight
+
+        VStack(spacing: 22) {
             NowPlayingTopBar(
                 favoriteStatus: favoriteStatus,
                 favoriteActionLoading: favoriteActionLoading,
                 favoriteActionNotice: favoriteActionNotice,
                 lyricsFollowMode: $lyricsFollowMode,
                 selectedTab: tabBinding,
+                stageMode: metrics.stageMode,
+                hasLyrics: hasLyrics,
+                hasInsights: hasInsights,
+                isGeneratingInsight: insightActionState.generationState == .generating,
+                isInsightPaneExpanded: insightExpandBinding,
+                hidesLeadingTitle: metrics.hidesLeadingTitle,
                 statusBannerText: viewModel.playbackState.bannerText,
+                leftColumnWidth: metrics.leftColumnWidth,
+                columnSpacing: metrics.columnSpacing,
+                primaryContentLeadingInset: primaryContentLeadingInset,
                 onFavorite: {
-                    guard favoriteStatus.allowsFavoriteAction else { return }
                     Task {
-                        await store.setFavorite(
-                            artist: displayNowPlaying.artist,
-                            album: displayNowPlaying.album,
-                            track: displayNowPlaying.track,
-                            trackNumber: displayNowPlaying.trackNumber,
-                            discNumber: displayNowPlaying.discNumber,
-                            favorite: true
-                        )
+                        await store.favoriteActiveNowPlaying()
                     }
                 },
                 onClose: onClose
             )
-            .readHeight { topBarHeight = $0 }
-
-            HStack(alignment: .top, spacing: 48) {
-                // 左侧副展示区 (Secondary Slot)
-                ZStack(alignment: .topLeading) {
-                    if selectedTab == .lyrics {
-                        NowPlayingLeftPanel(
-                            nowPlaying: displayNowPlaying,
-                            insightSummary: viewModel.insights.primaryInsight?.teaserText,
-                            favoriteStatusTagText: favoriteStatusTagText,
-                            favoriteStatusTagTone: favoriteStatusTagTone
-                        )
-                        .transition(
-                            .asymmetric(
-                                insertion: .move(edge: .leading).combined(with: .opacity),
-                                removal: .move(edge: .leading).combined(with: .opacity)
-                            )
-                        )
-                    } else {
-                        NowPlayingSideLyricsPanel(
-                            lines: viewModel.lyricLines,
-                            currentLineID: viewModel.currentLineID,
-                            highlightedIndex: viewModel.currentLineIndex,
-                            followMode: $lyricsFollowMode,
-                            onExpandToMain: {
-                                withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
-                                    selectedTab = .lyrics
-                                }
-                            }
-                        )
-                        .transition(
-                            .asymmetric(
-                                insertion: .move(edge: .trailing).combined(with: .opacity),
-                                removal: .move(edge: .trailing).combined(with: .opacity)
-                            )
-                        )
-                    }
+            .opacity(effectiveChromeDimmed ? 0.18 : 1.0)
+            .animation(performanceModeEnabled ? nil : .easeInOut(duration: 0.25), value: effectiveChromeDimmed)
+            .onHover { hovering in
+                isTopBarHovered = hovering
+                if hovering {
+                    isChromeDimmed = false
                 }
-                .frame(maxWidth: 380)
-                .frame(height: panelViewportHeight, alignment: .topLeading)
+            }
+            .frame(maxWidth: metrics.contentMaxWidth, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .readHeight {
+                if abs(topBarHeight - $0) > 0.5 {
+                    topBarHeight = $0
+                }
+            }
 
-                // 右侧主展示区 (Primary Slot)
-                ZStack(alignment: .topLeading) {
-                    if selectedTab == .lyrics {
-                        NowPlayingLyricsPanel(
-                            lines: viewModel.lyricLines,
-                            currentLineID: viewModel.currentLineID,
-                            highlightedIndex: viewModel.currentLineIndex,
-                            followMode: $lyricsFollowMode
-                        )
-                        .transition(
-                            .asymmetric(
-                                insertion: .move(edge: .leading).combined(with: .opacity),
-                                removal: .move(edge: .leading).combined(with: .opacity)
+            VStack(spacing: 0) {
+                Spacer(minLength: 0)
+
+                HStack(alignment: .top, spacing: metrics.columnSpacing) {
+                    // 左侧锚点 / 辅助歌词区 (Anchor / Secondary Slot)：窄窗切换按需懒挂载并保活，避免反复销毁重建
+                    ZStack(alignment: .topLeading) {
+                        if metrics.stageMode == .compactDual || showsArtworkColumn {
+                            NowPlayingLeftPanel(
+                                nowPlaying: displayNowPlaying,
+                                artworkSize: metrics.artworkSize,
+                                artworkCornerRadius: metrics.artworkCornerRadius,
+                                titleFontSize: metrics.stageMode == .wideTheaterDual ? 32 : 28,
+                                subtitleFontSize: metrics.stageMode == .wideTheaterDual ? 17 : 15,
+                                favoriteStatusTagText: favoriteStatusTagText,
+                                favoriteStatusTagTone: favoriteStatusTagTone,
+                                progressState: viewModel.progressState,
+                                duration: duration,
+                                compactInsightHint: metrics.stageMode == .compactDual ? viewModel.insights.primaryInsight?.teaserText : nil,
+                                onTapInsightHint: {
+                                    withAnimation(performanceModeEnabled ? nil : .easeOut(duration: 0.16)) {
+                                        selectedTab = .insights
+                                    }
+                                },
+                                verticallyCentered: false
                             )
-                        )
-                    } else {
-                        MacNowPlayingInsightPanel(
+                            .opacity(showsArtworkColumn ? 1 : 0)
+                            .allowsHitTesting(showsArtworkColumn)
+                            .zIndex(showsArtworkColumn ? 1 : 0)
+                            .accessibilityIdentifier(UIAccessibilityID.nowPlayingArtworkColumn)
+                        }
+
+                        if shouldKeepSideLyricsAlive {
+                            NowPlayingSideLyricsPanel(
+                                lines: viewModel.lyricLines,
+                                currentLineID: viewModel.currentLineID,
+                                highlightedIndex: viewModel.currentLineIndex,
+                                followMode: $lyricsFollowMode,
+                                timelineAnchor: viewModel.lyricTimelineAnchor,
+                                isLoading: viewModel.isLoadingLyrics,
+                                isActiveVisibility: !showsArtworkColumn,
+                                trackHeader: displayNowPlaying,
+                                onExpandToMain: {
+                                    withAnimation(performanceModeEnabled ? nil : .easeOut(duration: 0.16)) {
+                                        selectedTab = .lyrics
+                                    }
+                                }
+                            )
+                            .padding(.bottom, 16)
+                            .opacity(showsArtworkColumn ? 0 : 1)
+                            .allowsHitTesting(!showsArtworkColumn)
+                            .zIndex(showsArtworkColumn ? 0 : 1)
+                        }
+                    }
+                    .frame(width: metrics.leftColumnWidth, alignment: .topLeading)
+                    .frame(height: stageHeight, alignment: .topLeading)
+
+                    // 中央主展示区 (Primary Slot)：歌词与音眸面板按需懒挂载并保活，切换时只做轻量淡切
+                    ZStack(alignment: .topLeading) {
+                        if shouldKeepPrimaryLyricsAlive {
+                            NowPlayingLyricsPanel(
+                                lines: viewModel.lyricLines,
+                                currentLineID: viewModel.currentLineID,
+                                highlightedIndex: viewModel.currentLineIndex,
+                                followMode: $lyricsFollowMode,
+                                style: metrics.lyricsStyle,
+                                timelineAnchor: viewModel.lyricTimelineAnchor,
+                                isLoading: viewModel.isLoadingLyrics,
+                                viewportHeight: stageHeight,
+                                isActiveVisibility: showsLyricsInPrimary,
+                                onUserScroll: {
+                                    guard lyricsFollowMode else { return }
+                                    lyricsFollowMode = false
+                                }
+                            )
+                            .frame(maxWidth: metrics.primaryMaxReadableWidth, maxHeight: .infinity, alignment: .topLeading)
+                            .opacity(showsLyricsInPrimary ? 1 : 0)
+                            .allowsHitTesting(showsLyricsInPrimary)
+                            .zIndex(showsLyricsInPrimary ? 1 : 0)
+                            .accessibilityIdentifier(UIAccessibilityID.nowPlayingLyricsColumn)
+                        }
+
+                        if shouldKeepPrimaryInsightAlive {
+                            MacNowPlayingInsightPanel(
+                                items: viewModel.insights,
+                                selectedInsightIndex: $viewModel.selectedInsightIndex,
+                                insightViewMode: $viewModel.insightViewMode,
+                                actionState: insightActionState,
+                                onGenerateInsight: triggerInsightGeneration
+                            )
+                            .frame(maxWidth: metrics.insightMaxReadableWidth, maxHeight: .infinity, alignment: .topLeading)
+                            .opacity(showsLyricsInPrimary ? 0 : 1)
+                            .allowsHitTesting(!showsLyricsInPrimary)
+                            .zIndex(showsLyricsInPrimary ? 0 : 1)
+                            .accessibilityIdentifier(UIAccessibilityID.nowPlayingInsightColumn)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+                    // 宽屏三栏右翼：音眸伴读面板（仅增量滑入，不打散左/中锚点）
+                    if metrics.stageMode == .wideTheaterTriple, let rightWidth = metrics.rightColumnWidth {
+                        MacNowPlayingTheaterInsightColumn(
                             items: viewModel.insights,
                             selectedInsightIndex: $viewModel.selectedInsightIndex,
-                            insightViewMode: $viewModel.insightViewMode
+                            insightViewMode: $viewModel.insightViewMode,
+                            actionState: insightActionState,
+                            onGenerateInsight: triggerInsightGeneration,
+                            onCollapse: {
+                                insightExpandBinding.wrappedValue = false
+                            }
                         )
+                        .frame(width: rightWidth, height: stageHeight, alignment: .topLeading)
+                        .accessibilityIdentifier(UIAccessibilityID.nowPlayingInsightColumn)
                         .transition(
                             .asymmetric(
                                 insertion: .move(edge: .trailing).combined(with: .opacity),
@@ -329,28 +664,121 @@ struct NowPlayingView: View {
                         )
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .animation(performanceModeEnabled ? nil : .easeInOut(duration: 0.24), value: stageTransitionKey)
+                .frame(height: stageHeight, alignment: .topLeading)
+                .frame(maxWidth: metrics.contentMaxWidth, alignment: .topLeading)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .accessibilityIdentifier(UIAccessibilityID.nowPlayingStage)
+
+                Spacer(minLength: 0)
             }
-            .frame(maxWidth: .infinity, maxHeight: panelViewportHeight, alignment: .topLeading)
+            .frame(maxWidth: .infinity, maxHeight: panelViewportHeight, alignment: .center)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .padding(.horizontal, 34)
-        .padding(.top, 52)
-        .padding(.bottom, 46)
+        .padding(.horizontal, metrics.horizontalPadding)
+        .padding(.top, metrics.topPadding)
+        .padding(.bottom, metrics.bottomPadding)
     }
 
     private var nowPlayingProgressOverlay: some View {
         VStack {
             Spacer()
-            NowPlayingBottomProgressBar(
-                currentTime: viewModel.currentTime,
-                duration: duration,
-                progress: progress
+            NowPlayingLiveProgressBar(
+                progressState: viewModel.progressState,
+                duration: duration
             )
-            .readHeight { progressBarHeight = $0 }
             .padding(.horizontal, 22)
             .padding(.bottom, 10)
         }
+    }
+}
+
+/// 隔离高频 `currentTime` 订阅，仅重绘底部进度条而不触发主画布刷新。
+private struct NowPlayingLiveProgressBar: View {
+    let progressState: PlayerProgressState
+    let duration: TimeInterval
+
+    private var progress: Double {
+        guard duration > 0 else { return 0 }
+        return min(max(progressState.currentTime / duration, 0), 1.0)
+    }
+
+    var body: some View {
+        NowPlayingBottomProgressBar(
+            currentTime: progressState.currentTime,
+            duration: duration,
+            progress: progress
+        )
+    }
+}
+
+/// 非进度展示字段快照，用于过滤高频 WS `position` / `positionMs` / `receivedAt` 心跳。
+struct NowPlayingDisplaySnapshot: Equatable {
+    let artist: String
+    let album: String?
+    let albumSubtitle: String?
+    let track: String
+    let duration: Int?
+    let sampleRate: Int?
+    let artwork: String?
+    let favoriteProjection: TrackFavoriteProjection
+    let trackNumber: Int?
+    let discNumber: Int?
+    let genre: String?
+
+    init(nowPlaying: NowPlaying) {
+        self.artist = nowPlaying.artist
+        self.album = nowPlaying.album
+        self.albumSubtitle = nowPlaying.albumSubtitle
+        self.track = nowPlaying.track
+        self.duration = nowPlaying.duration
+        self.sampleRate = nowPlaying.sampleRate
+        self.artwork = nowPlaying.artwork
+        self.favoriteProjection = nowPlaying.favoriteProjection
+        self.trackNumber = nowPlaying.trackNumber
+        self.discNumber = nowPlaying.discNumber
+        self.genre = nowPlaying.genre
+    }
+}
+
+/// 零视觉同步桥接视图：收口 `PlaybackStore.nowPlaying` 观察，避免主视图随心跳全量重算。
+struct NowPlayingPlaybackSyncBridge: View {
+    @Environment(PlaybackStore.self) private var playbackStore
+
+    let fallbackReceivedAt: Date
+    let onSyncProgress: (Int?, Int?, Date) -> Void
+    let onDisplayChange: (NowPlaying) -> Void
+    let onClose: (() -> Void)?
+
+    private var playbackSyncToken: PlaybackProgressSyncToken {
+        PlaybackProgressSyncToken(nowPlaying: playbackStore.nowPlaying)
+    }
+
+    private var displaySnapshot: NowPlayingDisplaySnapshot? {
+        playbackStore.nowPlaying.map(NowPlayingDisplaySnapshot.init(nowPlaying:))
+    }
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .onChange(of: playbackSyncToken) { _, token in
+                onSyncProgress(
+                    token.position,
+                    token.positionMs,
+                    token.receivedAt ?? fallbackReceivedAt
+                )
+            }
+            .onChange(of: displaySnapshot) { _, newSnapshot in
+                guard newSnapshot != nil, let updated = playbackStore.nowPlaying else { return }
+                onDisplayChange(updated)
+            }
+            .onChange(of: playbackStore.hasActiveNowPlaying) { _, hasActive in
+                if !hasActive {
+                    onClose?()
+                }
+            }
     }
 }
 
@@ -360,7 +788,13 @@ private struct FullscreenStateObserver: ViewModifier {
     func body(content: Content) -> some View {
         #if os(macOS)
         content
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.willEnterFullScreenNotification)) { _ in
+                onChange()
+            }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification)) { _ in
+                onChange()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.willExitFullScreenNotification)) { _ in
                 onChange()
             }
             .onReceive(NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification)) { _ in
@@ -370,6 +804,104 @@ private struct FullscreenStateObserver: ViewModifier {
         content
         #endif
     }
+}
+
+/// 仅在 macOS 原生全屏且非性能模式下，监测鼠标/键盘活跃度以柔淡控制栏，实现 Quiet Chrome。
+private struct QuietChromeActivityObserver: ViewModifier {
+    let isEnabled: Bool
+    let isPaused: Bool
+    @Binding var isChromeDimmed: Bool
+
+    #if os(macOS)
+    @State private var eventMonitor: Any?
+    @State private var idleTask: Task<Void, Never>?
+    @State private var lastActivityAt: TimeInterval = 0
+    #endif
+
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        content
+            .onAppear {
+                updateMonitoringState()
+            }
+            .onChange(of: isEnabled) { _, _ in
+                updateMonitoringState()
+            }
+            .onChange(of: isPaused) { _, paused in
+                if paused {
+                    idleTask?.cancel()
+                    idleTask = nil
+                    if isChromeDimmed {
+                        isChromeDimmed = false
+                    }
+                } else if isEnabled {
+                    scheduleIdleDimming()
+                }
+            }
+            .onDisappear {
+                teardown()
+            }
+        #else
+        content
+        #endif
+    }
+
+    #if os(macOS)
+    private func updateMonitoringState() {
+        if isEnabled {
+            installMonitorIfNeeded()
+            if !isPaused {
+                scheduleIdleDimming()
+            } else if isChromeDimmed {
+                isChromeDimmed = false
+            }
+        } else {
+            teardown()
+            if isChromeDimmed {
+                isChromeDimmed = false
+            }
+        }
+    }
+
+    private func installMonitorIfNeeded() {
+        guard eventMonitor == nil else { return }
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .keyDown, .leftMouseDown]) { event in
+            let now = ProcessInfo.processInfo.systemUptime
+            if now - lastActivityAt >= 0.25 {
+                lastActivityAt = now
+                Task { @MainActor in
+                    guard isEnabled else { return }
+                    if isChromeDimmed {
+                        isChromeDimmed = false
+                    }
+                    if !isPaused {
+                        scheduleIdleDimming()
+                    }
+                }
+            }
+            return event
+        }
+    }
+
+    private func scheduleIdleDimming() {
+        idleTask?.cancel()
+        guard isEnabled, !isPaused else { return }
+        idleTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            guard !Task.isCancelled, isEnabled, !isPaused else { return }
+            isChromeDimmed = true
+        }
+    }
+
+    private func teardown() {
+        idleTask?.cancel()
+        idleTask = nil
+        if let eventMonitor {
+            NSEvent.removeMonitor(eventMonitor)
+            self.eventMonitor = nil
+        }
+    }
+    #endif
 }
 
 private struct HeightReporter: ViewModifier {
@@ -401,63 +933,153 @@ private extension View {
 }
 
 struct NowPlayingTopBar: View {
+    @Environment(\.sonicPerformanceModeEnabled) private var performanceModeEnabled
+
     let favoriteStatus: NowPlayingFavoriteStatus
     let favoriteActionLoading: Bool
     let favoriteActionNotice: FavoriteActionNotice?
     @Binding var lyricsFollowMode: Bool
     @Binding var selectedTab: MacNowPlayingTab
+    var stageMode: MacNowPlayingStageMode = .compactDual
+    var hasLyrics: Bool = true
+    var hasInsights: Bool = false
+    var isGeneratingInsight: Bool = false
+    @Binding var isInsightPaneExpanded: Bool
+    var hidesLeadingTitle: Bool = false
     let statusBannerText: String?
+    var leftColumnWidth: CGFloat = 370
+    var columnSpacing: CGFloat = 48
+    var primaryContentLeadingInset: CGFloat = LyricsPresentationStyle.immersiveMain.horizontalPadding
     let onFavorite: () -> Void
     let onClose: () -> Void
 
+    init(
+        favoriteStatus: NowPlayingFavoriteStatus,
+        favoriteActionLoading: Bool,
+        favoriteActionNotice: FavoriteActionNotice?,
+        lyricsFollowMode: Binding<Bool>,
+        selectedTab: Binding<MacNowPlayingTab>,
+        stageMode: MacNowPlayingStageMode = .compactDual,
+        hasLyrics: Bool = true,
+        hasInsights: Bool = false,
+        isGeneratingInsight: Bool = false,
+        isInsightPaneExpanded: Binding<Bool> = .constant(false),
+        hidesLeadingTitle: Bool = false,
+        statusBannerText: String?,
+        leftColumnWidth: CGFloat = 370,
+        columnSpacing: CGFloat = 48,
+        primaryContentLeadingInset: CGFloat = LyricsPresentationStyle.immersiveMain.horizontalPadding,
+        onFavorite: @escaping () -> Void,
+        onClose: @escaping () -> Void
+    ) {
+        self.favoriteStatus = favoriteStatus
+        self.favoriteActionLoading = favoriteActionLoading
+        self.favoriteActionNotice = favoriteActionNotice
+        _lyricsFollowMode = lyricsFollowMode
+        _selectedTab = selectedTab
+        self.stageMode = stageMode
+        self.hasLyrics = hasLyrics
+        self.hasInsights = hasInsights
+        self.isGeneratingInsight = isGeneratingInsight
+        _isInsightPaneExpanded = isInsightPaneExpanded
+        self.hidesLeadingTitle = hidesLeadingTitle
+        self.statusBannerText = statusBannerText
+        self.leftColumnWidth = leftColumnWidth
+        self.columnSpacing = columnSpacing
+        self.primaryContentLeadingInset = primaryContentLeadingInset
+        self.onFavorite = onFavorite
+        self.onClose = onClose
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top) {
+        VStack(alignment: .trailing, spacing: 10) {
+            HStack(alignment: .center, spacing: columnSpacing) {
                 HStack(spacing: 10) {
-                    Text("正在播放")
-                        .font(.system(size: 28, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
+                    if !hidesLeadingTitle {
+                        Text("正在播放")
+                            .font(.system(size: 26, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
+                    }
 
                     if let statusBannerText {
                         PlaybackStatusBanner(text: statusBannerText)
                     }
                 }
+                .frame(width: leftColumnWidth, alignment: .leading)
 
-                Spacer()
-                VStack(alignment: .trailing, spacing: 8) {
+                HStack(alignment: .center, spacing: 10) {
+                    if stageMode == .compactDual {
+                        tabSwitcher
+                            .padding(.leading, primaryContentLeadingInset)
+                    }
+
+                    Spacer(minLength: 12)
+
                     HStack(spacing: 10) {
-                        Picker("", selection: $selectedTab) {
-                            ForEach(MacNowPlayingTab.allCases, id: \.self) { tab in
-                                Text(tab.rawValue).tag(tab)
+                        if stageMode != .compactDual {
+                            Button {
+                                isInsightPaneExpanded.toggle()
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: isInsightPaneExpanded ? "sparkles" : "sparkles")
+                                        .font(.system(size: 11, weight: .semibold))
+                                    Text("音眸")
+                                        .font(.system(size: 11, weight: .semibold))
+                                    if !hasInsights && isGeneratingInsight {
+                                        ProgressView()
+                                            .controlSize(.mini)
+                                            .tint(.white.opacity(0.75))
+                                        Text("· 生成中")
+                                            .font(.system(size: 10, weight: .medium))
+                                            .foregroundStyle(.white.opacity(0.72))
+                                    } else if !hasInsights && !isInsightPaneExpanded {
+                                        Text("· 暂无")
+                                            .font(.system(size: 10, weight: .medium))
+                                            .foregroundStyle(.white.opacity(0.6))
+                                    }
+                                }
+                                .foregroundStyle(.white.opacity(isInsightPaneExpanded ? 0.98 : 0.86))
+                                .padding(.horizontal, 13)
+                                .frame(height: 34)
+                                .sonicLiquidGlassCapsule(
+                                    tint: isInsightPaneExpanded ? .indigo : nil,
+                                    isActive: isInsightPaneExpanded,
+                                    performanceModeEnabled: performanceModeEnabled
+                                )
+                                .contentShape(Capsule())
                             }
+                            .buttonStyle(.plain)
+                            .contentShape(Capsule())
+                            .accessibilityIdentifier(UIAccessibilityID.nowPlayingInsightToggle)
+                            .help("展开或收起音眸伴读（⌘I）")
                         }
-                        .pickerStyle(.segmented)
-                        .frame(width: 220)
 
-                        Button(action: {
-                            withAnimation(.easeInOut(duration: 0.16)) {
-                                lyricsFollowMode.toggle()
+                        if hasLyrics {
+                            Button(action: {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    lyricsFollowMode.toggle()
+                                }
+                            }) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: lyricsFollowMode ? "dot.radiowaves.left.and.right" : "hand.draw")
+                                        .font(.system(size: 11, weight: .semibold))
+                                    Text(lyricsFollowMode ? "跟随播放" : "自由浏览")
+                                        .font(.system(size: 11, weight: .semibold))
+                                }
+                                .foregroundStyle(.white.opacity(0.96))
+                                .padding(.horizontal, 13)
+                                .frame(height: 34)
+                                .sonicLiquidGlassCapsule(
+                                    tint: lyricsFollowMode ? .blue : nil,
+                                    isActive: lyricsFollowMode,
+                                    performanceModeEnabled: performanceModeEnabled
+                                )
+                                .contentShape(Capsule())
                             }
-                        }) {
-                            HStack(spacing: 6) {
-                                Image(systemName: lyricsFollowMode ? "dot.radiowaves.left.and.right" : "hand.draw")
-                                    .font(.system(size: 11, weight: .semibold))
-                                Text(lyricsFollowMode ? "跟随播放" : "自由浏览")
-                                    .font(.system(size: 11, weight: .semibold))
-                            }
-                            .foregroundStyle(.white.opacity(0.96))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
-                            .background(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(lyricsFollowMode ? Color.blue.opacity(0.28) : Color.white.opacity(0.12))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .stroke(.white.opacity(lyricsFollowMode ? 0.22 : 0.12), lineWidth: 1)
-                            )
+                            .buttonStyle(.plain)
+                            .contentShape(Capsule())
+                            .accessibilityIdentifier(UIAccessibilityID.nowPlayingFollowButton)
                         }
-                        .buttonStyle(.plain)
 
                         NowPlayingFavoriteButton(
                             status: favoriteStatus,
@@ -466,33 +1088,64 @@ struct NowPlayingTopBar: View {
                         )
                         Button(action: onClose) {
                             Image(systemName: "xmark")
-                                .font(.system(size: 14, weight: .bold))
-                                .frame(width: 32, height: 32)
-                                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.92))
+                                .frame(width: 34, height: 34)
+                                .sonicLiquidGlassCapsule(performanceModeEnabled: performanceModeEnabled)
+                                .contentShape(Capsule())
                         }
                         .buttonStyle(.plain)
+                        .contentShape(Capsule())
                         .keyboardShortcut("j", modifiers: .command)
-                    }
-
-                    if favoriteActionLoading {
-                        MacFavoriteActionToast(
-                            tone: .loading,
-                            title: "收藏处理中",
-                            message: "正在同步 Apple Music / Last.fm"
-                        )
-                        .transition(.move(edge: .top).combined(with: .opacity).combined(with: .scale(scale: 0.96)))
-                    } else if let favoriteActionNotice {
-                        MacFavoriteActionToast(
-                            tone: favoriteActionNotice.style == .success ? .success : .failure,
-                            title: favoriteActionNotice.style == .success ? "收藏成功" : "收藏失败",
-                            message: favoriteActionNotice.message
-                        )
-                        .transition(.move(edge: .top).combined(with: .opacity).combined(with: .scale(scale: 0.96)))
+                        .accessibilityIdentifier(UIAccessibilityID.nowPlayingCloseButton)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if favoriteActionLoading {
+                MacFavoriteActionToast(
+                    tone: .loading,
+                    title: "收藏处理中",
+                    message: "正在同步 Apple Music / Last.fm"
+                )
+                .transition(.move(edge: .top).combined(with: .opacity).combined(with: .scale(scale: 0.96)))
+            } else if let favoriteActionNotice {
+                MacFavoriteActionToast(
+                    tone: favoriteActionNotice.style == .success ? .success : .failure,
+                    title: favoriteActionNotice.style == .success ? "收藏成功" : "收藏失败",
+                    message: favoriteActionNotice.message
+                )
+                .transition(.move(edge: .top).combined(with: .opacity).combined(with: .scale(scale: 0.96)))
             }
         }
-        .padding(.trailing, 6)
+    }
+
+    private var tabSwitcher: some View {
+        HStack(spacing: 2) {
+            ForEach(MacNowPlayingTab.allCases, id: \.self) { tab in
+                let isSelected = selectedTab == tab
+                Button {
+                    selectedTab = tab
+                } label: {
+                    Text(tab.rawValue)
+                        .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(.white.opacity(isSelected ? 0.98 : 0.68))
+                        .padding(.horizontal, 18)
+                        .frame(height: 30)
+                        .background(
+                            Capsule()
+                                .fill(isSelected ? Color.white.opacity(0.20) : Color.clear)
+                        )
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .contentShape(Capsule())
+            }
+        }
+        .padding(3)
+        .frame(height: 36)
+        .sonicLiquidGlassCapsule(performanceModeEnabled: performanceModeEnabled)
     }
 }
 
@@ -594,9 +1247,162 @@ private struct MacFavoriteActionToast: View {
 }
 
 struct MacNowPlayingInsightPanel: View {
+    @Environment(\.sonicPerformanceModeEnabled) private var performanceModeEnabled
+
     let items: [Insight]
     @Binding var selectedInsightIndex: Int
     @Binding var insightViewMode: InsightViewMode
+    var actionState: MacNowPlayingInsightActionState = .idle
+    var onGenerateInsight: (() -> Void)? = nil
+
+    private var currentInsight: Insight? {
+        guard !items.isEmpty else { return nil }
+        if selectedInsightIndex < items.count {
+            return items[selectedInsightIndex]
+        }
+        return items.first
+    }
+
+    private var showsHeaderRow: Bool {
+        !items.isEmpty && (items.count > 1 || onGenerateInsight != nil)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if showsHeaderRow {
+                HStack(spacing: 12) {
+                    Text(
+                        insightViewMode == .history
+                            ? "共 \(items.count) 个历史版本"
+                            : (currentInsight?.providerLine ?? "音眸洞察")
+                    )
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.66))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+
+                    Spacer(minLength: 12)
+
+                    if items.count > 1 {
+                        versionModeCapsule
+                    }
+
+                    if let onGenerateInsight {
+                        MacNowPlayingInsightRegenerateButton(
+                            buttonSize: 28,
+                            actionState: actionState,
+                            performanceModeEnabled: performanceModeEnabled,
+                            action: onGenerateInsight
+                        )
+                    }
+                }
+                .padding(.horizontal, LyricsPresentationStyle.immersiveMain.horizontalPadding)
+                .padding(.top, 8)
+                .padding(.bottom, 2)
+            }
+
+            if !items.isEmpty {
+                MacNowPlayingInsightInlineStatusBanner(actionState: actionState)
+                    .padding(.horizontal, LyricsPresentationStyle.immersiveMain.horizontalPadding)
+            }
+
+            ScrollView(.vertical, showsIndicators: false) {
+                if items.isEmpty && (onGenerateInsight != nil || actionState.isBusy) {
+                    MacNowPlayingInsightEmptyActionView(
+                        compact: false,
+                        actionState: actionState,
+                        performanceModeEnabled: performanceModeEnabled,
+                        onGenerate: onGenerateInsight
+                    )
+                    .padding(.horizontal, LyricsPresentationStyle.immersiveMain.horizontalPadding)
+                    .padding(.top, 22)
+                    .padding(.bottom, 24)
+                } else if insightViewMode == .history {
+                    InsightHistoryList(
+                        insights: items,
+                        selectedIndex: Binding(
+                            get: { selectedInsightIndex },
+                            set: {
+                                selectedInsightIndex = $0
+                                insightViewMode = .current
+                            }
+                        )
+                    )
+                    .padding(.horizontal, LyricsPresentationStyle.immersiveMain.horizontalPadding)
+                    .padding(.vertical, 14)
+                } else {
+                    InsightPrimaryContentView(
+                        insight: currentInsight,
+                        style: showsHeaderRow ? .immersive.hidingProviderLine() : .immersive,
+                        emptyTitle: "暂无音眸",
+                        emptySubtitle: "当前曲目还没有生成洞察内容。"
+                    )
+                    .padding(.horizontal, LyricsPresentationStyle.immersiveMain.horizontalPadding)
+                    .padding(.top, showsHeaderRow ? 10 : 18)
+                    .padding(.bottom, 20)
+                    .id("insight-\(selectedInsightIndex)")
+                }
+            }
+            .textSelection(.enabled)
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0.0),
+                        .init(color: .black, location: 0.04),
+                        .init(color: .black, location: 0.93),
+                        .init(color: .clear, location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var versionModeCapsule: some View {
+        HStack(spacing: 2) {
+            versionCapsuleButton(title: "当前", mode: .current)
+            versionCapsuleButton(title: "历史 (\(items.count))", mode: .history)
+        }
+        .padding(2.5)
+        .frame(height: 30)
+        .sonicLiquidGlassCapsule(performanceModeEnabled: performanceModeEnabled)
+    }
+
+    @ViewBuilder
+    private func versionCapsuleButton(title: String, mode: InsightViewMode) -> some View {
+        let isSelected = insightViewMode == mode
+        Button {
+            withAnimation(performanceModeEnabled ? nil : .easeInOut(duration: 0.16)) {
+                insightViewMode = mode
+            }
+        } label: {
+            Text(title)
+                .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                .foregroundStyle(.white.opacity(isSelected ? 0.98 : 0.66))
+                .padding(.horizontal, 12)
+                .frame(height: 25)
+                .background(
+                    Capsule()
+                        .fill(isSelected ? Color.white.opacity(0.18) : Color.clear)
+                )
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .contentShape(Capsule())
+    }
+}
+
+struct MacNowPlayingTheaterInsightColumn: View {
+    @Environment(\.sonicPerformanceModeEnabled) private var performanceModeEnabled
+
+    let items: [Insight]
+    @Binding var selectedInsightIndex: Int
+    @Binding var insightViewMode: InsightViewMode
+    var actionState: MacNowPlayingInsightActionState = .idle
+    var onGenerateInsight: (() -> Void)? = nil
+    let onCollapse: () -> Void
 
     private var currentInsight: Insight? {
         guard !items.isEmpty else { return nil }
@@ -607,107 +1413,642 @@ struct MacNowPlayingInsightPanel: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 24) {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.84))
+                    Text("音眸伴读")
+                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.88))
+                }
+
+                Spacer(minLength: 8)
+
+                if items.count > 1 {
+                    Button {
+                        withAnimation(performanceModeEnabled ? nil : .easeInOut(duration: 0.18)) {
+                            insightViewMode = insightViewMode == .history ? .current : .history
+                        }
+                    } label: {
+                        Text(insightViewMode == .history ? "返回当前" : "历史 (\(items.count))")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.86))
+                            .padding(.horizontal, 10)
+                            .frame(height: 26)
+                            .sonicLiquidGlassCapsule(
+                                isActive: insightViewMode == .history,
+                                performanceModeEnabled: performanceModeEnabled
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if !items.isEmpty, let onGenerateInsight {
+                    MacNowPlayingInsightRegenerateButton(
+                        buttonSize: 26,
+                        actionState: actionState,
+                        performanceModeEnabled: performanceModeEnabled,
+                        action: onGenerateInsight
+                    )
+                }
+
+                Button(action: onCollapse) {
+                    Image(systemName: "sidebar.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.76))
+                        .frame(width: 26, height: 26)
+                        .sonicLiquidGlassCapsule(performanceModeEnabled: performanceModeEnabled)
+                }
+                .buttonStyle(.plain)
+                .help("收起音眸伴读（⌘I）")
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 14)
+
+            if !items.isEmpty {
+                MacNowPlayingInsightInlineStatusBanner(actionState: actionState)
+                    .padding(.horizontal, 16)
+            }
+
             ScrollView(.vertical, showsIndicators: false) {
-                if insightViewMode == .history {
+                if items.isEmpty && (onGenerateInsight != nil || actionState.isBusy) {
+                    MacNowPlayingInsightEmptyActionView(
+                        compact: true,
+                        actionState: actionState,
+                        performanceModeEnabled: performanceModeEnabled,
+                        onGenerate: onGenerateInsight
+                    )
+                    .padding(.horizontal, 16)
+                    .padding(.top, 14)
+                    .padding(.bottom, 18)
+                } else if insightViewMode == .history {
                     InsightHistoryList(
                         insights: items,
                         selectedIndex: Binding(
                             get: { selectedInsightIndex },
-                            set: { 
+                            set: {
                                 selectedInsightIndex = $0
                                 insightViewMode = .current
                             }
                         )
                     )
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 18)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
                 } else {
                     InsightPrimaryContentView(
                         insight: currentInsight,
-                        style: .immersive,
+                        style: .theaterCompanion,
                         emptyTitle: "暂无音眸",
                         emptySubtitle: "当前曲目还没有生成洞察内容。"
                     )
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 18)
-                    .id("insight-\(selectedInsightIndex)")
+                    .padding(.top, 14)
+                    .padding(.bottom, 18)
+                    .id("theater-insight-\(selectedInsightIndex)")
                 }
             }
             .textSelection(.enabled)
-
-            if items.count > 1 {
-                InsightVersionPicker(
-                    viewMode: $insightViewMode,
-                    historyCount: items.count,
-                    axis: .vertical
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0.0),
+                        .init(color: .black, location: 0.035),
+                        .init(color: .black, location: 0.93),
+                        .init(color: .clear, location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
                 )
-                .padding(.top, 6)
+            )
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .fill(Color.white.opacity(performanceModeEnabled ? 0.05 : 0.032))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(Color.white.opacity(0.09), lineWidth: 0.75)
+        )
+    }
+}
+
+private struct MacNowPlayingInsightRegenerateButton: View {
+    let buttonSize: CGFloat
+    let actionState: MacNowPlayingInsightActionState
+    let performanceModeEnabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Group {
+                if actionState.isBusy {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(.white.opacity(0.88))
+                } else {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.84))
+                }
+            }
+            .frame(width: buttonSize, height: buttonSize)
+            .sonicLiquidGlassCapsule(
+                tint: actionState.generationState == .generating ? .indigo : nil,
+                isActive: actionState.generationState == .generating,
+                performanceModeEnabled: performanceModeEnabled
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(!actionState.isEnabled || actionState.isBusy)
+        .opacity(actionState.isEnabled ? 1 : 0.45)
+        .accessibilityIdentifier(UIAccessibilityID.nowPlayingInsightRegenerateButton)
+        .help(actionState.generationState == .generating ? "音眸正在后台生成中" : "选择其他模型重新生成音眸")
+    }
+}
+
+private struct MacNowPlayingInsightInlineStatusBanner: View {
+    let actionState: MacNowPlayingInsightActionState
+
+    var body: some View {
+        if actionState.generationState == .generating {
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(.white.opacity(0.82))
+
+                Text(statusText)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.76))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .padding(.vertical, 3)
+        } else if actionState.generationState == .error,
+                  let message = actionState.statusMessage?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !message.isEmpty {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.orange.opacity(0.92))
+
+                Text(message)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Color.orange.opacity(0.92))
+                    .lineLimit(2)
+            }
+            .padding(.vertical, 3)
+        }
+    }
+
+    private var statusText: String {
+        if let label = actionState.activeModelLabel, !label.isEmpty {
+            return "正在生成新版本 · \(label)"
+        }
+        return actionState.statusMessage ?? "正在后台生成音眸…"
+    }
+}
+
+private struct MacNowPlayingInsightEmptyActionView: View {
+    let compact: Bool
+    let actionState: MacNowPlayingInsightActionState
+    let performanceModeEnabled: Bool
+    let onGenerate: (() -> Void)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 14 : 18) {
+            if actionState.generationState == .generating {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(.white.opacity(0.9))
+
+                    Text("音眸生成中")
+                        .font(.system(size: compact ? 11.5 : 12.5, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.72))
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(actionState.activeModelLabel ?? "正在构建曲目洞察")
+                        .font(.system(size: compact ? 17 : 22, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.96))
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Text(actionState.statusMessage ?? "正在后台生成音眸，可先切回歌词继续聆听，完成后将自动呈现。")
+                        .font(.system(size: compact ? 13 : 14.5, weight: .regular))
+                        .foregroundStyle(.white.opacity(0.64))
+                        .lineSpacing(4)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("音眸")
+                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                }
+                .foregroundStyle(.white.opacity(0.56))
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("暂无音眸")
+                        .font(.system(size: compact ? 18 : 24, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.96))
+
+                    Text("基于歌词与曲目语境，生成创作背景、段落赏析与双语对照。")
+                        .font(.system(size: compact ? 13 : 14.5, weight: .regular))
+                        .foregroundStyle(.white.opacity(0.62))
+                        .lineSpacing(4)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if actionState.generationState == .error,
+                   let message = actionState.statusMessage?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !message.isEmpty {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Color.orange.opacity(0.92))
+
+                        Text(message)
+                            .font(.system(size: compact ? 12 : 13, weight: .medium))
+                            .foregroundStyle(Color.orange.opacity(0.92))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                if let onGenerate {
+                    Button(action: onGenerate) {
+                        HStack(spacing: 8) {
+                            if actionState.generationState == .loadingModels {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(.white.opacity(0.94))
+                            } else {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: compact ? 12 : 13, weight: .semibold))
+                            }
+
+                            Text(buttonTitle)
+                                .font(.system(size: compact ? 12.5 : 13.5, weight: .semibold, design: .rounded))
+                        }
+                        .foregroundStyle(.white.opacity(0.96))
+                        .padding(.horizontal, compact ? 16 : 20)
+                        .frame(height: compact ? 34 : 38)
+                        .sonicLiquidGlassCapsule(
+                            tint: .indigo,
+                            isActive: true,
+                            performanceModeEnabled: performanceModeEnabled
+                        )
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!actionState.isEnabled || actionState.isBusy)
+                    .opacity(actionState.isEnabled ? 1 : 0.45)
+                    .accessibilityIdentifier(UIAccessibilityID.nowPlayingInsightGenerateButton)
+                }
             }
         }
-        .mask(
-            LinearGradient(
-                colors: [.clear, .black.opacity(0.94), .black, .black.opacity(0.94), .clear],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        )
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: compact ? .infinity : 460, alignment: .leading)
+    }
+
+    private var buttonTitle: String {
+        if actionState.generationState == .loadingModels {
+            return "读取模型中…"
+        }
+        return actionState.generationState == .error ? "重新生成音眸" : "生成音眸"
     }
 }
 
 struct NowPlayingLeftPanel: View {
     let nowPlaying: NowPlaying
-    let insightSummary: String?
-    let favoriteStatusTagText: String?
-    let favoriteStatusTagTone: NowPlayingArtworkStatusTagTone?
+    var artworkSize: CGFloat = 340
+    var artworkCornerRadius: CGFloat = 18
+    var titleFontSize: CGFloat = 28
+    var subtitleFontSize: CGFloat = 15
+    var insightSummary: String? = nil
+    var favoriteStatusTagText: String? = nil
+    var favoriteStatusTagTone: NowPlayingArtworkStatusTagTone? = nil
+    var progressState: PlayerProgressState? = nil
+    var duration: TimeInterval = 0
+    var staticProgress: (current: TimeInterval, duration: TimeInterval)? = nil
+    var compactInsightHint: String? = nil
+    var onTapInsightHint: (() -> Void)? = nil
+    var verticallyCentered: Bool = false
+
+    private var resolvedInsightHint: String? {
+        let raw = compactInsightHint ?? insightSummary
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            NowPlayingArtwork(
-                artworkURL: nowPlaying.artwork,
-                fallbackTitle: nowPlaying.displayAlbumTitle ?? nowPlaying.track,
-                badgeText: nowPlaying.sampleRateDisplayText,
-                genreText: nowPlaying.genre,
-                statusTagText: favoriteStatusTagText,
-                statusTagTone: favoriteStatusTagTone
-            )
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text(nowPlaying.track)
-                    .font(.system(size: 30, weight: .bold))
-                    .foregroundStyle(.white)
-                    .lineLimit(2)
-
-                Text([nowPlaying.artist, nowPlaying.displayAlbumTitle].compactMap { $0 }.joined(separator: " · "))
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(Color.white.opacity(0.82))
-                    .lineLimit(2)
-                DiscTrackBadgeRow(discNumber: nowPlaying.discNumber, trackNumber: nowPlaying.trackNumber)
+        VStack(alignment: .leading, spacing: 0) {
+            if verticallyCentered {
+                Spacer(minLength: 4)
             }
-            .textSelection(.enabled)
 
-            NowPlayingAdaptiveSummarySection(
-                title: "沉浸模式",
-                text: insightSummary ?? "专注当前播放，把封面、歌词和音眸洞察放到同一块大画布里。"
-            )
-            .textSelection(.enabled)
-            .padding(.top, 0)
+            VStack(alignment: .leading, spacing: 16) {
+                NowPlayingArtwork(
+                    artworkURL: nowPlaying.artwork,
+                    fallbackTitle: nowPlaying.displayAlbumTitle ?? nowPlaying.track,
+                    badgeText: nowPlaying.sampleRateDisplayText,
+                    genreText: nowPlaying.genre,
+                    statusTagText: favoriteStatusTagText,
+                    statusTagTone: favoriteStatusTagTone,
+                    size: artworkSize,
+                    cornerRadius: artworkCornerRadius,
+                    showsOverlayTags: false
+                )
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(nowPlaying.track)
+                        .font(.system(size: titleFontSize, weight: .bold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Text([nowPlaying.artist, nowPlaying.displayAlbumTitle].compactMap { $0 }.joined(separator: " · "))
+                        .font(.system(size: subtitleFontSize, weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.76))
+                        .lineLimit(2)
+                }
+                .textSelection(.enabled)
+
+                NowPlayingMetadataStrip(
+                    sampleRateText: nowPlaying.sampleRateDisplayText,
+                    genreText: nowPlaying.genre,
+                    discNumber: nowPlaying.discNumber,
+                    trackNumber: nowPlaying.trackNumber
+                )
+
+                if let staticProgress {
+                    NowPlayingStageProgressTrack(
+                        currentTime: staticProgress.current,
+                        duration: staticProgress.duration
+                    )
+                    .padding(.top, 2)
+                } else if let progressState {
+                    NowPlayingStageLiveProgressBar(
+                        progressState: progressState,
+                        duration: duration
+                    )
+                    .padding(.top, 2)
+                }
+
+                if let resolvedInsightHint, let onTapInsightHint {
+                    NowPlayingEditorialInsightNote(
+                        text: resolvedInsightHint,
+                        action: onTapInsightHint
+                    )
+                    .padding(.top, 8)
+                }
+            }
+            .frame(width: artworkSize, alignment: .leading)
+
+            if verticallyCentered {
+                Spacer(minLength: 16)
+                Color.clear
+                    .frame(height: 14)
+                    .accessibilityHidden(true)
+            }
         }
+        .frame(maxWidth: .infinity, maxHeight: verticallyCentered ? .infinity : nil, alignment: .leading)
+    }
+}
+
+/// 窄窗歌词态进度条下方的无框唱片内页导读，以克制纯文本排版承载核心摘要并直达音眸。
+private struct NowPlayingEditorialInsightNote: View {
+    let text: String
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 5) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text("音眸导读")
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                }
+                .foregroundStyle(.white.opacity(isHovered ? 0.78 : 0.44))
+
+                Text(text)
+                    .font(.system(size: 12.5, weight: .regular))
+                    .lineSpacing(4)
+                    .foregroundStyle(.white.opacity(isHovered ? 0.86 : 0.56))
+                    .multilineTextAlignment(.leading)
+                    .lineLimit(3)
+                    .truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            withAnimation(.easeInOut(duration: 0.16)) {
+                isHovered = hovering
+            }
+        }
+        .help("点击阅读完整音眸洞察（⌘I）")
+    }
+}
+
+/// 封面下方极简元数据细条，仅承接采样率、流派与碟号/曲序，收藏态统一收口至顶栏收藏按钮。
+struct NowPlayingMetadataStrip: View {
+    let sampleRateText: String?
+    let genreText: String?
+    let discNumber: Int?
+    let trackNumber: Int?
+
+    private var discTrackText: String? {
+        let hasDisc = (discNumber ?? 0) > 0
+        let hasTrack = (trackNumber ?? 0) > 0
+        switch (hasDisc, hasTrack) {
+        case (true, true):
+            return "D\(discNumber ?? 0) · T\(trackNumber ?? 0)"
+        case (false, true):
+            return "T\(trackNumber ?? 0)"
+        case (true, false):
+            return "D\(discNumber ?? 0)"
+        case (false, false):
+            return nil
+        }
+    }
+
+    private var hasAnyItem: Bool {
+        (sampleRateText?.isEmpty == false)
+            || (genreText?.isEmpty == false)
+            || discTrackText != nil
+    }
+
+    var body: some View {
+        if hasAnyItem {
+            HStack(spacing: 6) {
+                if let sampleRateText, !sampleRateText.isEmpty {
+                    metadataPill(text: sampleRateText, icon: "waveform", tint: .white.opacity(0.88))
+                }
+                if let genreText, !genreText.isEmpty {
+                    metadataPill(text: genreText, icon: nil, tint: .white.opacity(0.78))
+                }
+                if let discTrackText {
+                    metadataPill(text: discTrackText, icon: nil, tint: .white.opacity(0.74), isMonospaced: true)
+                }
+            }
+            .lineLimit(1)
+        }
+    }
+
+    @ViewBuilder
+    private func metadataPill(
+        text: String,
+        icon: String?,
+        tint: Color,
+        isMonospaced: Bool = false
+    ) -> some View {
+        HStack(spacing: 4) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(tint)
+            }
+            Text(text)
+                .font(.system(size: 11, weight: .semibold, design: isMonospaced ? .monospaced : .rounded))
+                .foregroundStyle(.white.opacity(0.86))
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 4)
+        .background(
+            Capsule(style: .continuous)
+                .fill(.white.opacity(0.09))
+        )
+        .overlay(
+            Capsule(style: .continuous)
+                .stroke(.white.opacity(0.13), lineWidth: 0.75)
+        )
+    }
+}
+
+/// 隔离高频 `currentTime` 订阅，仅重绘左舞台内置进度条而不触发封面和元数据重排。
+private struct NowPlayingStageLiveProgressBar: View {
+    let progressState: PlayerProgressState
+    let duration: TimeInterval
+
+    var body: some View {
+        NowPlayingStageProgressTrack(
+            currentTime: progressState.currentTime,
+            duration: duration
+        )
+    }
+}
+
+/// 左舞台与封面等宽的 Apple Music 式内嵌进度条。
+struct NowPlayingStageProgressTrack: View {
+    let currentTime: TimeInterval
+    let duration: TimeInterval
+
+    @State private var isHovered = false
+
+    private var progress: Double {
+        guard duration > 0 else { return 0 }
+        return min(max(currentTime / duration, 0), 1.0)
+    }
+
+    var body: some View {
+        VStack(spacing: 7) {
+            GeometryReader { geo in
+                let width = max(geo.size.width, 1)
+                let fillWidth = width * progress
+                ZStack(alignment: .leading) {
+                    Capsule(style: .continuous)
+                        .fill(Color.white.opacity(0.18))
+                    Capsule(style: .continuous)
+                        .fill(Color.white.opacity(isHovered ? 0.96 : 0.84))
+                        .frame(width: max(progress > 0 ? 4 : 0, fillWidth))
+                }
+            }
+            .frame(height: isHovered ? 6 : 4)
+            .animation(.easeInOut(duration: 0.14), value: isHovered)
+
+            HStack {
+                Text(formatTime(currentTime))
+                Spacer()
+                Text(formatTime(duration))
+            }
+            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+            .foregroundStyle(.white.opacity(isHovered ? 0.90 : 0.52))
+            .animation(.easeInOut(duration: 0.14), value: isHovered)
+        }
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHovered = hovering
+        }
+    }
+
+    private func formatTime(_ seconds: TimeInterval) -> String {
+        let total = max(Int(seconds), 0)
+        return String(format: "%02d:%02d", total / 60, total % 60)
     }
 }
 
 struct NowPlayingSideLyricsPanel: View {
+    @Environment(\.sonicPerformanceModeEnabled) private var performanceModeEnabled
+
     let lines: [LyricLine]
     let currentLineID: UUID?
     let highlightedIndex: Int?
     @Binding var followMode: Bool
+    var timelineAnchor: LyricTimelineAnchor = .inactive
+    var isLoading: Bool = false
+    var isActiveVisibility: Bool = true
+    var trackHeader: NowPlaying? = nil
     let onExpandToMain: () -> Void
 
     @State private var isHovered = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if let trackHeader {
+                HStack(spacing: 10) {
+                    ArtworkSquareView(
+                        artworkURL: trackHeader.artwork,
+                        fallbackTitle: trackHeader.displayAlbumTitle ?? trackHeader.track,
+                        size: 38,
+                        cornerRadius: 8,
+                        style: .vivid
+                    )
+                    .frame(width: 38, height: 38)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(.white.opacity(0.16), lineWidth: 0.75)
+                    )
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(trackHeader.track)
+                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.95))
+                            .lineLimit(1)
+
+                        Text(trackHeader.artist)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.66))
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 4)
+                }
+                .padding(.horizontal, 4)
+                .padding(.bottom, 2)
+            }
+
             HStack {
                 HStack(spacing: 6) {
                     Image(systemName: "music.note.list")
@@ -729,20 +2070,21 @@ struct NowPlayingSideLyricsPanel: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(.white.opacity(isHovered ? 0.15 : 0.08))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(.white.opacity(isHovered ? 0.24 : 0.12), lineWidth: 1)
+            .sonicLiquidGlassRoundedRect(
+                cornerRadius: 10,
+                isActive: isHovered,
+                performanceModeEnabled: performanceModeEnabled
             )
 
             NowPlayingLyricsPanel(
                 lines: lines,
                 currentLineID: currentLineID,
                 highlightedIndex: highlightedIndex,
-                followMode: $followMode
+                followMode: $followMode,
+                style: .sideCompanion,
+                timelineAnchor: timelineAnchor,
+                isLoading: isLoading,
+                isActiveVisibility: isActiveVisibility
             )
         }
         .padding(10)
@@ -763,33 +2105,6 @@ struct NowPlayingSideLyricsPanel: View {
         .onTapGesture {
             onExpandToMain()
         }
-    }
-}
-
-private struct NowPlayingAdaptiveSummarySection: View {
-    let title: String
-    let text: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(.headline)
-                .foregroundStyle(.white.opacity(0.9))
-
-            ViewThatFits(in: .vertical) {
-                Text(text)
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.56))
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Text(text)
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.56))
-                    .lineLimit(6)
-                    .truncationMode(.tail)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -876,6 +2191,7 @@ struct CapsuleBadge: View {
 }
 
 struct NowPlayingFavoriteButton: View {
+    @Environment(\.sonicPerformanceModeEnabled) private var performanceModeEnabled
     let status: NowPlayingFavoriteStatus
     let isLoading: Bool
     let action: () -> Void
@@ -890,18 +2206,21 @@ struct NowPlayingFavoriteButton: View {
                         .tint(iconColor)
                 } else {
                     Image(systemName: iconName)
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(iconColor)
                 }
             }
-            .frame(width: 32, height: 32)
-            .background(
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(backgroundOpacity)
+            .frame(width: 34, height: 34)
+            .sonicLiquidGlassCapsule(
+                tint: glassTint,
+                isActive: status != .none || isHovered,
+                performanceModeEnabled: performanceModeEnabled
             )
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .buttonStyle(PressableButtonStyle())
+        .contentShape(Capsule())
         .disabled(!status.allowsFavoriteAction || isLoading)
         .onHover { hovering in
             withAnimation(.easeInOut(duration: 0.12)) {
@@ -909,6 +2228,15 @@ struct NowPlayingFavoriteButton: View {
             }
         }
         .help(helpText)
+    }
+
+    private var glassTint: Color? {
+        if isLoading { return .orange }
+        switch status {
+        case .full: return .yellow
+        case .partial, .pending, .unfavoritePending: return .orange
+        case .none: return nil
+        }
     }
 
     private var iconName: String {
@@ -964,10 +2292,10 @@ struct NowPlayingFavoriteButton: View {
         }
         switch status {
         case .full: return "已同步到 Apple Music + Last.fm"
-        case .partial: return "已在单平台收藏，点击补全双平台收藏"
+        case .partial: return "已在单平台收藏，点击或按 . 补全双平台收藏"
         case .pending: return "收藏已记录，等待后端归因同步"
         case .unfavoritePending: return "取消收藏已记录，等待后端归因同步"
-        case .none: return "收藏到 Apple Music / Last.fm"
+        case .none: return "收藏到 Apple Music / Last.fm（快捷键 .）"
         }
     }
 }
@@ -1101,35 +2429,40 @@ struct NowPlayingArtwork: View {
     var genreText: String? = nil
     var statusTagText: String? = nil
     var statusTagTone: NowPlayingArtworkStatusTagTone? = nil
+    var size: CGFloat = 340
+    var cornerRadius: CGFloat = 18
+    var showsOverlayTags: Bool = true
     @Environment(\.sonicPerformanceModeEnabled) private var performanceModeEnabled
 
     var body: some View {
         ArtworkSquareView(
             artworkURL: artworkURL,
             fallbackTitle: fallbackTitle,
-            size: 340,
-            cornerRadius: 18,
+            size: size,
+            cornerRadius: cornerRadius,
             style: .vivid
         )
-        .frame(width: 340, height: 340)
+        .frame(width: size, height: size)
         .overlay(
-            RoundedRectangle(cornerRadius: 18)
+            RoundedRectangle(cornerRadius: cornerRadius)
                 .stroke(.white.opacity(0.16), lineWidth: 1)
         )
         .overlay(alignment: .topTrailing) {
-            HStack(spacing: 8) {
-                if let badgeText, !badgeText.isEmpty {
-                    NowPlayingCornerTag(text: badgeText)
-                }
+            if showsOverlayTags {
+                HStack(spacing: 8) {
+                    if let badgeText, !badgeText.isEmpty {
+                        NowPlayingCornerTag(text: badgeText)
+                    }
 
-                if let statusTagText, !statusTagText.isEmpty, let statusTagTone {
-                    NowPlayingArtworkStatusTag(text: statusTagText, tone: statusTagTone)
+                    if let statusTagText, !statusTagText.isEmpty, let statusTagTone {
+                        NowPlayingArtworkStatusTag(text: statusTagText, tone: statusTagTone)
+                    }
                 }
+                .padding(12)
             }
-            .padding(12)
         }
         .overlay(alignment: .bottomTrailing) {
-            if let genreText, !genreText.isEmpty {
+            if showsOverlayTags, let genreText, !genreText.isEmpty {
                 NowPlayingCornerTag(text: genreText)
                     .padding(12)
             }
@@ -1166,6 +2499,7 @@ struct NowPlayingCornerTag: View {
 
 enum NowPlayingArtworkStatusTagTone {
     case loading
+    case pending
     case success
     case warning
     case neutral
@@ -1182,6 +2516,8 @@ struct NowPlayingArtworkStatusTag: View {
                 case .loading:
                     ProgressView()
                         .controlSize(.mini)
+                case .pending:
+                    Image(systemName: "clock.fill")
                 case .success:
                     Image(systemName: "star.fill")
                 case .warning:
@@ -1213,7 +2549,7 @@ struct NowPlayingArtworkStatusTag: View {
 
     private var iconColor: Color {
         switch tone {
-        case .loading:
+        case .loading, .pending:
             return Color.orange.opacity(0.98)
         case .success:
             return Color.green.opacity(0.98)
@@ -1226,7 +2562,7 @@ struct NowPlayingArtworkStatusTag: View {
 
     private var backgroundColor: Color {
         switch tone {
-        case .loading:
+        case .loading, .pending:
             return Color.black.opacity(0.58)
         case .success:
             return Color.black.opacity(0.50)
@@ -1239,7 +2575,7 @@ struct NowPlayingArtworkStatusTag: View {
 
     private var borderColor: Color {
         switch tone {
-        case .loading:
+        case .loading, .pending:
             return Color.orange.opacity(0.24)
         case .success:
             return Color.green.opacity(0.26)
@@ -1252,7 +2588,7 @@ struct NowPlayingArtworkStatusTag: View {
 
     private var shadowColor: Color {
         switch tone {
-        case .loading:
+        case .loading, .pending:
             return Color.black.opacity(0.18)
         case .success:
             return Color.black.opacity(0.16)
@@ -1264,137 +2600,6 @@ struct NowPlayingArtworkStatusTag: View {
     }
 }
 
-struct NowPlayingLyricsPanel: View {
-    let lines: [LyricLine]
-    let currentLineID: UUID?
-    let highlightedIndex: Int?
-    @Binding var followMode: Bool
-    var scrollRequestToken: Int = 0
-    var scrollEnabled: Bool = true
-    var bottomContentInset: CGFloat = 24
-    var onUserScroll: (() -> Void)? = nil
-
-    private let visibleRadius = 5
-    @State private var didNotifyUserScroll = false
-    @State private var suppressFollowAnimation = true
-
-    var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(alignment: .center, spacing: 8) {
-                    if lines.isEmpty {
-                        Text("暂无歌词")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.72))
-                    } else {
-                        ForEach(Array(lines.enumerated()), id: \.element.id) { item in
-                            let style = lyricStyle(for: item.offset, highlightedIndex: highlightedIndex)
-                            Group {
-                                if item.element.isSectionLabel {
-                                    Text(item.element.text)
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .tracking(2.4)
-                                        .textCase(.uppercase)
-                                        .foregroundStyle(.white.opacity(0.5))
-                                        .frame(maxWidth: .infinity, alignment: .center)
-                                        .padding(.vertical, 6)
-                                } else {
-                                    Text(item.element.text)
-                                        .font(.system(size: style.size, weight: style.weight))
-                                        .lineSpacing(1)
-                                        .multilineTextAlignment(.center)
-                                        .foregroundStyle(.white)
-                                        .opacity(style.opacity)
-                                        .scaleEffect(style.scale)
-                                        .frame(maxWidth: .infinity, alignment: .center)
-                                }
-                            }
-                            .id(item.element.id)
-                        }
-                    }
-                }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 20)
-                .padding(.bottom, bottomContentInset)
-                .textSelection(.enabled)
-            }
-            .scrollDisabled(!scrollEnabled)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .mask(
-                LinearGradient(
-                    colors: [.clear, .black.opacity(0.94), .black, .black.opacity(0.94), .clear],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            )
-            .onChange(of: currentLineID) { _, lineID in
-                guard followMode else { return }
-                guard let lineID else { return }
-                if suppressFollowAnimation {
-                    proxy.scrollTo(lineID, anchor: .center)
-                } else {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        proxy.scrollTo(lineID, anchor: .center)
-                    }
-                }
-            }
-            .task {
-                try? await Task.sleep(nanoseconds: 450_000_000)
-                guard !Task.isCancelled else { return }
-                suppressFollowAnimation = false
-            }
-            .onAppear {
-                if let currentLineID, followMode {
-                    proxy.scrollTo(currentLineID, anchor: .center)
-                }
-            }
-            .onChange(of: scrollRequestToken) { _, _ in
-                guard let currentLineID else { return }
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    proxy.scrollTo(currentLineID, anchor: .center)
-                }
-            }
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 8)
-                    .onChanged { _ in
-                        guard !didNotifyUserScroll else { return }
-                        didNotifyUserScroll = true
-                        onUserScroll?()
-                    }
-                    .onEnded { _ in
-                        didNotifyUserScroll = false
-                    }
-            )
-        }
-    }
-
-    private func lyricStyle(for index: Int, highlightedIndex: Int?) -> LyricTypography {
-        guard let highlightedIndex else {
-            return LyricTypography(size: 20, weight: .medium, opacity: 0.58, scale: 0.98)
-        }
-        let distance = abs(index - highlightedIndex)
-        if distance == 0 {
-            return LyricTypography(size: 30, weight: .bold, opacity: 1.0, scale: 1.0)
-        }
-        if distance > visibleRadius {
-            return LyricTypography(size: 18, weight: .regular, opacity: 0.22, scale: 0.92)
-        }
-        let falloff = Double(distance) / Double(visibleRadius)
-        let size = CGFloat(30.0 - falloff * 10.0) // 30 -> 20
-        let opacity = 0.86 - falloff * 0.46       // 0.86 -> 0.40
-        let scale = 1.0 - falloff * 0.06          // 1.00 -> 0.94
-        let weight: Font.Weight = distance <= 2 ? .semibold : .medium
-        return LyricTypography(size: size, weight: weight, opacity: opacity, scale: scale)
-    }
-}
-
-private struct LyricTypography {
-    let size: CGFloat
-    let weight: Font.Weight
-    let opacity: Double
-    let scale: CGFloat
-}
-
 struct NowPlayingLiquidBackground: View {
     @Environment(\.sonicPerformanceModeEnabled) private var performanceModeEnabled
 
@@ -1404,8 +2609,14 @@ struct NowPlayingLiquidBackground: View {
 
     var body: some View {
         let simplified = performanceModeEnabled || automaticallySimplified
+        let primaryPeakOpacity = simplified ? 0.24 : (isWindowFullscreen ? 0.34 : 0.42)
+        let primaryMidOpacity = simplified ? 0.09 : (isWindowFullscreen ? 0.13 : 0.17)
+        let secondaryPeakOpacity = isWindowFullscreen ? 0.24 : 0.34
+        let secondaryMidOpacity = isWindowFullscreen ? 0.09 : 0.13
 
         GeometryReader { geo in
+            let maxSide = max(geo.size.width, geo.size.height, 400)
+
             ZStack {
                 LinearGradient(
                     colors: [palette.base, palette.depth],
@@ -1413,33 +2624,29 @@ struct NowPlayingLiquidBackground: View {
                     endPoint: .bottomTrailing
                 )
 
+                // 主光晕：采用静态 RadialGradient 替代大半径高斯模糊与连续动画，稳态播放 0 唤醒
+                RadialGradient(
+                    colors: [
+                        palette.blobA.opacity(primaryPeakOpacity),
+                        palette.blobA.opacity(primaryMidOpacity),
+                        .clear
+                    ],
+                    center: UnitPoint(x: 0.32, y: 0.30),
+                    startRadius: 0,
+                    endRadius: maxSide * (simplified ? 0.52 : 0.62)
+                )
+
                 if !simplified {
-                    liquidBlob(
-                        color: palette.blobA.opacity(isWindowFullscreen ? 0.45 : 0.55),
-                        size: max(geo.size.width * (isWindowFullscreen ? 0.46 : 0.50), 300),
-                        offsetFrom: CGSize(width: -geo.size.width * 0.20, height: -geo.size.height * 0.18),
-                        offsetTo: CGSize(width: -geo.size.width * 0.10, height: -geo.size.height * 0.08),
-                        duration: isWindowFullscreen ? 28 : 22,
-                        blurRadius: isWindowFullscreen ? 34 : 42
-                    )
-                    if !isWindowFullscreen {
-                        liquidBlob(
-                            color: palette.blobB.opacity(0.48),
-                            size: max(geo.size.width * 0.40, 260),
-                            offsetFrom: CGSize(width: geo.size.width * 0.34, height: geo.size.height * 0.24),
-                            offsetTo: CGSize(width: geo.size.width * 0.18, height: geo.size.height * 0.30),
-                            duration: 26,
-                            blurRadius: 40
-                        )
-                    }
-                } else {
-                    liquidBlob(
-                        color: palette.blobA.opacity(0.28),
-                        size: max(geo.size.width * 0.38, 220),
-                        offsetFrom: CGSize(width: -geo.size.width * 0.16, height: -geo.size.height * 0.12),
-                        offsetTo: CGSize(width: -geo.size.width * 0.10, height: -geo.size.height * 0.06),
-                        duration: 18,
-                        blurRadius: 24
+                    // 辅光晕：右下色彩纵深，简化/性能模式下自动省略以降低填充层数
+                    RadialGradient(
+                        colors: [
+                            palette.blobB.opacity(secondaryPeakOpacity),
+                            palette.blobB.opacity(secondaryMidOpacity),
+                            .clear
+                        ],
+                        center: UnitPoint(x: 0.74, y: 0.74),
+                        startRadius: 0,
+                        endRadius: maxSide * 0.54
                     )
                 }
 
@@ -1458,23 +2665,6 @@ struct NowPlayingLiquidBackground: View {
         #else
         false
         #endif
-    }
-
-    @ViewBuilder
-    private func liquidBlob(
-        color: Color,
-        size: CGFloat,
-        offsetFrom: CGSize,
-        offsetTo: CGSize,
-        duration: Double,
-        blurRadius: CGFloat
-    ) -> some View {
-        Circle()
-            .fill(color)
-            .frame(width: size, height: size)
-            .blur(radius: blurRadius)
-            .offset(animate ? offsetTo : offsetFrom)
-            .animation(.easeInOut(duration: duration).repeatForever(autoreverses: true), value: animate)
     }
 }
 

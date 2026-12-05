@@ -7,8 +7,8 @@ struct NowPlayingMessage: Decodable {
 }
 
 struct NowPlaying: Decodable {
-    static let pauseStaleTimeout: TimeInterval = 5
-    static let inactiveTimeout: TimeInterval = 10
+    static let pauseStaleTimeout: TimeInterval = 12
+    static let inactiveTimeout: TimeInterval = 25
 
     let artist: String
     let album: String?

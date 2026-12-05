@@ -1,10 +1,12 @@
 import SwiftUI
 #if os(macOS)
 import AppKit
+import QuartzCore
 #endif
 
 struct HomeView: View {
     @EnvironmentObject var store: AppStore
+    @EnvironmentObject var navigationCoordinator: NavigationCoordinator
     @StateObject private var viewModel = HomeViewModel()
     @State private var selectedRecentTrack: Track?
     @State private var selectedAlbumID: Int64?
@@ -14,22 +16,30 @@ struct HomeView: View {
     var body: some View {
         HomeContentView(
             viewModel: viewModel,
+            currentServer: store.currentServer,
             selectedRecentTrack: $selectedRecentTrack,
             selectedAlbumID: $selectedAlbumID,
             selectedGenreItem: $selectedGenreItem,
-            rankingSearchText: $rankingSearchText
+            rankingSearchText: $rankingSearchText,
+            onSelectAlbum: { albumID in
+                navigationCoordinator.push(.albumDetail(albumID: albumID))
+            },
+            onSelectTrack: { track in
+                navigationCoordinator.push(.trackDetail(track: track))
+            }
         )
     }
 }
 
 struct HomeContentView: View {
-    @EnvironmentObject private var store: AppStore
-    @EnvironmentObject private var navigationCoordinator: NavigationCoordinator
     @ObservedObject var viewModel: HomeViewModel
+    let currentServer: ServerConfig?
     @Binding var selectedRecentTrack: Track?
     @Binding var selectedAlbumID: Int64?
     @Binding var selectedGenreItem: HomeHotGenrePresentationItem?
     @Binding var rankingSearchText: String
+    let onSelectAlbum: (Int64) -> Void
+    let onSelectTrack: (Track) -> Void
     @State private var layoutModes = HomeLayoutModes()
     @State private var activeListeningProfileDetailMode: ListeningProfileDetailMode? = nil
 
@@ -52,7 +62,7 @@ struct HomeContentView: View {
             )
 
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 14) {
                     if let message = viewModel.errorMessage {
                         ErrorBanner(message: message)
                     }
@@ -62,13 +72,13 @@ struct HomeContentView: View {
                     let selectedAccent = hotPresentation.primaryAccentKey
 
                     HomeHeroSection()
-                        .padding(.bottom, 12)
+                        .equatable()
 
                     if layoutModes.wideInsights {
                         WideListeningInsightsSection(
                             points: trendSnapshot.points,
                             hourlyData: trendSnapshot.hourlyData,
-                            trendSubtitle: "按日期展开 24 小时播放分布，保持时间轴比例，可横向浏览完整 90 天。",
+                            trendSubtitle: "按日期展开 24 小时播放分布，自动折叠连续空档，完整呈现近 90 天活跃时段。",
                             summaryText: hotPresentation.combinedSummaryText,
                             footnoteText: hotPresentation.profileFootnoteText,
                             genres: hotPresentation.genres,
@@ -87,7 +97,7 @@ struct HomeContentView: View {
                         DashboardTrendSection(
                             points: trendSnapshot.points,
                             hourlyData: trendSnapshot.hourlyData,
-                            subtitle: "按日期展开 24 小时播放分布，保持时间轴比例，可横向浏览完整 90 天。",
+                            subtitle: "按日期展开 24 小时播放分布，自动折叠连续空档，完整呈现近 90 天活跃时段。",
                             heatmapLayout: .fixedWidthScrollable(cellWidth: 8),
                             axisLabelStyle: .dayStride(step: 3, rotationDegrees: 42)
                         )
@@ -108,6 +118,7 @@ struct HomeContentView: View {
                                 activeListeningProfileDetailMode = mode
                             }
                         )
+                        .equatable()
                         .accessibilityIdentifier(UIAccessibilityID.homeProfileCard)
                     }
 
@@ -115,35 +126,36 @@ struct HomeContentView: View {
                         HStack(alignment: .top, spacing: 16) {
                             AlbumShelfCard(
                                 items: Array(hotPresentation.albums.prefix(5)),
-                                artworkBaseURL: store.currentServer?.artworkBaseURL,
+                                artworkBaseURL: currentServer?.artworkBaseURL,
                                 style: .featureGrid,
                                 collectionCount: hotPresentation.totalAlbumsCount,
                                 accentKey: selectedAccent,
-                                onAlbumTap: { albumID in
-                                    navigationCoordinator.push(.albumDetail(albumID: albumID))
-                                }
+                                onAlbumTap: onSelectAlbum
                             )
+                            .equatable()
                             .frame(minWidth: AlbumShelfCard.homeMinimumWidth, maxWidth: .infinity, alignment: .topLeading)
 
                             ArtistLadderCard(
                                 items: Array(hotPresentation.artists.prefix(6)),
-                                artworkBaseURL: store.currentServer?.artworkBaseURL,
+                                artworkBaseURL: currentServer?.artworkBaseURL,
                                 collectionCount: hotPresentation.totalArtistsCount,
                                 accentKey: selectedAccent
                             )
+                            .equatable()
                             .frame(minWidth: ArtistLadderCard.homeMinimumWidth, maxWidth: .infinity, alignment: .topLeading)
                         }
 
                         HStack(alignment: .top, spacing: 16) {
                             TrackShelfCard(
                                 items: Array(hotPresentation.tracks.prefix(10)),
-                                artworkBaseURL: store.currentServer?.artworkBaseURL,
+                                artworkBaseURL: currentServer?.artworkBaseURL,
                                 style: .featureGrid,
                                 visibleItemCount: 9,
                                 totalTracksCount: hotPresentation.totalTracksCount,
                                 accentKey: selectedAccent,
-                                onTrackTap: { navigationCoordinator.push(.trackDetail(track: $0.bridgeTrack)) }
+                                onTrackTap: { onSelectTrack($0.bridgeTrack) }
                             )
+                            .equatable()
                             .frame(minWidth: TrackShelfCard.homeMinimumWidth, maxWidth: .infinity, alignment: .topLeading)
 
                             RecentPlaysSection(
@@ -151,9 +163,7 @@ struct HomeContentView: View {
                                 artworkURLs: viewModel.recentPlayArtworkURLs,
                                 totalPlaysCount: hotPresentation.totalPlaysCount,
                                 accentKey: selectedAccent,
-                                onTrackTap: { track in
-                                    navigationCoordinator.push(.trackDetail(track: track))
-                                }
+                                onTrackTap: onSelectTrack
                             )
                             .equatable()
                             .frame(minWidth: RecentPlaysSection.homeMinimumWidth, maxWidth: .infinity, alignment: .topLeading)
@@ -161,40 +171,39 @@ struct HomeContentView: View {
                     } else {
                         AlbumShelfCard(
                             items: Array(hotPresentation.albums.prefix(5)),
-                            artworkBaseURL: store.currentServer?.artworkBaseURL,
+                            artworkBaseURL: currentServer?.artworkBaseURL,
                             style: .featureGrid,
                             collectionCount: hotPresentation.totalAlbumsCount,
                             accentKey: selectedAccent,
-                            onAlbumTap: { albumID in
-                                navigationCoordinator.push(.albumDetail(albumID: albumID))
-                            }
+                            onAlbumTap: onSelectAlbum
                         )
+                        .equatable()
 
                         ArtistLadderCard(
                             items: Array(hotPresentation.artists.prefix(6)),
-                            artworkBaseURL: store.currentServer?.artworkBaseURL,
+                            artworkBaseURL: currentServer?.artworkBaseURL,
                             collectionCount: hotPresentation.totalArtistsCount,
                             accentKey: selectedAccent
                         )
+                        .equatable()
 
                         TrackShelfCard(
                             items: Array(hotPresentation.tracks.prefix(5)),
-                            artworkBaseURL: store.currentServer?.artworkBaseURL,
+                            artworkBaseURL: currentServer?.artworkBaseURL,
                             style: .featureGrid,
                             visibleItemCount: 5,
                             totalTracksCount: hotPresentation.totalTracksCount,
                             accentKey: selectedAccent,
-                            onTrackTap: { navigationCoordinator.push(.trackDetail(track: $0.bridgeTrack)) }
+                            onTrackTap: { onSelectTrack($0.bridgeTrack) }
                         )
+                        .equatable()
 
                         RecentPlaysSection(
                             items: viewModel.recentPlays,
                             artworkURLs: viewModel.recentPlayArtworkURLs,
                             totalPlaysCount: hotPresentation.totalPlaysCount,
                             accentKey: selectedAccent,
-                            onTrackTap: { track in
-                                navigationCoordinator.push(.trackDetail(track: track))
-                            }
+                            onTrackTap: onSelectTrack
                         )
                         .equatable()
                     }
@@ -218,24 +227,22 @@ struct HomeContentView: View {
             }
         }
         .task {
-            if let server = store.currentServer {
+            if let server = currentServer {
                 await viewModel.load(using: server)
             }
         }
-        .onChange(of: store.currentServer) { _, server in
+        .onChange(of: currentServer) { _, server in
             guard let server else { return }
             Task { await viewModel.load(using: server) }
         }
         .onReceive(NotificationCenter.default.publisher(for: .recentPlaysDidUpdate)) { _ in
-            guard let server = store.currentServer else { return }
+            guard let server = currentServer else { return }
             Task { await viewModel.refreshRecentPlays(using: server) }
         }
         .sheet(item: $selectedGenreItem) { genreItem in
             GenreAlbumsSheet(
                 item: genreItem,
-                onSelectAlbum: { albumID in
-                    navigationCoordinator.push(.albumDetail(albumID: albumID))
-                }
+                onSelectAlbum: onSelectAlbum
             )
         }
         .sheet(item: $activeListeningProfileDetailMode) { mode in
@@ -286,10 +293,14 @@ private struct HomeLayoutModes: Equatable {
     }
 }
 
-struct HomeHeroSection: View {
+struct HomeHeroSection: View, Equatable {
+    static func == (lhs: HomeHeroSection, rhs: HomeHeroSection) -> Bool {
+        true
+    }
+
     var body: some View {
-        GlassPanel(cornerRadius: 22, padding: 0) {
-            ZStack(alignment: .bottomLeading) {
+        GlassPanel(cornerRadius: 20, padding: 0) {
+            ZStack(alignment: .leading) {
                 ZStack {
                     LinearGradient(
                         colors: [
@@ -318,23 +329,48 @@ struct HomeHeroSection: View {
                         endRadius: 220
                     )
                 }
-                .cornerRadius(22)
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .drawingGroup(opaque: false)
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("SonicLens Bridge for Mac")
-                       .font(.system(size: 12, weight: .semibold, design: .rounded))
-                       .foregroundStyle(TrendHeatmapView.levelFour)
-                    Text("声之透镜 · 深度解析 · 聆听之印记")
-                        .font(.system(size: 26, weight: .bold, design: .rounded))
-                        .foregroundStyle(SonicTheme.textPrimary)
-                    Text("音乐不仅是流动的空气，更是我们生命中不曾停歇的数字资产")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(SonicTheme.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .center, spacing: 20) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("SonicLens Bridge for Mac")
+                                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                .foregroundStyle(TrendHeatmapView.levelFour)
+                            Text("声之透镜 · 深度解析 · 聆听之印记")
+                                .font(.system(size: 21, weight: .bold, design: .rounded))
+                                .foregroundStyle(SonicTheme.textPrimary)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+
+                        Spacer(minLength: 16)
+
+                        Text("音乐不仅是流动的空气，更是我们生命中不曾停歇的数字资产")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(SonicTheme.textSecondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 14)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("SonicLens Bridge for Mac")
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .foregroundStyle(TrendHeatmapView.levelFour)
+                        Text("声之透镜 · 深度解析 · 聆听之印记")
+                            .font(.system(size: 21, weight: .bold, design: .rounded))
+                            .foregroundStyle(SonicTheme.textPrimary)
+                        Text("音乐不仅是流动的空气，更是我们生命中不曾停歇的数字资产")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(SonicTheme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 14)
                 }
-                .padding(22)
             }
-            .frame(height: 100)
         }
         .accessibilityIdentifier(UIAccessibilityID.homeHero)
     }
@@ -398,6 +434,7 @@ struct DashboardTrendSection: View, Equatable {
     var actionTitle: String? = nil
     var onAction: (() -> Void)? = nil
     var previewHoveredCell: (dayIndex: Int, hourIndex: Int)? = nil
+    var previewHoveredGapIndex: Int? = nil
 
     static func == (lhs: DashboardTrendSection, rhs: DashboardTrendSection) -> Bool {
         lhs.points == rhs.points &&
@@ -410,7 +447,8 @@ struct DashboardTrendSection: View, Equatable {
         lhs.actionPlacement == rhs.actionPlacement &&
         lhs.actionTitle == rhs.actionTitle &&
         lhs.previewHoveredCell?.dayIndex == rhs.previewHoveredCell?.dayIndex &&
-        lhs.previewHoveredCell?.hourIndex == rhs.previewHoveredCell?.hourIndex
+        lhs.previewHoveredCell?.hourIndex == rhs.previewHoveredCell?.hourIndex &&
+        lhs.previewHoveredGapIndex == rhs.previewHoveredGapIndex
     }
 
     var body: some View {
@@ -426,7 +464,8 @@ struct DashboardTrendSection: View, Equatable {
                 actionPlacement: actionPlacement,
                 actionTitle: actionTitle,
                 onAction: onAction,
-                previewHoveredCell: previewHoveredCell
+                previewHoveredCell: previewHoveredCell,
+                previewHoveredGapIndex: previewHoveredGapIndex
             )
         }
         .accessibilityIdentifier(UIAccessibilityID.homeTrendSection)
@@ -445,6 +484,7 @@ private struct DashboardTrendSectionBody: View, Equatable {
     let actionTitle: String?
     let onAction: (() -> Void)?
     let previewHoveredCell: TrendHeatmapHoveredCell?
+    let previewHoveredGapIndex: Int?
     private let metricsSnapshot: TrendMetricsSnapshot
     private let heatmapRenderModel: TrendHeatmapView.RenderModel
 
@@ -459,7 +499,8 @@ private struct DashboardTrendSectionBody: View, Equatable {
         actionPlacement: TrendActionPlacement,
         actionTitle: String?,
         onAction: (() -> Void)?,
-        previewHoveredCell: (dayIndex: Int, hourIndex: Int)? = nil
+        previewHoveredCell: (dayIndex: Int, hourIndex: Int)? = nil,
+        previewHoveredGapIndex: Int? = nil
     ) {
         self.points = points
         self.hourlyData = hourlyData
@@ -474,6 +515,7 @@ private struct DashboardTrendSectionBody: View, Equatable {
         self.previewHoveredCell = previewHoveredCell.map {
             TrendHeatmapHoveredCell(dayIndex: $0.dayIndex, hourIndex: $0.hourIndex)
         }
+        self.previewHoveredGapIndex = previewHoveredGapIndex
         self.metricsSnapshot = TrendMetricsSnapshot(points: points, hourlyData: hourlyData)
         self.heatmapRenderModel = TrendHeatmapView.RenderModel(hourlyData: hourlyData, axisLabelStyle: axisLabelStyle)
     }
@@ -488,80 +530,123 @@ private struct DashboardTrendSectionBody: View, Equatable {
         lhs.axisLabelStyle == rhs.axisLabelStyle &&
         lhs.actionPlacement == rhs.actionPlacement &&
         lhs.actionTitle == rhs.actionTitle &&
-        lhs.previewHoveredCell == rhs.previewHoveredCell
+        lhs.previewHoveredCell == rhs.previewHoveredCell &&
+        lhs.previewHoveredGapIndex == rhs.previewHoveredGapIndex
     }
 
     var body: some View {
-        let resolvedHeatmapHeight = TrendHeatmapView.preferredHeight(
-            fallbackHeight: heatmapHeight,
-            layout: heatmapLayout,
-            axisLabelStyle: axisLabelStyle
-        )
+        VStack(alignment: .leading, spacing: 12) {
+            unifiedHeaderSection
+                .padding(.horizontal, 18)
+                .padding(.top, 14)
 
-        VStack(alignment: .leading, spacing: 18) {
-            VStack(alignment: .leading, spacing: 14) {
-                headerContent
-
-                if !points.isEmpty {
-                    metricsContent
-                }
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 18)
-
-            TrendHeatmapView(
+            let heatmap = TrendHeatmapView(
                 renderModel: heatmapRenderModel,
                 layout: heatmapLayout,
                 axisLabelStyle: axisLabelStyle,
-                previewHoveredCell: previewHoveredCell
+                previewHoveredCell: previewHoveredCell,
+                previewHoveredGapIndex: previewHoveredGapIndex
             )
             .equatable()
             .accessibilityIdentifier(UIAccessibilityID.homeTrendHeatmap)
-            .frame(height: resolvedHeatmapHeight)
-            .padding(.horizontal, 18)
-            .padding(.bottom, 18)
+
+            switch heatmapLayout {
+            case .fixedWidthScrollable:
+                heatmap
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 14)
+            case .fitted, .scrollable:
+                let resolvedHeatmapHeight = TrendHeatmapView.preferredHeight(
+                    fallbackHeight: heatmapHeight,
+                    layout: heatmapLayout,
+                    axisLabelStyle: axisLabelStyle
+                )
+                heatmap
+                    .frame(height: resolvedHeatmapHeight)
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 14)
+            }
         }
-        .padding(.bottom, 6)
     }
 
-    private var headerContent: some View {
-        #if os(macOS)
-        HStack(alignment: .top, spacing: 12) {
-            headerText
-            Spacer(minLength: 12)
-            HStack(spacing: 10) {
-                TrendLegendView(maxCount: metricsSnapshot.maxHourlyCount)
-                if actionPlacement == .header {
+    @ViewBuilder
+    private var unifiedHeaderSection: some View {
+        ViewThatFits(in: .horizontal) {
+            // 方案 1：宽屏单行合并（左侧标题+副标题，右侧 KPI 单行胶囊 + 图例 + 操作按钮）
+            HStack(alignment: .center, spacing: 12) {
+                headerTextSingleLine
+
+                Spacer(minLength: 12)
+
+                HStack(spacing: 8) {
+                    if !points.isEmpty {
+                        inlineMetricsRow
+                    }
+                    TrendLegendView(maxCount: metricsSnapshot.maxHourlyCount)
                     headerAction
                 }
             }
-        }
-        #else
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: 12) {
+
+            // 方案 2：中等宽度两行（标题+图例同行，单行紧凑 KPI 居下）
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 12) {
+                    headerText
+                    Spacer(minLength: 12)
+                    HStack(spacing: 10) {
+                        TrendLegendView(maxCount: metricsSnapshot.maxHourlyCount)
+                        if actionPlacement == .header {
+                            headerAction
+                        }
+                    }
+                }
+
+                if !points.isEmpty {
+                    HStack(spacing: 8) {
+                        inlineMetricsRow
+                        if actionPlacement == .metricsTrailing {
+                            Spacer(minLength: 8)
+                            headerAction
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+
+            // 方案 3：极窄屏兜底（iPhone 等窄容器纵向折叠，确保零截断）
+            VStack(alignment: .leading, spacing: 10) {
                 headerText
-                Spacer(minLength: 12)
                 HStack(spacing: 10) {
                     TrendLegendView(maxCount: metricsSnapshot.maxHourlyCount)
                     if actionPlacement == .header {
+                        Spacer(minLength: 8)
+                        headerAction
+                    }
+                }
+                if !points.isEmpty {
+                    stackedMetricsRow
+                    if actionPlacement == .metricsTrailing {
                         headerAction
                     }
                 }
             }
-
-            VStack(alignment: .leading, spacing: 12) {
-                headerText
-                TrendLegendView(maxCount: metricsSnapshot.maxHourlyCount)
-                if actionPlacement == .header {
-                    headerAction
-                }
-            }
         }
-        #endif
     }
 
-    private var metricsContent: some View {
-        #if os(macOS)
+    private var inlineMetricsRow: some View {
+        HStack(spacing: 8) {
+            TrendMetricPill(title: "总播放", value: "\(metricsSnapshot.totalPlays)", inline: true)
+            TrendMetricPill(title: "日均", value: "\(metricsSnapshot.averageDailyPlays)", inline: true)
+            TrendMetricPill(
+                title: "峰值",
+                value: metricsSnapshot.peakDay.map { "\($0.count) · \(TrendHeatmapView.compactDateLabel(for: $0.date))" } ?? "--",
+                valueColor: .orange,
+                inline: true
+            )
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var stackedMetricsRow: some View {
         HStack(spacing: 10) {
             TrendMetricPill(title: "总播放", value: "\(metricsSnapshot.totalPlays)")
             TrendMetricPill(title: "日均", value: "\(metricsSnapshot.averageDailyPlays)")
@@ -570,69 +655,48 @@ private struct DashboardTrendSectionBody: View, Equatable {
                 value: metricsSnapshot.peakDay.map { "\($0.count) · \(TrendHeatmapView.compactDateLabel(for: $0.date))" } ?? "--",
                 valueColor: .orange
             )
-            if actionPlacement == .metricsTrailing {
-                headerAction
-            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        #else
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 10) {
-                TrendMetricPill(title: "总播放", value: "\(metricsSnapshot.totalPlays)")
-                TrendMetricPill(title: "日均", value: "\(metricsSnapshot.averageDailyPlays)")
-                TrendMetricPill(
-                    title: "峰值",
-                    value: metricsSnapshot.peakDay.map { "\($0.count) · \(TrendHeatmapView.compactDateLabel(for: $0.date))" } ?? "--",
-                    valueColor: .orange
-                )
-                if actionPlacement == .metricsTrailing {
-                    headerAction
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+    }
 
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    TrendMetricPill(title: "总播放", value: "\(metricsSnapshot.totalPlays)")
-                    TrendMetricPill(title: "日均", value: "\(metricsSnapshot.averageDailyPlays)")
-                    TrendMetricPill(
-                        title: "峰值",
-                        value: metricsSnapshot.peakDay.map { "\($0.count) · \(TrendHeatmapView.compactDateLabel(for: $0.date))" } ?? "--",
-                        valueColor: .orange
-                    )
-                }
-                if actionPlacement == .metricsTrailing {
-                    headerAction
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+    private var headerTextSingleLine: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            headerTitleBadge
+            Text(subtitle)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(SonicTheme.textSecondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
-        #endif
     }
 
     private var headerText: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Capsule()
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                TrendHeatmapView.levelTwo.opacity(0.92),
-                                TrendHeatmapView.levelFour.opacity(0.82)
-                            ],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                    )
-                    .frame(width: 18, height: 6)
-                Text(title)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(SonicTheme.textPrimary)
-            }
+            headerTitleBadge
             Text(subtitle)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(SonicTheme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var headerTitleBadge: some View {
+        HStack(spacing: 8) {
+            Capsule()
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            TrendHeatmapView.levelTwo.opacity(0.92),
+                            TrendHeatmapView.levelFour.opacity(0.82)
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
+                .frame(width: 18, height: 6)
+            Text(title)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(SonicTheme.textPrimary)
         }
     }
 
@@ -788,7 +852,7 @@ enum TrendAxisLabelStyle: Equatable {
         case .monthBoundaries:
             return 0
         case .dayStride:
-            return 16
+            return 8
         }
     }
 
@@ -797,7 +861,16 @@ enum TrendAxisLabelStyle: Equatable {
         case .monthBoundaries:
             return 54
         case .dayStride:
-            return 16
+            return 8
+        }
+    }
+
+    var gapWidth: CGFloat {
+        switch self {
+        case .monthBoundaries:
+            return 24
+        case .dayStride:
+            return 30
         }
     }
 
@@ -833,6 +906,87 @@ enum TrendAxisLabelStyle: Equatable {
     }
 }
 
+struct TrendTimelineSlotFrame: Equatable {
+    let slotIndex: Int
+    let originX: CGFloat
+    let width: CGFloat
+
+    var centerX: CGFloat { originX + width / 2 }
+    var maxX: CGFloat { originX + width }
+}
+
+struct TrendTimelineLayout: Equatable {
+    let slotFrames: [TrendTimelineSlotFrame]
+    let resolvedCellSize: CGFloat
+    let contentWidth: CGFloat
+
+    static func compute(
+        slotGapDays: [Int?],
+        availableGridWidth: CGFloat,
+        minCellSize: CGFloat,
+        maxCellSize: CGFloat?,
+        cellSpacing: CGFloat,
+        minGapWidth: CGFloat
+    ) -> TrendTimelineLayout {
+        let floorSize = max(minCellSize, 2)
+        guard !slotGapDays.isEmpty else {
+            return TrendTimelineLayout(
+                slotFrames: [],
+                resolvedCellSize: floorSize,
+                contentWidth: 0
+            )
+        }
+
+        let dayCount = slotGapDays.reduce(0) { $0 + ($1 == nil ? 1 : 0) }
+        let gapCount = slotGapDays.count - dayCount
+        let totalGapDays = slotGapDays.reduce(0) { $0 + ($1 ?? 0) }
+        let totalSpacing = CGFloat(max(slotGapDays.count - 1, 0)) * cellSpacing
+
+        let idealSize: CGFloat
+        if availableGridWidth > 0 && dayCount > 0 {
+            idealSize = (availableGridWidth - totalSpacing - CGFloat(gapCount) * minGapWidth) / CGFloat(dayCount)
+        } else {
+            idealSize = floorSize
+        }
+
+        let upperSize = maxCellSize.map { max($0, floorSize) } ?? .greatestFiniteMagnitude
+        let resolvedCellSize = min(max(idealSize, floorSize), upperSize)
+
+        let baseWidth = CGFloat(dayCount) * resolvedCellSize + CGFloat(gapCount) * minGapWidth + totalSpacing
+        let extraWidth = availableGridWidth > 0 ? max(availableGridWidth - baseWidth, 0) : 0
+        let distributeToGaps = gapCount > 0 && extraWidth > 0.5
+
+        var frames: [TrendTimelineSlotFrame] = []
+        frames.reserveCapacity(slotGapDays.count)
+        var cursorX: CGFloat = 0
+
+        for (index, gapDays) in slotGapDays.enumerated() {
+            let width: CGFloat
+            if let gapDays {
+                if distributeToGaps {
+                    let weight = totalGapDays > 0
+                        ? CGFloat(gapDays) / CGFloat(totalGapDays)
+                        : 1 / CGFloat(gapCount)
+                    width = minGapWidth + extraWidth * weight
+                } else {
+                    width = minGapWidth
+                }
+            } else {
+                width = resolvedCellSize
+            }
+            frames.append(TrendTimelineSlotFrame(slotIndex: index, originX: cursorX, width: width))
+            cursorX += width + cellSpacing
+        }
+
+        let contentWidth = max(cursorX - cellSpacing, 0)
+        return TrendTimelineLayout(
+            slotFrames: frames,
+            resolvedCellSize: resolvedCellSize,
+            contentWidth: contentWidth
+        )
+    }
+}
+
 private enum FixedScrollHintState: Equatable {
     case none
     case canScrollOlder
@@ -844,15 +998,69 @@ private final class TrendScrollOffsetTracker {
     var lastOffsetX: CGFloat = 0
 }
 
+@MainActor
+private final class TrendHeatmapFixedLayoutCache {
+    struct Key: Equatable {
+        let model: TrendHeatmapView.RenderModel
+        let availableGridWidth: CGFloat
+        let minCellWidth: CGFloat
+        let axisLabelStyle: TrendAxisLabelStyle
+    }
+
+    private var lastKey: Key?
+    private var lastResult: (timelineLayout: TrendTimelineLayout, axisItems: [AxisItem])?
+
+    func resolve(
+        model: TrendHeatmapView.RenderModel,
+        availableGridWidth: CGFloat,
+        minCellWidth: CGFloat,
+        cellSpacing: CGFloat,
+        axisLabelStyle: TrendAxisLabelStyle
+    ) -> (timelineLayout: TrendTimelineLayout, axisItems: [AxisItem]) {
+        let key = Key(
+            model: model,
+            availableGridWidth: availableGridWidth,
+            minCellWidth: minCellWidth,
+            axisLabelStyle: axisLabelStyle
+        )
+        if lastKey == key, let lastResult {
+            return lastResult
+        }
+        let minCellSize = max(minCellWidth, 2)
+        let maxSquareCellSize = min(minCellSize + 3, 11)
+        let timelineLayout = TrendTimelineLayout.compute(
+            slotGapDays: model.slotGapDays,
+            availableGridWidth: availableGridWidth,
+            minCellSize: minCellSize,
+            maxCellSize: maxSquareCellSize,
+            cellSpacing: cellSpacing,
+            minGapWidth: axisLabelStyle.gapWidth
+        )
+        let axisItems = TrendHeatmapView.makeAxisItems(
+            slots: model.slots,
+            timelineLayout: timelineLayout,
+            axisLabelStyle: axisLabelStyle,
+            cellSpacing: cellSpacing
+        )
+        let result = (timelineLayout, axisItems)
+        lastKey = key
+        lastResult = result
+        return result
+    }
+}
+
 struct TrendHeatmapView: View, Equatable {
     var layout: TrendHeatmapLayout = .fitted(minCellWidth: 2)
     var axisLabelStyle: TrendAxisLabelStyle = .monthBoundaries
     private let previewHoveredCell: TrendHeatmapHoveredCell?
+    private let previewHoveredGapIndex: Int?
     @State private var scrollHintState: FixedScrollHintState = .none
-    @State private var fixedViewportWidth: CGFloat = 0
+    @State private var measuredContainerWidth: CGFloat = 0
     @State private var scrollTracker = TrendScrollOffsetTracker()
+    @State private var layoutCache = TrendHeatmapFixedLayoutCache()
 
     private let model: RenderModel
+    static let emptyGapCollapseThreshold = 5
     private static let cellSpacingValue: CGFloat = 2
     private static let gridInsetValue: CGFloat = 10
     private static let fixedScrollHintBarHeight: CGFloat = 18
@@ -871,13 +1079,15 @@ struct TrendHeatmapView: View, Equatable {
         hourlyData: [HourlyData],
         layout: TrendHeatmapLayout = .fitted(minCellWidth: 2),
         axisLabelStyle: TrendAxisLabelStyle = .monthBoundaries,
-        previewHoveredCell: (dayIndex: Int, hourIndex: Int)? = nil
+        previewHoveredCell: (dayIndex: Int, hourIndex: Int)? = nil,
+        previewHoveredGapIndex: Int? = nil
     ) {
         self.layout = layout
         self.axisLabelStyle = axisLabelStyle
         self.previewHoveredCell = previewHoveredCell.map {
             TrendHeatmapHoveredCell(dayIndex: $0.dayIndex, hourIndex: $0.hourIndex)
         }
+        self.previewHoveredGapIndex = previewHoveredGapIndex
         self.model = RenderModel(hourlyData: hourlyData, axisLabelStyle: axisLabelStyle)
     }
 
@@ -885,18 +1095,21 @@ struct TrendHeatmapView: View, Equatable {
         renderModel: RenderModel,
         layout: TrendHeatmapLayout = .fitted(minCellWidth: 2),
         axisLabelStyle: TrendAxisLabelStyle = .monthBoundaries,
-        previewHoveredCell: TrendHeatmapHoveredCell? = nil
+        previewHoveredCell: TrendHeatmapHoveredCell? = nil,
+        previewHoveredGapIndex: Int? = nil
     ) {
         self.layout = layout
         self.axisLabelStyle = axisLabelStyle
         self.previewHoveredCell = previewHoveredCell
+        self.previewHoveredGapIndex = previewHoveredGapIndex
         self.model = renderModel
     }
 
     static func preferredHeight(
         fallbackHeight: CGFloat,
         layout: TrendHeatmapLayout,
-        axisLabelStyle: TrendAxisLabelStyle
+        axisLabelStyle: TrendAxisLabelStyle,
+        includeScrollHint: Bool = false
     ) -> CGFloat {
         switch layout {
         case let .fixedWidthScrollable(cellWidth):
@@ -906,7 +1119,7 @@ struct TrendHeatmapView: View, Equatable {
                 + axisLabelStyle.axisToGridSpacing
                 + gridInsetValue * 2
                 + gridHeight
-                + fixedScrollHintBarHeight
+                + (includeScrollHint ? fixedScrollHintBarHeight : 0)
         case .fitted, .scrollable:
             return fallbackHeight
         }
@@ -922,11 +1135,12 @@ struct TrendHeatmapView: View, Equatable {
         lhs.layout == rhs.layout &&
         lhs.axisLabelStyle == rhs.axisLabelStyle &&
         lhs.previewHoveredCell == rhs.previewHoveredCell &&
+        lhs.previewHoveredGapIndex == rhs.previewHoveredGapIndex &&
         lhs.model == rhs.model
     }
 
     var body: some View {
-        if model.dayColumns.isEmpty {
+        if model.slots.isEmpty {
             emptyStateView
         } else {
             heatmapBody
@@ -955,67 +1169,135 @@ struct TrendHeatmapView: View, Equatable {
             .frame(height: 220)
     }
 
+    private var resolvedPreviewHoverTarget: TrendHeatmapHoverTarget? {
+        if let gapIndex = previewHoveredGapIndex {
+            let gapSlotIndices = model.slots.indices.filter {
+                if case .gap = model.slots[$0] { return true }
+                return false
+            }
+            if gapSlotIndices.indices.contains(gapIndex) {
+                return .gap(slotIndex: gapSlotIndices[gapIndex])
+            }
+        }
+        if let previewHoveredCell,
+           let slotIndex = model.resolvedSlotIndex(forRawDayIndex: previewHoveredCell.dayIndex) {
+            switch model.slots[slotIndex] {
+            case .day:
+                return .cell(slotIndex: slotIndex, hourIndex: previewHoveredCell.hourIndex)
+            case .gap:
+                return .gap(slotIndex: slotIndex)
+            }
+        }
+        return nil
+    }
+
+    private func updateMeasuredWidth(_ width: CGFloat) {
+        guard width > 0, abs(width - measuredContainerWidth) >= 1 else { return }
+        measuredContainerWidth = width
+    }
+
     @ViewBuilder
     private var heatmapBody: some View {
         switch layout {
         case let .fixedWidthScrollable(cellWidth):
-            let resolvedCellWidth = max(cellWidth, 2)
-            let resolvedCellHeight = resolvedCellWidth
-            let dayCount = max(model.dayColumns.count, 1)
-            let contentWidth = CGFloat(dayCount) * resolvedCellWidth + CGFloat(dayCount - 1) * cellSpacing
+            let availableViewportWidth = measuredContainerWidth > 0
+                ? max(measuredContainerWidth - axisLabelStyle.yAxisColumnWidth, 0)
+                : 0
+            let availableGridWidth = measuredContainerWidth > 0
+                ? max(availableViewportWidth - gridInset * 2 - axisLabelStyle.trailingAxisOverflow, 0)
+                : 0
+            let cachedLayout = layoutCache.resolve(
+                model: model,
+                availableGridWidth: availableGridWidth,
+                minCellWidth: cellWidth,
+                cellSpacing: cellSpacing,
+                axisLabelStyle: axisLabelStyle
+            )
+            let timelineLayout = cachedLayout.timelineLayout
+            // 严守 1:1 正方形比例：行高与列宽始终相等
+            let resolvedCellSize = timelineLayout.resolvedCellSize
+            let contentWidth = timelineLayout.contentWidth
             let totalTrackWidth = contentWidth + gridInset * 2 + axisLabelStyle.trailingAxisOverflow
-            let availableViewportWidth = max(fixedViewportWidth - axisLabelStyle.yAxisColumnWidth, 0)
-            let maxScrollDistance = max(totalTrackWidth - availableViewportWidth, 0)
+            let maxScrollDistance = measuredContainerWidth > 0
+                ? max(totalTrackWidth - availableViewportWidth, 0)
+                : 0
+            let needsHorizontalScroll = maxScrollDistance > 0.5
             let tracker = scrollTracker
             let inset = gridInset
+            let axisItems = cachedLayout.axisItems
+            let containerGridWidth: CGFloat? = (!needsHorizontalScroll && availableGridWidth > contentWidth + 0.5)
+                ? availableGridWidth
+                : nil
 
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .top, spacing: 0) {
-                    hourLabelsColumn(cellHeight: resolvedCellHeight)
+                    hourLabelsColumn(cellHeight: resolvedCellSize)
 
                     ScrollView(.horizontal, showsIndicators: false) {
-                        heatmapColumns(
-                            cellWidth: resolvedCellWidth,
-                            cellHeight: resolvedCellHeight,
-                            contentWidth: contentWidth,
+                        let columnsView = heatmapColumns(
+                            cellHeight: resolvedCellSize,
+                            timelineLayout: timelineLayout,
+                            axisItems: axisItems,
+                            containerGridWidth: containerGridWidth,
                             visibleXRange: {
-                                guard availableViewportWidth > 0 else { return 0...contentWidth }
+                                guard needsHorizontalScroll, availableViewportWidth > 0 else {
+                                    return 0...contentWidth
+                                }
                                 let visibleMin = max(0, -tracker.lastOffsetX - inset)
                                 let visibleMax = min(contentWidth, visibleMin + max(availableViewportWidth - inset * 2, 0))
                                 return visibleMin <= visibleMax ? visibleMin...visibleMax : 0...contentWidth
                             }
                         )
                         .padding(.trailing, axisLabelStyle.trailingAxisOverflow)
-                        .background(
-                            GeometryReader { proxy in
-                                Color.clear.preference(
-                                    key: TrendFixedScrollOffsetPreferenceKey.self,
-                                    value: proxy.frame(in: .named("trend-fixed-scroll")).minX
+
+                        if #available(macOS 15.0, iOS 18.0, *) {
+                            columnsView
+                        } else if needsHorizontalScroll {
+                            columnsView
+                                .background(
+                                    GeometryReader { proxy in
+                                        Color.clear.preference(
+                                            key: TrendFixedScrollOffsetPreferenceKey.self,
+                                            value: proxy.frame(in: .named("trend-fixed-scroll")).minX
+                                        )
+                                    }
                                 )
+                        } else {
+                            columnsView
+                        }
+                    }
+                    .scrollDisabled(!needsHorizontalScroll)
+                    .modifier(
+                        TrendHorizontalScrollObserverModifier(
+                            maxScrollDistance: maxScrollDistance,
+                            scrollTracker: scrollTracker,
+                            onOffsetChange: { offsetX in
+                                updateScrollHintState(offsetX: offsetX, maxScrollDistance: maxScrollDistance)
                             }
                         )
-                    }
-                    .coordinateSpace(name: "trend-fixed-scroll")
-                    .onPreferenceChange(TrendFixedScrollOffsetPreferenceKey.self) { value in
-                        guard abs(value - scrollTracker.lastOffsetX) >= 0.5 else { return }
-                        scrollTracker.lastOffsetX = value
-                        updateScrollHintState(offsetX: value, maxScrollDistance: maxScrollDistance)
-                    }
+                    )
+                }
+                .onAppear {
+                    updateScrollHintState(offsetX: scrollTracker.lastOffsetX, maxScrollDistance: maxScrollDistance)
+                }
+                .onChange(of: maxScrollDistance) { _, newMax in
+                    updateScrollHintState(offsetX: scrollTracker.lastOffsetX, maxScrollDistance: newMax)
                 }
 
-                fixedScrollHintBar(maxScrollDistance: maxScrollDistance)
-            }
-            .measureDebouncedWidth(delayMs: 120, threshold: 4) { width, _ in
-                if abs(width - fixedViewportWidth) >= 1 {
-                    fixedViewportWidth = width
+                if scrollHintState != .none {
+                    fixedScrollHintBar
                 }
             }
-            .onChange(of: maxScrollDistance) { _, newMax in
-                updateScrollHintState(offsetX: scrollTracker.lastOffsetX, maxScrollDistance: newMax)
-            }
-            .onAppear {
-                updateScrollHintState(offsetX: scrollTracker.lastOffsetX, maxScrollDistance: maxScrollDistance)
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { updateMeasuredWidth(proxy.size.width) }
+                        .onChange(of: proxy.size.width) { _, newWidth in
+                            updateMeasuredWidth(newWidth)
+                        }
+                }
+            )
 
         case let .fitted(minCellWidth):
             GeometryReader { geometry in
@@ -1027,20 +1309,34 @@ struct TrendHeatmapView: View, Equatable {
                     (gridHeight - (rowCount - 1) * cellSpacing) / rowCount
                 )
                 let availableWidth = max(geometry.size.width - axisLabelStyle.yAxisColumnWidth, 0)
-                let dayCount = max(model.dayColumns.count, 1)
-                let gridWidth = max(availableWidth - gridInset * 2 - axisLabelStyle.trailingAxisOverflow, 0)
-                let cellWidth = max(
-                    minCellWidth,
-                    (gridWidth - CGFloat(dayCount - 1) * cellSpacing) / CGFloat(dayCount)
+                let availableGridWidth = max(availableWidth - gridInset * 2 - axisLabelStyle.trailingAxisOverflow, 0)
+                let squareMax = max(minCellWidth, resolvedCellHeight)
+                let timelineLayout = TrendTimelineLayout.compute(
+                    slotGapDays: model.slotGapDays,
+                    availableGridWidth: availableGridWidth,
+                    minCellSize: minCellWidth,
+                    maxCellSize: squareMax,
+                    cellSpacing: cellSpacing,
+                    minGapWidth: axisLabelStyle.gapWidth
                 )
-                let contentWidth = CGFloat(dayCount) * cellWidth + CGFloat(dayCount - 1) * cellSpacing
+                let contentWidth = timelineLayout.contentWidth
+                let containerGridWidth: CGFloat? = availableGridWidth > contentWidth + 0.5
+                    ? availableGridWidth
+                    : nil
+                let axisItems = Self.makeAxisItems(
+                    slots: model.slots,
+                    timelineLayout: timelineLayout,
+                    axisLabelStyle: axisLabelStyle,
+                    cellSpacing: cellSpacing
+                )
 
                 HStack(alignment: .top, spacing: 0) {
                     hourLabelsColumn(cellHeight: resolvedCellHeight)
                     heatmapColumns(
-                        cellWidth: cellWidth,
                         cellHeight: resolvedCellHeight,
-                        contentWidth: contentWidth,
+                        timelineLayout: timelineLayout,
+                        axisItems: axisItems,
+                        containerGridWidth: containerGridWidth,
                         visibleXRange: { 0...contentWidth }
                     )
                     .padding(.trailing, axisLabelStyle.trailingAxisOverflow)
@@ -1056,17 +1352,48 @@ struct TrendHeatmapView: View, Equatable {
                     4,
                     (gridHeight - (rowCount - 1) * cellSpacing) / rowCount
                 )
-                let dayCount = max(model.dayColumns.count, 1)
-                let cellWidth = max(minCellWidth, 2)
-                let contentWidth = CGFloat(dayCount) * cellWidth + CGFloat(dayCount - 1) * cellSpacing
+                let availableWidth = max(geometry.size.width - axisLabelStyle.yAxisColumnWidth, 0)
+                let availableGridWidth = max(availableWidth - gridInset * 2 - axisLabelStyle.trailingAxisOverflow, 0)
+                let squareMax = max(minCellWidth, min(resolvedCellHeight, 11))
+                let timelineLayout = TrendTimelineLayout.compute(
+                    slotGapDays: model.slotGapDays,
+                    availableGridWidth: availableGridWidth,
+                    minCellSize: minCellWidth,
+                    maxCellSize: squareMax,
+                    cellSpacing: cellSpacing,
+                    minGapWidth: axisLabelStyle.gapWidth
+                )
+                let contentWidth = timelineLayout.contentWidth
+                let needsHorizontalScroll = contentWidth > availableGridWidth + 0.5
+                let containerGridWidth: CGFloat? = (!needsHorizontalScroll && availableGridWidth > contentWidth + 0.5)
+                    ? availableGridWidth
+                    : nil
+                let axisItems = Self.makeAxisItems(
+                    slots: model.slots,
+                    timelineLayout: timelineLayout,
+                    axisLabelStyle: axisLabelStyle,
+                    cellSpacing: cellSpacing
+                )
 
                 HStack(alignment: .top, spacing: 0) {
                     hourLabelsColumn(cellHeight: resolvedCellHeight)
-                    ScrollView(.horizontal, showsIndicators: false) {
+                    if needsHorizontalScroll {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            heatmapColumns(
+                                cellHeight: resolvedCellHeight,
+                                timelineLayout: timelineLayout,
+                                axisItems: axisItems,
+                                containerGridWidth: nil,
+                                visibleXRange: { 0...contentWidth }
+                            )
+                            .padding(.trailing, axisLabelStyle.trailingAxisOverflow)
+                        }
+                    } else {
                         heatmapColumns(
-                            cellWidth: cellWidth,
                             cellHeight: resolvedCellHeight,
-                            contentWidth: contentWidth,
+                            timelineLayout: timelineLayout,
+                            axisItems: axisItems,
+                            containerGridWidth: containerGridWidth,
                             visibleXRange: { 0...contentWidth }
                         )
                         .padding(.trailing, axisLabelStyle.trailingAxisOverflow)
@@ -1099,84 +1426,121 @@ struct TrendHeatmapView: View, Equatable {
     }
 
     private func heatmapColumns(
-        cellWidth: CGFloat,
         cellHeight: CGFloat,
-        contentWidth: CGFloat,
-        dayColumns: [DayColumn]? = nil,
-        axisLabels: [AxisLabel]? = nil,
+        timelineLayout: TrendTimelineLayout,
+        axisItems: [AxisItem],
+        containerGridWidth: CGFloat?,
         visibleXRange: @escaping () -> ClosedRange<CGFloat>
     ) -> some View {
-        let resolvedDayColumns = dayColumns ?? model.dayColumns
-        let resolvedAxisLabels = axisLabels ?? model.axisLabels
-
-        return VStack(alignment: .leading, spacing: axisLabelStyle.axisToGridSpacing) {
-            xAxisLabels(contentWidth: contentWidth, cellWidth: cellWidth, axisLabels: resolvedAxisLabels)
+        VStack(alignment: .leading, spacing: axisLabelStyle.axisToGridSpacing) {
+            xAxisLabels(
+                timelineLayout: timelineLayout,
+                axisItems: axisItems,
+                containerGridWidth: containerGridWidth
+            )
             dayColumnsView(
-                cellWidth: cellWidth,
                 cellHeight: cellHeight,
-                contentWidth: contentWidth,
-                dayColumns: resolvedDayColumns,
+                timelineLayout: timelineLayout,
+                containerGridWidth: containerGridWidth,
                 visibleXRange: visibleXRange
             )
         }
     }
 
-    private func xAxisLabels(contentWidth: CGFloat, cellWidth: CGFloat, axisLabels: [AxisLabel]) -> some View {
-        ZStack(alignment: .topLeading) {
-            ForEach(axisLabels) { item in
-                let centerX = labelX(at: item.index, cellWidth: cellWidth)
+    private func xAxisLabels(
+        timelineLayout: TrendTimelineLayout,
+        axisItems: [AxisItem],
+        containerGridWidth: CGFloat?
+    ) -> some View {
+        let contentWidth = timelineLayout.contentWidth
+        let resolvedBoxWidth = max(contentWidth, containerGridWidth ?? contentWidth)
 
-                Rectangle()
-                    .fill(SonicTheme.textSecondary.opacity(0.35))
-                    .frame(width: 1, height: 3)
-                    .position(x: centerX, y: xAxisHeight - 1.5)
+        return ZStack(alignment: .topLeading) {
+            ForEach(axisItems) { item in
+                if timelineLayout.slotFrames.indices.contains(item.slotIndex) {
+                    let frame = timelineLayout.slotFrames[item.slotIndex]
+                    let centerX = frame.centerX
 
-                switch axisLabelStyle {
-                case .monthBoundaries:
-                    let columnLeadingX = CGFloat(item.index) * (cellWidth + cellSpacing)
-                    Text(item.text)
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(SonicTheme.textSecondary)
-                        .fixedSize()
-                        .offset(
-                            x: min(columnLeadingX, max(contentWidth - axisLabelStyle.trailingLabelInset, 0)),
-                            y: axisLabelStyle.labelYOffset
-                        )
-                case let .dayStride(_, rotationDegrees):
-                    Color.clear
-                        .frame(width: 1, height: 1)
-                        .overlay(alignment: .bottomLeading) {
-                            Text(item.text)
+                    switch item {
+                    case let .date(_, text):
+                        Rectangle()
+                            .fill(SonicTheme.textSecondary.opacity(0.35))
+                            .frame(width: 1, height: 3)
+                            .position(x: centerX, y: xAxisHeight - 1.5)
+
+                        switch axisLabelStyle {
+                        case .monthBoundaries:
+                            Text(text)
                                 .font(.system(size: 10, weight: .medium, design: .monospaced))
                                 .foregroundStyle(SonicTheme.textSecondary)
                                 .fixedSize()
-                                .rotationEffect(.degrees(-abs(rotationDegrees)), anchor: .bottomLeading)
+                                .offset(
+                                    x: min(frame.originX, max(contentWidth - axisLabelStyle.trailingLabelInset, 0)),
+                                    y: axisLabelStyle.labelYOffset
+                                )
+                        case let .dayStride(_, rotationDegrees):
+                            Color.clear
+                                .frame(width: 1, height: 1)
+                                .overlay(alignment: .bottomLeading) {
+                                    Text(text)
+                                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                        .foregroundStyle(SonicTheme.textSecondary)
+                                        .fixedSize()
+                                        .rotationEffect(.degrees(-abs(rotationDegrees)), anchor: .bottomLeading)
+                                }
+                                .position(x: centerX, y: xAxisHeight - 5)
                         }
-                        .position(x: centerX, y: xAxisHeight - 5)
+
+                    case let .gapChip(_, text):
+                        Rectangle()
+                            .fill(Self.gapLineColor.opacity(0.65))
+                            .frame(width: 1, height: 4)
+                            .position(x: centerX, y: xAxisHeight - 2)
+
+                        Text(text)
+                            .font(.system(size: 9, weight: .semibold, design: .rounded))
+                            .foregroundStyle(Self.gapChipTextColor)
+                            .fixedSize()
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                Capsule()
+                                    .fill(Self.gapChipBackground)
+                            )
+                            .overlay(
+                                Capsule()
+                                    .stroke(Self.gapChipBorder, lineWidth: 0.75)
+                            )
+                            .position(x: centerX, y: max(xAxisHeight - 14, 11))
+                    }
                 }
             }
         }
         .frame(width: contentWidth, height: xAxisHeight, alignment: .topLeading)
+        .frame(width: resolvedBoxWidth, alignment: .center)
         .padding(.horizontal, gridInset)
     }
 
     private func dayColumnsView(
-        cellWidth: CGFloat,
         cellHeight: CGFloat,
-        contentWidth: CGFloat,
-        dayColumns: [DayColumn],
+        timelineLayout: TrendTimelineLayout,
+        containerGridWidth: CGFloat?,
         visibleXRange: @escaping () -> ClosedRange<CGFloat>
     ) -> some View {
-        TrendHeatmapInteractiveGrid(
-            dayColumns: dayColumns,
-            cellWidth: cellWidth,
+        let resolvedBoxWidth = max(timelineLayout.contentWidth, containerGridWidth ?? timelineLayout.contentWidth)
+
+        return TrendHeatmapInteractiveGrid(
+            slots: model.slots,
+            slotFrames: timelineLayout.slotFrames,
+            cellWidth: timelineLayout.resolvedCellSize,
             cellHeight: cellHeight,
             cellSpacing: cellSpacing,
             maxCount: model.maxCount,
-            contentWidth: contentWidth,
-            previewHoveredCell: previewHoveredCell,
+            contentWidth: timelineLayout.contentWidth,
+            previewHoverTarget: resolvedPreviewHoverTarget,
             visibleXRange: visibleXRange
         )
+        .frame(width: resolvedBoxWidth, alignment: .center)
         .padding(gridInset)
         .background(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -1188,7 +1552,7 @@ struct TrendHeatmapView: View, Equatable {
         )
     }
 
-    private func fixedScrollHintBar(maxScrollDistance: CGFloat) -> some View {
+    private var fixedScrollHintBar: some View {
         HStack(spacing: 4) {
             Spacer(minLength: 0)
             switch scrollHintState {
@@ -1212,7 +1576,6 @@ struct TrendHeatmapView: View, Equatable {
         .foregroundStyle(SonicTheme.textSecondary.opacity(0.85))
         .padding(.trailing, axisLabelStyle.trailingAxisOverflow)
         .frame(height: Self.fixedScrollHintBarHeight, alignment: .trailing)
-        .opacity(maxScrollDistance > 24 && scrollHintState != .none ? 1 : 0)
         .accessibilityIdentifier(UIAccessibilityID.homeTrendScrollHint)
     }
 
@@ -1235,13 +1598,52 @@ struct TrendHeatmapView: View, Equatable {
         return .none
     }
 
-    private func labelX(at index: Int, cellWidth: CGFloat) -> CGFloat {
-        CGFloat(index) * (cellWidth + cellSpacing) + cellWidth / 2
+    private static func parseASCIIYearMonthDay(_ dateString: String) -> (year: Int, month: Int, day: Int)? {
+        let bytes = Array(dateString.utf8)
+        guard bytes.count == 10, bytes[4] == 0x2D, bytes[7] == 0x2D else {
+            return nil
+        }
+
+        @inline(__always)
+        func digit(_ byte: UInt8) -> Int? {
+            guard byte >= 0x30, byte <= 0x39 else { return nil }
+            return Int(byte - 0x30)
+        }
+
+        guard let y0 = digit(bytes[0]),
+              let y1 = digit(bytes[1]),
+              let y2 = digit(bytes[2]),
+              let y3 = digit(bytes[3]),
+              let m0 = digit(bytes[5]),
+              let m1 = digit(bytes[6]),
+              let d0 = digit(bytes[8]),
+              let d1 = digit(bytes[9]) else {
+            return nil
+        }
+
+        let year = y0 * 1000 + y1 * 100 + y2 * 10 + y3
+        let month = m0 * 10 + m1
+        let day = d0 * 10 + d1
+        guard (1...12).contains(month), (1...31).contains(day) else {
+            return nil
+        }
+        return (year, month, day)
     }
 
     static func compactDateLabel(for dateString: String) -> String {
+        if let parsed = parseASCIIYearMonthDay(dateString) {
+            return "\(parsed.month)/\(parsed.day)"
+        }
         guard let date = dayFormatter.date(from: dateString) else { return dateString }
         return shortDayFormatter.string(from: date)
+    }
+
+    static func yearMonthLabel(for dateString: String) -> String {
+        if let parsed = parseASCIIYearMonthDay(dateString) {
+            return String(format: "%04d/%02d", parsed.year, parsed.month)
+        }
+        guard let date = dayFormatter.date(from: dateString) else { return dateString }
+        return yearMonthFormatter.string(from: date)
     }
 
     static func tooltipDateLabel(for dateString: String) -> String {
@@ -1249,64 +1651,184 @@ struct TrendHeatmapView: View, Equatable {
         return tooltipDayFormatter.string(from: date)
     }
 
-    private static func makeAxisLabels(for dates: [String], axisLabelStyle: TrendAxisLabelStyle) -> [AxisLabel] {
-        switch axisLabelStyle {
-        case .monthBoundaries:
-            return monthAxisLabels(for: dates)
-        case let .dayStride(step, _):
-            return strideAxisLabels(for: dates, step: step)
+    private static func estimatedGapChipHalfWidth(for text: String) -> CGFloat {
+        let textWidth = text.reduce(CGFloat(0)) { sum, char in
+            sum + (char.isASCII ? 5.6 : 9.5)
         }
+        return max(16, (textWidth + 14) / 2)
     }
 
-    private static func monthAxisLabels(for dates: [String]) -> [AxisLabel] {
-        guard !dates.isEmpty else { return [] }
+    fileprivate static func makeAxisItems(
+        slots: [TimelineSlot],
+        timelineLayout: TrendTimelineLayout,
+        axisLabelStyle: TrendAxisLabelStyle,
+        cellSpacing: CGFloat
+    ) -> [AxisItem] {
+        guard !slots.isEmpty, slots.count == timelineLayout.slotFrames.count else { return [] }
 
-        var labels: [AxisLabel] = []
+        let frames = timelineLayout.slotFrames
+        var gapItems: [AxisItem] = []
+        var gapBlockedRanges: [ClosedRange<CGFloat>] = []
+
+        for (index, slot) in slots.enumerated() {
+            if case let .gap(gap) = slot {
+                let text = gap.axisChipText
+                gapItems.append(.gapChip(slotIndex: index, text: text))
+                let centerX = frames[index].centerX
+                let halfWidth = estimatedGapChipHalfWidth(for: text)
+                // 右侧预留 8pt 额外净距，杜绝斜标左下角贴近胶囊右边缘
+                gapBlockedRanges.append((centerX - halfWidth - 5)...(centerX + halfWidth + 8))
+            }
+        }
+
+        let dateItems: [AxisItem]
+        switch axisLabelStyle {
+        case .monthBoundaries:
+            dateItems = monthAxisItems(
+                slots: slots,
+                frames: frames,
+                gapBlockedRanges: gapBlockedRanges
+            )
+        case let .dayStride(step, _):
+            dateItems = strideAxisItems(
+                slots: slots,
+                frames: frames,
+                step: step,
+                resolvedCellWidth: timelineLayout.resolvedCellSize,
+                cellSpacing: cellSpacing,
+                gapBlockedRanges: gapBlockedRanges
+            )
+        }
+
+        return (gapItems + dateItems).sorted { $0.slotIndex < $1.slotIndex }
+    }
+
+    private static func monthAxisItems(
+        slots: [TimelineSlot],
+        frames: [TrendTimelineSlotFrame],
+        gapBlockedRanges: [ClosedRange<CGFloat>]
+    ) -> [AxisItem] {
+        var candidates: [(slotIndex: Int, text: String, x: CGFloat)] = []
         var lastYearMonth: String?
-        for (index, day) in dates.enumerated() {
-            guard let date = dayFormatter.date(from: day) else { continue }
-            let yearMonth = yearMonthFormatter.string(from: date)
-            if index == 0 || yearMonth != lastYearMonth {
-                labels.append(AxisLabel(index: index, text: yearMonth))
+
+        for (index, slot) in slots.enumerated() {
+            guard case let .day(day) = slot else {
+                continue
+            }
+            let yearMonth = day.yearMonthLabel
+            if candidates.isEmpty || yearMonth != lastYearMonth {
+                candidates.append((index, yearMonth, frames[index].originX))
                 lastYearMonth = yearMonth
             }
         }
-        if labels.last?.index != dates.count - 1,
-           let lastDate = dayFormatter.date(from: dates[dates.count - 1]) {
-            labels.append(AxisLabel(index: dates.count - 1, text: yearMonthFormatter.string(from: lastDate)))
+
+        if let lastDaySlotIndex = slots.lastIndex(where: {
+            if case .day = $0 { return true }
+            return false
+        }),
+           case let .day(lastDay) = slots[lastDaySlotIndex],
+           candidates.last?.slotIndex != lastDaySlotIndex {
+            candidates.append((lastDaySlotIndex, lastDay.yearMonthLabel, frames[lastDaySlotIndex].originX))
         }
-        return dedupAxisLabels(labels)
+
+        var selected: [AxisItem] = []
+        var seenText = Set<String>()
+        var lastSelectedX: CGFloat = -.greatestFiniteMagnitude
+
+        for candidate in candidates {
+            guard !seenText.contains(candidate.text) else { continue }
+            let occupiedRange = (candidate.x - 2)...(candidate.x + 44)
+            let hitsGap = gapBlockedRanges.contains { $0.overlaps(occupiedRange) }
+            if hitsGap { continue }
+            if candidate.x - lastSelectedX < 52 { continue }
+
+            seenText.insert(candidate.text)
+            lastSelectedX = candidate.x
+            selected.append(.date(slotIndex: candidate.slotIndex, text: candidate.text))
+        }
+
+        return selected
     }
 
-    private static func strideAxisLabels(for dates: [String], step: Int) -> [AxisLabel] {
-        guard !dates.isEmpty else { return [] }
+    private static func strideAxisItems(
+        slots: [TimelineSlot],
+        frames: [TrendTimelineSlotFrame],
+        step: Int,
+        resolvedCellWidth: CGFloat,
+        cellSpacing: CGFloat,
+        gapBlockedRanges: [ClosedRange<CGFloat>]
+    ) -> [AxisItem] {
+        let minDateSpacing = max(26, CGFloat(max(step, 1)) * 9.0)
+        let strideX = max(resolvedCellWidth + cellSpacing, 1)
+        let effectiveStep = max(1, Int(ceil(minDateSpacing / strideX)))
 
-        let effectiveStep = max(step, 1)
-        let lastIndex = dates.count - 1
-        var labels = stride(from: 0, through: lastIndex, by: effectiveStep).map { index in
-            AxisLabel(index: index, text: compactDateLabel(for: dates[index]))
-        }
-
-        if labels.last?.index != lastIndex {
-            let lastLabel = AxisLabel(index: lastIndex, text: compactDateLabel(for: dates[lastIndex]))
-            if let previousIndex = labels.indices.last, lastIndex - labels[previousIndex].index < effectiveStep {
-                labels[previousIndex] = lastLabel
-            } else {
-                labels.append(lastLabel)
+        // 按断轴将时间轴拆分为连续日期区段，每段独立排布刻度
+        var dayRuns: [Range<Int>] = []
+        var currentStart: Int?
+        for index in slots.indices {
+            if case .day = slots[index] {
+                if currentStart == nil {
+                    currentStart = index
+                }
+            } else if let start = currentStart {
+                dayRuns.append(start..<index)
+                currentStart = nil
             }
         }
-
-        return dedupAxisLabels(labels)
-    }
-
-    private static func dedupAxisLabels(_ labels: [AxisLabel]) -> [AxisLabel] {
-        var unique: [AxisLabel] = []
-        var seen = Set<String>()
-        for label in labels where !seen.contains(label.text) {
-            seen.insert(label.text)
-            unique.append(label)
+        if let start = currentStart {
+            dayRuns.append(start..<slots.count)
         }
-        return unique.sorted { $0.index < $1.index }
+
+        var selectedIndices: [Int] = []
+        for (runOffset, run) in dayRuns.enumerated() {
+            guard !run.isEmpty else { continue }
+            let firstIdx = run.lowerBound
+            let lastIdx = run.upperBound - 1
+            var runIndices = Array(stride(from: firstIdx, through: lastIdx, by: effectiveStep))
+
+            // 末尾日期若尚未入选，按像素净距决定直接追加或替换倒数第二个（不覆盖首锚点）
+            if runIndices.last != lastIdx {
+                if let prev = runIndices.last {
+                    let dist = frames[lastIdx].centerX - frames[prev].centerX
+                    if dist < minDateSpacing * 0.85 {
+                        if runIndices.count >= 2 && (runOffset == dayRuns.count - 1 || run.count >= effectiveStep + 1) {
+                            runIndices[runIndices.count - 1] = lastIdx
+                        }
+                    } else {
+                        runIndices.append(lastIdx)
+                    }
+                } else {
+                    runIndices.append(lastIdx)
+                }
+            }
+            selectedIndices.append(contentsOf: runIndices)
+        }
+
+        // 过滤：42° 斜标从 centerX 向右上延伸约 [centerX - 4, centerX + 22]，避免与断轴胶囊或相邻斜标撞车
+        var result: [AxisItem] = []
+        var seenText = Set<String>()
+        var lastCenterX: CGFloat = -.greatestFiniteMagnitude
+
+        for idx in selectedIndices {
+            guard case let .day(day) = slots[idx] else { continue }
+            let text = day.shortDateLabel
+            guard !seenText.contains(text) else { continue }
+
+            let centerX = frames[idx].centerX
+            let slopedRange = (centerX - 3)...(centerX + 22)
+            if gapBlockedRanges.contains(where: { $0.contains(centerX) || $0.overlaps(slopedRange) }) {
+                continue
+            }
+            if centerX - lastCenterX < minDateSpacing * 0.82 {
+                continue
+            }
+
+            seenText.insert(text)
+            lastCenterX = centerX
+            result.append(.date(slotIndex: idx, text: text))
+        }
+
+        return result
     }
 
     fileprivate static func colorLevel(for count: Int, maxCount: Int) -> Int {
@@ -1354,13 +1876,37 @@ struct TrendHeatmapView: View, Equatable {
         light: .sonicRGBA(0.74, 0.49, 0.12, 1),
         dark: .sonicRGBA(0.82, 0.63, 0.26, 1)
     )
-    private static let gridBackground = SonicTheme.dynamicColor(
+    fileprivate static let gridBackground = SonicTheme.dynamicColor(
         light: .sonicRGBA(0.99, 0.97, 0.93, 0.82),
         dark: .sonicRGBA(0.10, 0.08, 0.06, 0.92)
     )
     private static let gridBorder = SonicTheme.dynamicColor(
         light: .sonicRGBA(0.76, 0.56, 0.22, 0.10),
         dark: .sonicRGBA(0.88, 0.70, 0.34, 0.14)
+    )
+    fileprivate static let gapLineColor = SonicTheme.dynamicColor(
+        light: .sonicRGBA(0.66, 0.49, 0.22, 0.42),
+        dark: .sonicRGBA(0.84, 0.66, 0.32, 0.45)
+    )
+    fileprivate static let gapDotColor = SonicTheme.dynamicColor(
+        light: .sonicRGBA(0.62, 0.44, 0.16, 0.78),
+        dark: .sonicRGBA(0.90, 0.73, 0.38, 0.82)
+    )
+    fileprivate static let gapBandFill = SonicTheme.dynamicColor(
+        light: .sonicRGBA(0.84, 0.70, 0.42, 0.06),
+        dark: .sonicRGBA(0.86, 0.68, 0.34, 0.05)
+    )
+    private static let gapChipBackground = SonicTheme.dynamicColor(
+        light: .sonicRGBA(0.96, 0.90, 0.76, 0.90),
+        dark: .sonicRGBA(0.24, 0.18, 0.11, 0.92)
+    )
+    fileprivate static let gapChipBorder = SonicTheme.dynamicColor(
+        light: .sonicRGBA(0.76, 0.56, 0.22, 0.28),
+        dark: .sonicRGBA(0.86, 0.68, 0.32, 0.32)
+    )
+    fileprivate static let gapChipTextColor = SonicTheme.dynamicColor(
+        light: .sonicRGBA(0.54, 0.36, 0.10, 1),
+        dark: .sonicRGBA(0.95, 0.80, 0.48, 1)
     )
 
     private static let dayFormatter: DateFormatter = {
@@ -1388,15 +1934,38 @@ struct TrendHeatmapView: View, Equatable {
         return formatter
     }()
 
-    fileprivate struct RenderModel: Equatable {
-        let dayColumns: [DayColumn]
-        let maxCount: Int
-        let axisLabels: [AxisLabel]
+    struct CollapsedGap: Equatable {
+        let newestDate: String
+        let oldestDate: String
+        let dayCount: Int
+        let tooltipRangeLabel: String
 
-        init(hourlyData: [HourlyData], axisLabelStyle: TrendAxisLabelStyle) {
+        var axisChipText: String {
+            "…\(dayCount)天"
+        }
+    }
+
+    enum TimelineSlot: Equatable {
+        case day(DayColumn)
+        case gap(CollapsedGap)
+
+        var isDay: Bool {
+            if case .day = self { return true }
+            return false
+        }
+    }
+
+    struct RenderModel: Equatable {
+        let slots: [TimelineSlot]
+        let slotGapDays: [Int?]
+        let isDaySlotFlags: [Bool]
+        let maxCount: Int
+        let rawDayToSlotIndex: [Int]
+
+        init(hourlyData: [HourlyData], axisLabelStyle _: TrendAxisLabelStyle) {
             let sortedData = hourlyData.sorted { $0.date > $1.date }
             var maxCount = 1
-            let dayColumns = sortedData.map { day in
+            let rawDayColumns = sortedData.map { day in
                 var totalCount = 0
                 let counts = TrendHeatmapView.hours.map { hour -> Int in
                     let count = day.hourly[hour] ?? 0
@@ -1406,23 +1975,117 @@ struct TrendHeatmapView: View, Equatable {
                 }
                 return DayColumn(
                     date: day.date,
+                    shortDateLabel: TrendHeatmapView.compactDateLabel(for: day.date),
+                    yearMonthLabel: TrendHeatmapView.yearMonthLabel(for: day.date),
                     tooltipDateLabel: TrendHeatmapView.tooltipDateLabel(for: day.date),
                     counts: counts,
                     totalCount: totalCount
                 )
             }
 
-            self.dayColumns = dayColumns
             self.maxCount = maxCount
-            self.axisLabels = TrendHeatmapView.makeAxisLabels(
-                for: dayColumns.map(\.date),
-                axisLabelStyle: axisLabelStyle
-            )
+
+            guard !rawDayColumns.isEmpty else {
+                self.slots = []
+                self.slotGapDays = []
+                self.isDaySlotFlags = []
+                self.rawDayToSlotIndex = []
+                return
+            }
+
+            // 全零数据保持完整空矩阵，不做断轴折叠
+            if rawDayColumns.allSatisfy({ $0.totalCount == 0 }) {
+                self.slots = rawDayColumns.map { .day($0) }
+                self.slotGapDays = Array(repeating: nil, count: rawDayColumns.count)
+                self.isDaySlotFlags = Array(repeating: true, count: rawDayColumns.count)
+                self.rawDayToSlotIndex = Array(rawDayColumns.indices)
+                return
+            }
+
+            var builtSlots: [TimelineSlot] = []
+            var mapping = Array(repeating: 0, count: rawDayColumns.count)
+            var idx = 0
+
+            while idx < rawDayColumns.count {
+                if rawDayColumns[idx].totalCount > 0 {
+                    let slotIndex = builtSlots.count
+                    builtSlots.append(.day(rawDayColumns[idx]))
+                    mapping[idx] = slotIndex
+                    idx += 1
+                    continue
+                }
+
+                // 扫描连续无播放区间 [runStart...runEnd]
+                let runStart = idx
+                var runEnd = idx
+                while runEnd + 1 < rawDayColumns.count, rawDayColumns[runEnd + 1].totalCount == 0 {
+                    runEnd += 1
+                }
+
+                // 边缘保护：若紧贴最左(0)或最右(last)端点，保留最外端一天作为时间锚点
+                let keepLeadingAnchor = (runStart == 0)
+                let keepTrailingAnchor = (runEnd == rawDayColumns.count - 1)
+
+                if keepLeadingAnchor {
+                    let slotIndex = builtSlots.count
+                    builtSlots.append(.day(rawDayColumns[runStart]))
+                    mapping[runStart] = slotIndex
+                }
+
+                let collapseStart = keepLeadingAnchor ? runStart + 1 : runStart
+                let collapseEnd = keepTrailingAnchor ? runEnd - 1 : runEnd
+                let collapseCount = collapseEnd >= collapseStart ? (collapseEnd - collapseStart + 1) : 0
+
+                if collapseCount >= TrendHeatmapView.emptyGapCollapseThreshold {
+                    let newestDate = rawDayColumns[collapseStart].date
+                    let oldestDate = rawDayColumns[collapseEnd].date
+                    let rangeLabel = "\(TrendHeatmapView.compactDateLabel(for: oldestDate)) – \(TrendHeatmapView.compactDateLabel(for: newestDate))"
+                    let gapSlotIndex = builtSlots.count
+                    builtSlots.append(.gap(CollapsedGap(
+                        newestDate: newestDate,
+                        oldestDate: oldestDate,
+                        dayCount: collapseCount,
+                        tooltipRangeLabel: rangeLabel
+                    )))
+                    for rawIdx in collapseStart...collapseEnd {
+                        mapping[rawIdx] = gapSlotIndex
+                    }
+                } else if collapseCount > 0 {
+                    for rawIdx in collapseStart...collapseEnd {
+                        let slotIndex = builtSlots.count
+                        builtSlots.append(.day(rawDayColumns[rawIdx]))
+                        mapping[rawIdx] = slotIndex
+                    }
+                }
+
+                if keepTrailingAnchor {
+                    let slotIndex = builtSlots.count
+                    builtSlots.append(.day(rawDayColumns[runEnd]))
+                    mapping[runEnd] = slotIndex
+                }
+
+                idx = runEnd + 1
+            }
+
+            self.slots = builtSlots
+            self.slotGapDays = builtSlots.map { slot in
+                if case let .gap(gap) = slot { return gap.dayCount }
+                return nil
+            }
+            self.isDaySlotFlags = builtSlots.map(\.isDay)
+            self.rawDayToSlotIndex = mapping
+        }
+
+        func resolvedSlotIndex(forRawDayIndex rawDayIndex: Int) -> Int? {
+            guard rawDayToSlotIndex.indices.contains(rawDayIndex) else { return nil }
+            return rawDayToSlotIndex[rawDayIndex]
         }
     }
 
-    fileprivate struct DayColumn: Equatable {
+    struct DayColumn: Equatable {
         let date: String
+        let shortDateLabel: String
+        let yearMonthLabel: String
         let tooltipDateLabel: String
         let counts: [Int]
         let totalCount: Int
@@ -1442,23 +2105,32 @@ private struct TrendHeatmapHoveredCell: Equatable {
     let hourIndex: Int
 }
 
+private enum TrendHeatmapHoverTarget: Equatable {
+    case cell(slotIndex: Int, hourIndex: Int)
+    case gap(slotIndex: Int)
+}
+
 #if os(macOS)
 @MainActor
 private final class HeatmapScrollHoverGate {
-    private(set) var isScrolling = false
+    var isScrolling: Bool {
+        CACurrentMediaTime() < suppressHoverUntil
+    }
     nonisolated(unsafe) private var monitor: Any?
-    private var resetTask: Task<Void, Never>?
+    private var suppressHoverUntil: CFTimeInterval = 0
 
     func start(onScrollStart: @escaping @MainActor () -> Void) {
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+            let isMomentumEnded = event.momentumPhase == .ended || event.momentumPhase == .cancelled
+            let inMomentum = event.momentumPhase == .began || event.momentumPhase == .changed
             if Thread.isMainThread {
                 MainActor.assumeIsolated {
-                    self?.handleScroll(onScrollStart: onScrollStart)
+                    self?.handleScroll(onScrollStart: onScrollStart, inMomentum: inMomentum, momentumEnded: isMomentumEnded)
                 }
             } else {
                 Task { @MainActor [weak self] in
-                    self?.handleScroll(onScrollStart: onScrollStart)
+                    self?.handleScroll(onScrollStart: onScrollStart, inMomentum: inMomentum, momentumEnded: isMomentumEnded)
                 }
             }
             return event
@@ -1466,30 +2138,25 @@ private final class HeatmapScrollHoverGate {
     }
 
     func stop() {
-        resetTask?.cancel()
-        resetTask = nil
         if let monitor {
             NSEvent.removeMonitor(monitor)
             self.monitor = nil
         }
-        isScrolling = false
+        suppressHoverUntil = 0
     }
 
-    private func handleScroll(onScrollStart: @escaping @MainActor () -> Void) {
-        if !isScrolling {
-            isScrolling = true
+    private func handleScroll(
+        onScrollStart: @escaping @MainActor () -> Void,
+        inMomentum: Bool,
+        momentumEnded: Bool
+    ) {
+        let now = CACurrentMediaTime()
+        if now >= suppressHoverUntil {
             onScrollStart()
         }
-        resetTask?.cancel()
-        resetTask = Task { @MainActor [weak self] in
-            do {
-                try await Task.sleep(nanoseconds: 180_000_000)
-            } catch {
-                return
-            }
-            guard !Task.isCancelled else { return }
-            self?.isScrolling = false
-        }
+        // 惯性阶段期间延长屏蔽时间，直到惯性结束才允许重新响应悬停（零 Task 分配）
+        let delay: CFTimeInterval = inMomentum ? 0.55 : (momentumEnded ? 0.20 : 0.30)
+        suppressHoverUntil = max(suppressHoverUntil, now + delay)
     }
 
     deinit {
@@ -1501,16 +2168,17 @@ private final class HeatmapScrollHoverGate {
 #endif
 
 private struct TrendHeatmapInteractiveGrid: View {
-    let dayColumns: [TrendHeatmapView.DayColumn]
+    let slots: [TrendHeatmapView.TimelineSlot]
+    let slotFrames: [TrendTimelineSlotFrame]
     let cellWidth: CGFloat
     let cellHeight: CGFloat
     let cellSpacing: CGFloat
     let maxCount: Int
     let contentWidth: CGFloat
-    let previewHoveredCell: TrendHeatmapHoveredCell?
+    let previewHoverTarget: TrendHeatmapHoverTarget?
     let visibleXRange: () -> ClosedRange<CGFloat>
 
-    @State private var hoveredCell: TrendHeatmapHoveredCell?
+    @State private var hoveredTarget: TrendHeatmapHoverTarget?
     #if os(macOS)
     @State private var hoverGate = HeatmapScrollHoverGate()
     #endif
@@ -1521,11 +2189,11 @@ private struct TrendHeatmapInteractiveGrid: View {
     }
 
     var body: some View {
-        let activeHoveredCell = previewHoveredCell ?? hoveredCell
+        let activeHoverTarget = previewHoverTarget ?? hoveredTarget
 
         TrendHeatmapCanvas(
-            dayColumns: dayColumns,
-            cellWidth: cellWidth,
+            slots: slots,
+            slotFrames: slotFrames,
             cellHeight: cellHeight,
             cellSpacing: cellSpacing,
             maxCount: maxCount
@@ -1533,6 +2201,10 @@ private struct TrendHeatmapInteractiveGrid: View {
         .equatable()
         .accessibilityIdentifier(UIAccessibilityID.homeTrendCanvas)
         .frame(width: contentWidth, height: gridHeight, alignment: .leading)
+        .overlay(alignment: .topLeading) {
+            wideGapBadgesOverlay
+                .allowsHitTesting(false)
+        }
         .contentShape(Rectangle())
         .onContinuousHover(coordinateSpace: .local) { phase in
             switch phase {
@@ -1540,34 +2212,42 @@ private struct TrendHeatmapInteractiveGrid: View {
                 #if os(macOS)
                 guard !hoverGate.isScrolling else { return }
                 #endif
-                let strideX = cellWidth + cellSpacing
                 let strideY = cellHeight + cellSpacing
-                guard !dayColumns.isEmpty,
-                      strideX > 0, strideY > 0,
+                guard !slots.isEmpty,
+                      slotFrames.count == slots.count,
+                      strideY > 0,
                       location.x >= 0, location.x <= contentWidth,
-                      location.y >= 0, location.y <= gridHeight else {
-                    if hoveredCell != nil {
-                        hoveredCell = nil
+                      location.y >= 0, location.y <= gridHeight,
+                      let slotIndex = slotIndex(atX: location.x) else {
+                    if hoveredTarget != nil {
+                        hoveredTarget = nil
                     }
                     return
                 }
-                let dayIndex = min(max(Int(location.x / strideX), 0), dayColumns.count - 1)
-                let hourIndex = min(max(Int(location.y / strideY), 0), TrendHeatmapView.hours.count - 1)
-                let next = TrendHeatmapHoveredCell(dayIndex: dayIndex, hourIndex: hourIndex)
-                if next != hoveredCell {
-                    hoveredCell = next
+
+                let next: TrendHeatmapHoverTarget
+                switch slots[slotIndex] {
+                case .day:
+                    let hourIndex = min(max(Int(location.y / strideY), 0), TrendHeatmapView.hours.count - 1)
+                    next = .cell(slotIndex: slotIndex, hourIndex: hourIndex)
+                case .gap:
+                    next = .gap(slotIndex: slotIndex)
+                }
+
+                if next != hoveredTarget {
+                    hoveredTarget = next
                 }
             case .ended:
-                if hoveredCell != nil {
-                    hoveredCell = nil
+                if hoveredTarget != nil {
+                    hoveredTarget = nil
                 }
             }
         }
         #if os(macOS)
         .onAppear {
             hoverGate.start {
-                if hoveredCell != nil {
-                    hoveredCell = nil
+                if hoveredTarget != nil {
+                    hoveredTarget = nil
                 }
             }
         }
@@ -1575,73 +2255,193 @@ private struct TrendHeatmapInteractiveGrid: View {
             hoverGate.stop()
         }
         #endif
-        .onChange(of: dayColumns.count) { _, newCount in
-            if let current = hoveredCell, current.dayIndex >= newCount {
-                hoveredCell = nil
+        .onChange(of: slots.count) { _, newCount in
+            if let hoveredTarget {
+                let idx: Int
+                switch hoveredTarget {
+                case let .cell(slotIndex, _), let .gap(slotIndex):
+                    idx = slotIndex
+                }
+                if idx >= newCount {
+                    self.hoveredTarget = nil
+                }
             }
         }
         .overlay(alignment: .topLeading) {
-            if let activeHoveredCell,
-               dayColumns.indices.contains(activeHoveredCell.dayIndex),
-               TrendHeatmapView.hours.indices.contains(activeHoveredCell.hourIndex),
-               dayColumns[activeHoveredCell.dayIndex].counts.indices.contains(activeHoveredCell.hourIndex) {
-                hoverOverlay(for: activeHoveredCell)
+            if let activeHoverTarget {
+                hoverOverlay(for: activeHoverTarget)
                     .allowsHitTesting(false)
             }
         }
     }
 
-    private func hoverOverlay(for cell: TrendHeatmapHoveredCell) -> some View {
-        let day = dayColumns[cell.dayIndex]
-        let hour = TrendHeatmapView.hours[cell.hourIndex]
-        let count = day.counts[cell.hourIndex]
-        let cellOriginX = CGFloat(cell.dayIndex) * (cellWidth + cellSpacing)
-        let cellOriginY = CGFloat(cell.hourIndex) * (cellHeight + cellSpacing)
-        let cellCenterX = cellOriginX + cellWidth / 2
-        let cellCenterY = cellOriginY + cellHeight / 2
+    @ViewBuilder
+    private var wideGapBadgesOverlay: some View {
+        ForEach(slots.indices, id: \.self) { slotIndex in
+            if slotFrames.indices.contains(slotIndex),
+               case let .gap(gap) = slots[slotIndex],
+               slotFrames[slotIndex].width >= 64 {
+                let frame = slotFrames[slotIndex]
+                wideGapBadge(gap: gap, width: frame.width)
+                    .position(x: frame.centerX, y: gridHeight / 2)
+            }
+        }
+    }
 
-        let estimatedHalfWidth: CGFloat = 86
-        let estimatedHeight: CGFloat = 44
+    @ViewBuilder
+    private func wideGapBadge(gap: TrendHeatmapView.CollapsedGap, width: CGFloat) -> some View {
+        if width >= 150 {
+            VStack(spacing: 2) {
+                Text("··· 已折叠 \(gap.dayCount) 天无记录 ···")
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .foregroundStyle(TrendHeatmapView.gapChipTextColor)
+                    .lineLimit(1)
+                Text(gap.tooltipRangeLabel)
+                    .font(.system(size: 9, weight: .medium, design: .monospaced))
+                    .foregroundStyle(SonicTheme.textSecondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(TrendHeatmapView.gridBackground)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(TrendHeatmapView.gapChipBorder, lineWidth: 0.75)
+            )
+        } else {
+            Text("··· \(gap.dayCount) 天 ···")
+                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                .foregroundStyle(TrendHeatmapView.gapChipTextColor)
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    Capsule()
+                        .fill(TrendHeatmapView.gridBackground)
+                )
+                .overlay(
+                    Capsule()
+                        .stroke(TrendHeatmapView.gapChipBorder, lineWidth: 0.75)
+                )
+        }
+    }
+
+    private func slotIndex(atX x: CGFloat) -> Int? {
+        guard !slotFrames.isEmpty else { return nil }
+        for frame in slotFrames {
+            if x >= frame.originX && x <= frame.maxX + cellSpacing {
+                return frame.slotIndex
+            }
+        }
+        return slotFrames.last?.slotIndex
+    }
+
+    @ViewBuilder
+    private func hoverOverlay(for target: TrendHeatmapHoverTarget) -> some View {
+        switch target {
+        case let .cell(slotIndex, hourIndex):
+            if slots.indices.contains(slotIndex),
+               slotFrames.indices.contains(slotIndex),
+               case let .day(day) = slots[slotIndex],
+               TrendHeatmapView.hours.indices.contains(hourIndex),
+               day.counts.indices.contains(hourIndex) {
+                let frame = slotFrames[slotIndex]
+                let hour = TrendHeatmapView.hours[hourIndex]
+                let count = day.counts[hourIndex]
+                let cellOriginY = CGFloat(hourIndex) * (cellHeight + cellSpacing)
+                let cellCenterX = frame.centerX
+                let cellCenterY = cellOriginY + cellHeight / 2
+
+                let estimatedHalfWidth: CGFloat = 86
+                let estimatedHeight: CGFloat = 44
+                let tooltipX = clampedTooltipX(centerX: cellCenterX, estimatedHalfWidth: estimatedHalfWidth)
+                let placesBelow = cellOriginY < estimatedHeight + 14
+                let tooltipY = placesBelow
+                    ? cellOriginY + cellHeight + 10 + estimatedHeight / 2
+                    : cellOriginY - 10 - estimatedHeight / 2
+
+                ZStack(alignment: .topLeading) {
+                    Rectangle()
+                        .fill(TrendHeatmapView.levelThree.opacity(0.10))
+                        .frame(width: frame.width, height: gridHeight)
+                        .position(x: cellCenterX, y: gridHeight / 2)
+
+                    Rectangle()
+                        .fill(TrendHeatmapView.levelThree.opacity(0.10))
+                        .frame(width: contentWidth, height: cellHeight)
+                        .position(x: contentWidth / 2, y: cellCenterY)
+
+                    RoundedRectangle(
+                        cornerRadius: min(2.5, min(frame.width, cellHeight) * 0.45 + 0.5),
+                        style: .continuous
+                    )
+                    .stroke(Self.highlightBorderColor, lineWidth: 1.5)
+                    .frame(width: frame.width + 2, height: cellHeight + 2)
+                    .position(x: cellCenterX, y: cellCenterY)
+
+                    tooltipCard(day: day, hour: hour, count: count)
+                        .fixedSize()
+                        .accessibilityIdentifier(UIAccessibilityID.homeTrendTooltip)
+                        .position(x: tooltipX, y: tooltipY)
+                }
+                .frame(width: contentWidth, height: gridHeight, alignment: .topLeading)
+            }
+
+        case let .gap(slotIndex):
+            if slots.indices.contains(slotIndex),
+               slotFrames.indices.contains(slotIndex),
+               case let .gap(gap) = slots[slotIndex] {
+                let frame = slotFrames[slotIndex]
+                let isWideGap = frame.width >= 64
+                let estimatedHalfWidth: CGFloat = 92
+                let tooltipX = clampedTooltipX(centerX: frame.centerX, estimatedHalfWidth: estimatedHalfWidth)
+                let tooltipY = isWideGap
+                    ? max(min(gridHeight * 0.22, gridHeight / 2 - 54), 30)
+                    : max(gridHeight * 0.28, 34)
+
+                ZStack(alignment: .topLeading) {
+                    if isWideGap {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(TrendHeatmapView.levelThree.opacity(0.09))
+                            .frame(width: max(frame.width - 8, 24), height: max(gridHeight - 4, 16))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .stroke(Self.highlightBorderColor.opacity(0.55), lineWidth: 1.25)
+                            )
+                            .position(x: frame.centerX, y: gridHeight / 2)
+                    } else {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(TrendHeatmapView.levelThree.opacity(0.12))
+                            .frame(width: max(frame.width - 4, 14), height: gridHeight)
+                            .position(x: frame.centerX, y: gridHeight / 2)
+
+                        Rectangle()
+                            .fill(Self.highlightBorderColor.opacity(0.75))
+                            .frame(width: 1.5, height: max(gridHeight - 8, 0))
+                            .position(x: frame.centerX, y: gridHeight / 2)
+                    }
+
+                    gapTooltipCard(gap: gap)
+                        .fixedSize()
+                        .accessibilityIdentifier(UIAccessibilityID.homeTrendTooltip)
+                        .position(x: tooltipX, y: tooltipY)
+                }
+                .frame(width: contentWidth, height: gridHeight, alignment: .topLeading)
+            }
+        }
+    }
+
+    private func clampedTooltipX(centerX: CGFloat, estimatedHalfWidth: CGFloat) -> CGFloat {
         let range = visibleXRange()
         let minCenterX = range.lowerBound + estimatedHalfWidth + 6
         let maxCenterX = range.upperBound - estimatedHalfWidth - 6
-        let tooltipX: CGFloat = if minCenterX <= maxCenterX {
-            min(max(cellCenterX, minCenterX), maxCenterX)
-        } else {
-            (range.lowerBound + range.upperBound) / 2
+        if minCenterX <= maxCenterX {
+            return min(max(centerX, minCenterX), maxCenterX)
         }
-
-        let placesBelow = cellOriginY < estimatedHeight + 14
-        let tooltipY = placesBelow
-            ? cellOriginY + cellHeight + 10 + estimatedHeight / 2
-            : cellOriginY - 10 - estimatedHeight / 2
-
-        return ZStack(alignment: .topLeading) {
-            // 极淡十字引导线，帮助将格子映射到横纵轴刻度
-            Rectangle()
-                .fill(TrendHeatmapView.levelThree.opacity(0.10))
-                .frame(width: cellWidth, height: gridHeight)
-                .position(x: cellCenterX, y: gridHeight / 2)
-
-            Rectangle()
-                .fill(TrendHeatmapView.levelThree.opacity(0.10))
-                .frame(width: contentWidth, height: cellHeight)
-                .position(x: contentWidth / 2, y: cellCenterY)
-
-            RoundedRectangle(
-                cornerRadius: min(2.5, min(cellWidth, cellHeight) * 0.45 + 0.5),
-                style: .continuous
-            )
-            .stroke(Self.highlightBorderColor, lineWidth: 1.5)
-            .frame(width: cellWidth + 2, height: cellHeight + 2)
-            .position(x: cellCenterX, y: cellCenterY)
-
-            tooltipCard(day: day, hour: hour, count: count)
-                .fixedSize()
-                .accessibilityIdentifier(UIAccessibilityID.homeTrendTooltip)
-                .position(x: tooltipX, y: tooltipY)
-        }
-        .frame(width: contentWidth, height: gridHeight, alignment: .topLeading)
+        return (range.lowerBound + range.upperBound) / 2
     }
 
     private func tooltipCard(day: TrendHeatmapView.DayColumn, hour: Int, count: Int) -> some View {
@@ -1691,6 +2491,38 @@ private struct TrendHeatmapInteractiveGrid: View {
         }
     }
 
+    private func gapTooltipCard(gap: TrendHeatmapView.CollapsedGap) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+
+        return VStack(alignment: .leading, spacing: 3) {
+            Text(gap.tooltipRangeLabel)
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .foregroundStyle(SonicTheme.textSecondary)
+
+            HStack(spacing: 6) {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(TrendHeatmapView.levelFour)
+                    .frame(width: 12, height: 10)
+
+                Text("已折叠 \(gap.dayCount) 天无播放记录")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(SonicTheme.textPrimary)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background {
+            shape
+                .fill(Self.tooltipBackgroundColor)
+                .shadow(color: Color.black.opacity(0.16), radius: 8, x: 0, y: 4)
+        }
+        .overlay {
+            shape
+                .stroke(Self.tooltipBorderColor, lineWidth: 1)
+        }
+    }
+
     private static let highlightBorderColor = SonicTheme.dynamicColor(
         light: .sonicRGBA(0.58, 0.36, 0.08, 0.95),
         dark: .sonicRGBA(1.0, 0.88, 0.62, 0.95)
@@ -1712,32 +2544,159 @@ private struct TrendHeatmapInteractiveGrid: View {
     )
 }
 
+private struct TrendHorizontalScrollObserverModifier: ViewModifier {
+    let maxScrollDistance: CGFloat
+    let scrollTracker: TrendScrollOffsetTracker
+    let onOffsetChange: (CGFloat) -> Void
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, iOS 18.0, *) {
+            content
+                .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.x }) { _, rawOffsetX in
+                    let normalized = -rawOffsetX
+                    guard abs(normalized - scrollTracker.lastOffsetX) >= 0.5 else { return }
+                    scrollTracker.lastOffsetX = normalized
+                    onOffsetChange(normalized)
+                }
+        } else {
+            content
+                .coordinateSpace(name: "trend-fixed-scroll")
+                .onPreferenceChange(TrendFixedScrollOffsetPreferenceKey.self) { value in
+                    guard abs(value - scrollTracker.lastOffsetX) >= 0.5 else { return }
+                    scrollTracker.lastOffsetX = value
+                    onOffsetChange(value)
+                }
+        }
+    }
+}
+
 private struct TrendHeatmapCanvas: View, Equatable {
-    let dayColumns: [TrendHeatmapView.DayColumn]
-    let cellWidth: CGFloat
+    let slots: [TrendHeatmapView.TimelineSlot]
+    let slotFrames: [TrendTimelineSlotFrame]
     let cellHeight: CGFloat
     let cellSpacing: CGFloat
     let maxCount: Int
+    private let bucketPaths: [Path]
+    private let narrowGapLinePath: Path
+    private let narrowGapCenters: [CGPoint]
+    private let wideGapBandPaths: [Path]
+    private let wideGapEdgeLinePath: Path
+    private let wideGapHorizontalLinePath: Path
+
+    init(
+        slots: [TrendHeatmapView.TimelineSlot],
+        slotFrames: [TrendTimelineSlotFrame],
+        cellHeight: CGFloat,
+        cellSpacing: CGFloat,
+        maxCount: Int
+    ) {
+        self.slots = slots
+        self.slotFrames = slotFrames
+        self.cellHeight = cellHeight
+        self.cellSpacing = cellSpacing
+        self.maxCount = maxCount
+
+        let gridHeight = CGFloat(TrendHeatmapView.hours.count) * cellHeight
+            + CGFloat(max(TrendHeatmapView.hours.count - 1, 0)) * cellSpacing
+        var paths = Array(repeating: Path(), count: 5)
+        var narrowLine = Path()
+        var narrowCenters: [CGPoint] = []
+        var bandPaths: [Path] = []
+        var edgeLines = Path()
+        var horizontalLines = Path()
+
+        for (slotIndex, slot) in slots.enumerated() where slotFrames.indices.contains(slotIndex) {
+            let frame = slotFrames[slotIndex]
+            switch slot {
+            case let .day(day):
+                let cellWidth = frame.width
+                let cornerRadius = min(2.2, min(cellWidth, cellHeight) * 0.24)
+                let useRounded = cornerRadius > 0.5
+                let cornerSize = CGSize(width: cornerRadius, height: cornerRadius)
+
+                for (hourIndex, count) in day.counts.enumerated() {
+                    let originY = CGFloat(hourIndex) * (cellHeight + cellSpacing)
+                    let rect = CGRect(x: frame.originX, y: originY, width: cellWidth, height: cellHeight)
+                    let level = TrendHeatmapView.colorLevel(for: count, maxCount: maxCount)
+                    if useRounded {
+                        paths[level].addRoundedRect(in: rect, cornerSize: cornerSize, style: .circular)
+                    } else {
+                        paths[level].addRect(rect)
+                    }
+                }
+            case .gap:
+                if frame.width >= 64 {
+                    let bandRect = CGRect(
+                        x: frame.originX + 4,
+                        y: 2,
+                        width: max(frame.width - 8, 8),
+                        height: max(gridHeight - 4, 4)
+                    )
+                    bandPaths.append(Path(roundedRect: bandRect, cornerRadius: 6))
+
+                    let leftEdgeX = frame.originX + 4
+                    let rightEdgeX = frame.maxX - 4
+                    let lineTopY: CGFloat = 4
+                    let lineBottomY = max(gridHeight - 4, 4)
+
+                    edgeLines.move(to: CGPoint(x: leftEdgeX, y: lineTopY))
+                    edgeLines.addLine(to: CGPoint(x: leftEdgeX, y: lineBottomY))
+                    edgeLines.move(to: CGPoint(x: rightEdgeX, y: lineTopY))
+                    edgeLines.addLine(to: CGPoint(x: rightEdgeX, y: lineBottomY))
+
+                    let midY = gridHeight / 2
+                    let horizStart = frame.originX + 10
+                    let horizEnd = frame.maxX - 10
+                    if horizEnd > horizStart {
+                        horizontalLines.move(to: CGPoint(x: horizStart, y: midY))
+                        horizontalLines.addLine(to: CGPoint(x: horizEnd, y: midY))
+                    }
+                } else {
+                    let centerX = frame.centerX
+                    narrowLine.move(to: CGPoint(x: centerX, y: 4))
+                    narrowLine.addLine(to: CGPoint(x: centerX, y: max(gridHeight - 4, 4)))
+                    narrowCenters.append(CGPoint(x: centerX, y: gridHeight / 2))
+                }
+            }
+        }
+
+        self.bucketPaths = paths
+        self.narrowGapLinePath = narrowLine
+        self.narrowGapCenters = narrowCenters
+        self.wideGapBandPaths = bandPaths
+        self.wideGapEdgeLinePath = edgeLines
+        self.wideGapHorizontalLinePath = horizontalLines
+    }
+
+    static func == (lhs: TrendHeatmapCanvas, rhs: TrendHeatmapCanvas) -> Bool {
+        lhs.slots == rhs.slots &&
+        lhs.slotFrames == rhs.slotFrames &&
+        lhs.cellHeight == rhs.cellHeight &&
+        lhs.cellSpacing == rhs.cellSpacing &&
+        lhs.maxCount == rhs.maxCount
+    }
 
     var body: some View {
         Canvas(opaque: false, rendersAsynchronously: false) { context, _ in
-            let cornerRadius = min(2, min(cellWidth, cellHeight) * 0.45)
-            let useRounded = cornerRadius > 0.5
-            let cornerSize = CGSize(width: cornerRadius, height: cornerRadius)
-            var bucketPaths = Array(repeating: Path(), count: 5)
+            for bandPath in wideGapBandPaths {
+                context.fill(bandPath, with: .color(TrendHeatmapView.gapBandFill))
+            }
 
-            for (dayIndex, day) in dayColumns.enumerated() {
-                let originX = CGFloat(dayIndex) * (cellWidth + cellSpacing)
-                for (hourIndex, count) in day.counts.enumerated() {
-                    let originY = CGFloat(hourIndex) * (cellHeight + cellSpacing)
-                    let rect = CGRect(x: originX, y: originY, width: cellWidth, height: cellHeight)
-                    let level = TrendHeatmapView.colorLevel(for: count, maxCount: maxCount)
-                    if useRounded {
-                        bucketPaths[level].addRoundedRect(in: rect, cornerSize: cornerSize, style: .continuous)
-                    } else {
-                        bucketPaths[level].addRect(rect)
-                    }
-                }
+            if !wideGapEdgeLinePath.isEmpty {
+                context.stroke(
+                    wideGapEdgeLinePath,
+                    with: .color(TrendHeatmapView.gapLineColor.opacity(0.45)),
+                    style: StrokeStyle(lineWidth: 1, lineCap: .round, dash: [3, 3])
+                )
+            }
+
+            if !wideGapHorizontalLinePath.isEmpty {
+                context.stroke(
+                    wideGapHorizontalLinePath,
+                    with: .color(TrendHeatmapView.gapLineColor.opacity(0.75)),
+                    style: StrokeStyle(lineWidth: 1, lineCap: .round, dash: [3, 3])
+                )
             }
 
             for level in 0..<5 where !bucketPaths[level].isEmpty {
@@ -1746,15 +2705,51 @@ private struct TrendHeatmapCanvas: View, Equatable {
                     with: .color(TrendHeatmapView.color(forLevel: level))
                 )
             }
+
+            if !narrowGapLinePath.isEmpty {
+                context.stroke(
+                    narrowGapLinePath,
+                    with: .color(TrendHeatmapView.gapLineColor),
+                    style: StrokeStyle(lineWidth: 1, lineCap: .round, dash: [3, 3])
+                )
+
+                for center in narrowGapCenters {
+                    let badgeRect = CGRect(x: center.x - 8, y: center.y - 5, width: 16, height: 10)
+                    context.fill(
+                        Path(roundedRect: badgeRect, cornerRadius: 5),
+                        with: .color(TrendHeatmapView.gridBackground)
+                    )
+                    for offset in [-3.5, 0.0, 3.5] {
+                        let dotRect = CGRect(x: center.x + offset - 1.1, y: center.y - 1.1, width: 2.2, height: 2.2)
+                        context.fill(Path(ellipseIn: dotRect), with: .color(TrendHeatmapView.gapDotColor))
+                    }
+                }
+            }
         }
+        .drawingGroup(opaque: false)
         .accessibilityLabel("聆听趋势")
     }
 }
 
-private struct AxisLabel: Identifiable, Equatable {
-    let index: Int
-    let text: String
-    var id: Int { index }
+private enum AxisItem: Identifiable, Equatable {
+    case date(slotIndex: Int, text: String)
+    case gapChip(slotIndex: Int, text: String)
+
+    var slotIndex: Int {
+        switch self {
+        case let .date(slotIndex, _), let .gapChip(slotIndex, _):
+            return slotIndex
+        }
+    }
+
+    var id: String {
+        switch self {
+        case let .date(slotIndex, text):
+            return "d-\(slotIndex)-\(text)"
+        case let .gapChip(slotIndex, text):
+            return "g-\(slotIndex)-\(text)"
+        }
+    }
 }
 
 struct TrendLegendView: View {
@@ -1812,27 +2807,44 @@ struct TrendMetricPill: View {
     let value: String
     var titleColor: Color = SonicTheme.textSecondary
     var valueColor: Color = SonicTheme.textPrimary
+    var inline: Bool = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                .foregroundStyle(titleColor)
-            Text(value)
-                .font(.system(size: 14, weight: .bold))
-                .foregroundStyle(valueColor)
+        Group {
+            if inline {
+                HStack(spacing: 6) {
+                    Text(title)
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundStyle(titleColor)
+                    Text(value)
+                        .font(.system(size: 13, weight: .bold, design: .rounded))
+                        .foregroundStyle(valueColor)
+                        .monospacedDigit()
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title)
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundStyle(titleColor)
+                    Text(value)
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(valueColor)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+            }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
         .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: inline ? 8 : 10, style: .continuous)
                 .fill(SonicTheme.dynamicColor(
                     light: .sonicRGBA(0.97, 0.98, 0.99, 0.92),
                     dark: .sonicRGBA(0.09, 0.12, 0.16, 0.88)
                 ))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: inline ? 8 : 10, style: .continuous)
                 .stroke(TrendHeatmapView.levelTwo.opacity(0.18), lineWidth: 1)
         )
     }
@@ -2131,7 +3143,7 @@ struct RecentPlaysSection: View, Equatable {
     }
 
     private func formatRecentPlayTime(_ timeString: String) -> String {
-        guard let date = Self.isoFormatter.date(from: timeString) else {
+        guard let date = Self.parsedDate(from: timeString) else {
             return timeString
         }
         let interval = Date().timeIntervalSince(date)
@@ -2148,6 +3160,22 @@ struct RecentPlaysSection: View, Equatable {
             return Self.playTimeDisplayFormatter.string(from: date)
         }
     }
+
+    private static func parsedDate(from timeString: String) -> Date? {
+        if let cached = parsedDateCache[timeString] {
+            return cached
+        }
+        guard let date = isoFormatter.date(from: timeString) else {
+            return nil
+        }
+        if parsedDateCache.count >= 256 {
+            parsedDateCache.removeAll(keepingCapacity: true)
+        }
+        parsedDateCache[timeString] = date
+        return date
+    }
+
+    @MainActor private static var parsedDateCache: [String: Date] = [:]
 
     private static let isoFormatter: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
@@ -2176,6 +3204,7 @@ private struct RecentPlayArtworkView: View {
             cornerRadius: cornerRadius,
             style: .subtle
         )
+        .equatable()
     }
 }
 

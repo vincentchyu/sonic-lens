@@ -99,7 +99,7 @@
 | 专辑调用日志（兼容旧入口） | GET | `/api/album-insights/:id/logs` | `:id` | `logs` | 无 | `insightService.GetAlbumCallLogs` -> `llm_call_log` |
 | 解析反馈列表 | GET | `/api/insights/:id/feedbacks` | `:id`, `analysis_target_type`(`track`/`album`，默认 `track`) | `feedbacks` | 无 | `insightService.GetTrackInsightFeedbacks` / `GetAlbumInsightFeedbacks` |
 | 专辑反馈列表（兼容旧入口） | GET | `/api/album-insights/:id/feedbacks` | `:id` | `feedbacks` | 无 | `insightService.GetAlbumInsightFeedbacks` |
-| 歌词获取 | GET | `/api/track-lyrics` | `artist`, `album`, `track`, `trackNumber`, `discNumber` | `lyrics`, `has_lrc` | Redis 20m | `insightService.GetLyrics` -> `track_lyrics` + provider 回源 |
+| 歌词获取 | GET | `/api/track-lyrics` | `artist`, `album`, `track`, `trackNumber`, `discNumber`, `force` | `lyrics`, `has_lrc`, `status`（`ready` / `pending` / `not_found` / `failed`）；命中 DB 返回 `200 ready`，未命中立即单飞异步抓取并返回 `202 pending` | Redis 5m（仅 `ready` 且非 `force` 缓存） | `insightService.GetLyricsAsync` -> `track_lyrics` + 后台 provider 回源 + WS `track_lyrics_updated` |
 
 ## 2.6 Pending Albums（待归因专辑工作台）
 
@@ -141,8 +141,8 @@
 
 | 功能 | 方法 | 路径 | 核心参数 | 返回 | 后端关联 |
 |---|---|---|---|---|---|
-| WebSocket 实时通道 | GET | `/ws` | 无 | WS 连接升级；`now_playing` 会携带 `apple_music`, `lastfm`, `apple_music_state`, `lastfm_state`, `favorite_state`, `sample_rate`，资料库增量同步会广播 `library_updated(version)`，最近播放刷新会广播 `recent_plays_updated`，音眸长任务会广播 `insight_job_updated`，终态会附带 `result_insight_id` | `core/websocket.UpgradeConnection/AddClient/HandleWebSocketMessages` |
-| 健康检查 | GET | `/health` | 无 | `status=ok` | 进程存活探针 |
+| WebSocket 实时通道 | GET | `/ws` | 无 | WS 连接升级；`now_playing` 会携带 `apple_music`, `lastfm`, `apple_music_state`, `lastfm_state`, `favorite_state`, `sample_rate`，资料库增量同步会广播 `library_updated(version)`，最近播放刷新会广播 `recent_plays_updated`，音眸长任务会广播 `insight_job_updated`（终态附带 `result_insight_id`），歌词异步抓取完成会广播 `track_lyrics_updated`（携带 `status`, `lyrics`, `has_lrc`） | `core/websocket.UpgradeConnection/AddClient/HandleWebSocketMessages` |
+| 健康检查 | GET | `/health` | 无 | `status=ok`, `scrobbler_async`（播放器异步通道健康快照；Apple Music 可附带 `collector` 采集器模式与健康统计：`mode=helper|fallback`, `connected`, `running`, `restart_count`, `event_count`, `last_event_at`） | 进程存活探针与异步状态观测 |
 
 ## 3. 功能接口调用的功能关联树
 
@@ -217,6 +217,7 @@ graph TD
 
     I --> I1[GET /ws]
     I --> I1a[WS insight_job_updated]
+    I --> I1b[WS track_lyrics_updated]
     I --> I2[GET /health]
 ```
 
@@ -232,7 +233,7 @@ graph TD
 - Live Activity token 上报：`POST /api/insight-jobs/:id/live-activity-token` -> `insightService.UpdateInsightJobLiveActivityToken` -> `model.UpdateInsightJobLiveActivityToken`。
 - 解析列表后台：`GET /api/insights/all?analysis_target_type=track|album` -> `insightService.GetAllInsights` -> `model.GetAllInsightSummaries` -> 分别汇总 `track_insight` / `album_insight`。
 - 解析反馈列表：`GET /api/insights/:id/feedbacks?analysis_target_type=track|album` -> `insightService.GetTrackInsightFeedbacks/GetAlbumInsightFeedbacks` -> 分别读取 `track_insight_feedbacks` / `album_insight_feedbacks`。
-- 歌词回源：`GET /api/track-lyrics` -> `insightService.GetLyrics` -> `model.GetTrackLyricsByLookup`（miss 时走 `lyrics provider`）-> `model.GetOrCreateTrackLyrics`。
+- 歌词异步回源与推送：`GET /api/track-lyrics` -> `insightService.GetLyricsAsync` -> `model.GetTrackLyricsByLookup`（未命中时 `lyricsFetchCoordinator` 单飞投递 `telemetry.GoSafeDetached` 并立即返回 `202 pending`）-> 后台抓取完成后落库并调用 `core/websocket.BroadcastTrackLyricsUpdate` 推送 `track_lyrics_updated`（含 60s 负缓存，支持 `force=true` 穿透）。
 - 待归因深度维护：`POST /api/pending-albums/work-items/:id/deep-maintenance` -> `pendingalbum.DeepMaintainPendingAlbumWorkItem` -> `model.InTx` 事务中维护 `album/release_mb/track/track_album`，事务后 `ReplayTrackPlayRecords` + `ApplyTrackFavoriteEventsByIDs`。
 - 待归因手动维护：`POST /api/pending-albums/work-items/:id/manual-maintenance` -> `pendingalbum.ManualMaintainPendingAlbumWorkItem` -> 统一草稿结构维护 `album/track/track_album`，事务后 `ReplayTrackPlayRecords` + `ApplyTrackFavoriteEventsByIDs`。
 - MB 专辑维护：`POST /api/musicbrainz/deep-maintenance/:album_id` -> `musicbrainz.DeepingMaintenance` -> MB 拉取+本地 `album/track_album` 修正。

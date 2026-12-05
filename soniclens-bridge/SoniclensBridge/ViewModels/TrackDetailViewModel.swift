@@ -1,15 +1,6 @@
 import Foundation
 import OSLog
 
-enum InsightGenerationState: Equatable {
-    case idle
-    case loadingModels
-    case selectingModel
-    case generating
-    case success
-    case error
-}
-
 @MainActor
 final class TrackDetailViewModel: ObservableObject {
     @Published var resolvedArtworkURL: String?
@@ -17,6 +8,7 @@ final class TrackDetailViewModel: ObservableObject {
     @Published var lyrics: TrackLyricsResponse?
     @Published var lyricLines: [LyricLine] = []
     @Published var insights: [Insight] = []
+    @Published var isLoadingLyrics: Bool = false
     @Published var lyricsLoadFailed: Bool = false
     @Published var insightsLoadFailed: Bool = false
     @Published var isLoading: Bool = false
@@ -32,16 +24,49 @@ final class TrackDetailViewModel: ObservableObject {
     @Published var generationStatusMessage: String?
     @Published var localLibraryTrack: Track?
 
+    private struct ActiveLyricsContext {
+        let server: ServerConfig
+        let artist: String
+        let album: String?
+        let track: String
+        let trackNumber: Int?
+        let discNumber: Int?
+    }
+
     private let indexStore = LibraryIndexStore()
     private let artworkResolveService = ArtworkResolveService.shared
     private var artworkRequestKey: String = ""
-    private static var aiPlatformCache: [String: [AIPlatformOption]] = [:]
-    private static var aiModelCache: [String: [String: [AIModelOption]]] = [:]
+    private var lyricsLoadSequence: UInt64 = 0
+    private var activeLyricsContext: ActiveLyricsContext?
+    nonisolated(unsafe) private var pendingLyricsReconcileTask: Task<Void, Never>?
+    nonisolated(unsafe) private var lyricsParseTask: Task<Void, Never>?
+    private let notificationCenter: NotificationCenter
+    nonisolated(unsafe) private var lyricsUpdateObserver: NSObjectProtocol?
+    private let modelSelectionStore = InsightModelSelectionStore.shared
     private let logger = Logger(subsystem: "com.vincentchyu.soniclens-bridge", category: "TrackDetailViewModel")
-    private let preferredPlatformStoragePrefix = "soniclens.bridge.preferred_ai_platform."
-    private let preferredModelStoragePrefix = "soniclens.bridge.preferred_ai_model."
-    private let legacyPreferredModelStoragePrefix = "soniclens.bridge.preferred_ai_model_legacy."
     private var lastHandledJobPhaseKey: String?
+
+    init(notificationCenter: NotificationCenter = .default) {
+        self.notificationCenter = notificationCenter
+        self.lyricsUpdateObserver = notificationCenter.addObserver(
+            forName: .trackLyricsDidUpdate,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let payload = notification.object as? TrackLyricsUpdatePayload else { return }
+            Task { @MainActor [weak self] in
+                self?.handleLyricsUpdate(payload)
+            }
+        }
+    }
+
+    deinit {
+        pendingLyricsReconcileTask?.cancel()
+        lyricsParseTask?.cancel()
+        if let lyricsUpdateObserver {
+            notificationCenter.removeObserver(lyricsUpdateObserver)
+        }
+    }
 
     func load(
         using server: ServerConfig,
@@ -51,7 +76,23 @@ final class TrackDetailViewModel: ObservableObject {
         trackNumber: Int? = nil,
         discNumber: Int? = nil
     ) async {
+        lyricsLoadSequence &+= 1
+        let requestToken = lyricsLoadSequence
+        pendingLyricsReconcileTask?.cancel()
+        pendingLyricsReconcileTask = nil
+        lyricsParseTask?.cancel()
+        lyricsParseTask = nil
+        activeLyricsContext = ActiveLyricsContext(
+            server: server,
+            artist: artist,
+            album: album,
+            track: track,
+            trackNumber: trackNumber,
+            discNumber: discNumber
+        )
+
         isLoading = true
+        isLoadingLyrics = true
         errorMessage = nil
         lyricsLoadFailed = false
         insightsLoadFailed = false
@@ -67,21 +108,24 @@ final class TrackDetailViewModel: ObservableObject {
             album: album
         )
 
-        async let lyricsTask: (TrackLyricsResponse?, Bool) = {
+        let payloadRequest = NowPlayingPayloadRequest(
+            serverBaseURL: server.baseURL.absoluteString,
+            artist: artist,
+            album: album,
+            track: track,
+            trackNumber: trackNumber,
+            discNumber: discNumber
+        )
+
+        async let lyricsTask: (TrackLyricsResponse?, [LyricLine], Bool) = {
             do {
-                let resp: TrackLyricsResponse = try await client.getJSON(
-                    path: APIPath.trackLyrics,
-                    queryItems: [
-                        URLQueryItem(name: "artist", value: artist),
-                        URLQueryItem(name: "album", value: album ?? ""),
-                        URLQueryItem(name: "track", value: track),
-                        URLQueryItem(name: "trackNumber", value: trackNumber.map(String.init)),
-                        URLQueryItem(name: "discNumber", value: discNumber.map(String.init))
-                    ]
+                let (resp, lines) = try await NowPlayingPayloadStore.shared.fetchLyricsOnly(
+                    using: server,
+                    request: payloadRequest
                 )
-                return (resp, false)
+                return (resp, lines, false)
             } catch {
-                return (nil, true)
+                return (nil, [], true)
             }
         }()
 
@@ -101,21 +145,30 @@ final class TrackDetailViewModel: ObservableObject {
             }
         }()
 
-        let (fetchedLyrics, lyricsFailed) = await lyricsTask
+        let (fetchedLyrics, fetchedLines, lyricsFailed) = await lyricsTask
         let (fetchedInsightResponse, insightsFailed) = await insightsTask
+        guard !Task.isCancelled, requestToken == lyricsLoadSequence else { return }
 
-        lyricsLoadFailed = lyricsFailed
         insightsLoadFailed = insightsFailed
 
         if lyricsFailed {
+            isLoadingLyrics = false
+            lyricsLoadFailed = true
+            lyrics = nil
+            lyricLines = []
             logger.warning("曲目歌词加载失败 艺人=\(artist, privacy: .public) 曲目=\(track, privacy: .public)")
             ToastManager.shared.show("歌词装载失败，请检查网络", style: .warning)
-        }
-
-        if let fetchedLyrics {
-            lyrics = fetchedLyrics
-            lyricLines = LRCParser.parseLyrics(fetchedLyrics.lyrics, hasLRC: fetchedLyrics.hasLRC)
+        } else if let fetchedLyrics {
+            applyFetchedLyrics(
+                fetchedLyrics,
+                lines: fetchedLines,
+                requestToken: requestToken,
+                server: server,
+                request: payloadRequest
+            )
         } else {
+            isLoadingLyrics = false
+            lyricsLoadFailed = false
             lyrics = nil
             lyricLines = []
         }
@@ -155,25 +208,197 @@ final class TrackDetailViewModel: ObservableObject {
         trackNumber: Int? = nil,
         discNumber: Int? = nil
     ) async {
-        let client = APIClient(baseURL: server.baseURL)
+        lyricsLoadSequence &+= 1
+        let requestToken = lyricsLoadSequence
+        pendingLyricsReconcileTask?.cancel()
+        pendingLyricsReconcileTask = nil
+        activeLyricsContext = ActiveLyricsContext(
+            server: server,
+            artist: artist,
+            album: album,
+            track: track,
+            trackNumber: trackNumber,
+            discNumber: discNumber
+        )
+        isLoadingLyrics = true
+        lyricsLoadFailed = false
+
+        let request = NowPlayingPayloadRequest(
+            serverBaseURL: server.baseURL.absoluteString,
+            artist: artist,
+            album: album,
+            track: track,
+            trackNumber: trackNumber,
+            discNumber: discNumber
+        )
         do {
-            let resp: TrackLyricsResponse = try await client.getJSON(
-                path: APIPath.trackLyrics,
-                queryItems: [
-                    URLQueryItem(name: "artist", value: artist),
-                    URLQueryItem(name: "album", value: album ?? ""),
-                    URLQueryItem(name: "track", value: track),
-                    URLQueryItem(name: "trackNumber", value: trackNumber.map(String.init)),
-                    URLQueryItem(name: "discNumber", value: discNumber.map(String.init))
-                ]
+            let (resp, lines) = try await NowPlayingPayloadStore.shared.fetchLyricsOnly(
+                using: server,
+                request: request,
+                force: true
             )
-            lyrics = resp
-            lyricLines = LRCParser.parseLyrics(resp.lyrics, hasLRC: resp.hasLRC)
-            lyricsLoadFailed = false
-            ToastManager.shared.show("歌词加载成功", style: .success)
+            guard !Task.isCancelled, requestToken == lyricsLoadSequence else { return }
+            applyFetchedLyrics(resp, lines: lines, requestToken: requestToken, server: server, request: request)
+            switch resp.status {
+            case .ready:
+                ToastManager.shared.show("歌词加载成功", style: .success)
+            case .pending:
+                ToastManager.shared.show("正在重新获取歌词…", style: .info)
+            case .notFound:
+                ToastManager.shared.show("暂未找到该曲目歌词", style: .info)
+            case .failed:
+                ToastManager.shared.show("歌词重新加载失败", style: .error)
+            }
         } catch {
+            guard requestToken == lyricsLoadSequence else { return }
+            isLoadingLyrics = false
             lyricsLoadFailed = true
             ToastManager.shared.show("歌词重新加载失败", style: .error)
+        }
+    }
+
+    private func applyFetchedLyrics(
+        _ resp: TrackLyricsResponse,
+        lines: [LyricLine],
+        requestToken: UInt64,
+        server: ServerConfig,
+        request: NowPlayingPayloadRequest
+    ) {
+        switch resp.status {
+        case .ready:
+            lyrics = resp
+            lyricLines = lines
+            isLoadingLyrics = false
+            lyricsLoadFailed = false
+        case .pending:
+            lyrics = resp
+            lyricLines = []
+            isLoadingLyrics = true
+            lyricsLoadFailed = false
+            schedulePendingLyricsReconciliation(requestToken: requestToken, server: server, request: request)
+        case .notFound:
+            lyrics = resp
+            lyricLines = []
+            isLoadingLyrics = false
+            lyricsLoadFailed = false
+        case .failed:
+            lyrics = resp
+            lyricLines = []
+            isLoadingLyrics = false
+            lyricsLoadFailed = true
+        }
+    }
+
+    private func handleLyricsUpdate(_ payload: TrackLyricsUpdatePayload) {
+        guard let context = activeLyricsContext,
+              payload.matches(artist: context.artist, album: context.album, track: context.track) else {
+            return
+        }
+
+        let token = lyricsLoadSequence
+        pendingLyricsReconcileTask?.cancel()
+        pendingLyricsReconcileTask = nil
+
+        switch payload.status {
+        case .ready:
+            guard let raw = payload.lyrics,
+                  !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                isLoadingLyrics = false
+                lyricsLoadFailed = false
+                return
+            }
+            let response = TrackLyricsResponse(lyrics: raw, hasLRC: payload.hasLRC, status: .ready)
+            lyricsParseTask?.cancel()
+            lyricsParseTask = Task { [weak self] in
+                let parsedLines = await Task.detached(priority: .userInitiated) {
+                    LRCParser.parseLyrics(raw, hasLRC: payload.hasLRC)
+                }.value
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard let self, self.lyricsLoadSequence == token else { return }
+                    self.lyrics = response
+                    self.lyricLines = parsedLines
+                    self.isLoadingLyrics = false
+                    self.lyricsLoadFailed = false
+                }
+            }
+        case .pending:
+            isLoadingLyrics = true
+            lyricsLoadFailed = false
+        case .notFound:
+            lyrics = TrackLyricsResponse(lyrics: "", hasLRC: false, status: .notFound)
+            lyricLines = []
+            isLoadingLyrics = false
+            lyricsLoadFailed = false
+        case .failed:
+            lyrics = TrackLyricsResponse(lyrics: "", hasLRC: false, status: .failed)
+            lyricLines = []
+            isLoadingLyrics = false
+            lyricsLoadFailed = true
+        }
+    }
+
+    private func schedulePendingLyricsReconciliation(
+        requestToken: UInt64,
+        server: ServerConfig,
+        request: NowPlayingPayloadRequest
+    ) {
+        pendingLyricsReconcileTask?.cancel()
+        let delays: [UInt64] = [25_000_000_000, 20_000_000_000]
+        pendingLyricsReconcileTask = Task { [weak self] in
+            guard let self else { return }
+            for delay in delays {
+                try? await Task.sleep(nanoseconds: delay)
+                guard !Task.isCancelled else { return }
+                let stillWaiting = await MainActor.run {
+                    self.lyricsLoadSequence == requestToken && self.isLoadingLyrics
+                }
+                guard stillWaiting else { return }
+
+                do {
+                    let (resp, lines) = try await NowPlayingPayloadStore.shared.fetchLyricsOnly(
+                        using: server,
+                        request: request
+                    )
+                    guard !Task.isCancelled else { return }
+                    let keepWaiting = await MainActor.run { () -> Bool in
+                        guard self.lyricsLoadSequence == requestToken, self.isLoadingLyrics else { return false }
+                        switch resp.status {
+                        case .ready:
+                            self.lyrics = resp
+                            self.lyricLines = lines
+                            self.isLoadingLyrics = false
+                            self.lyricsLoadFailed = false
+                            return false
+                        case .pending:
+                            return true
+                        case .notFound:
+                            self.lyrics = resp
+                            self.lyricLines = []
+                            self.isLoadingLyrics = false
+                            self.lyricsLoadFailed = false
+                            return false
+                        case .failed:
+                            self.lyrics = resp
+                            self.lyricLines = []
+                            self.isLoadingLyrics = false
+                            self.lyricsLoadFailed = true
+                            return false
+                        }
+                    }
+                    if !keepWaiting {
+                        return
+                    }
+                } catch {
+                    // 等待下一次兜底对账或最终收口
+                }
+            }
+
+            await MainActor.run {
+                if self.lyricsLoadSequence == requestToken {
+                    self.isLoadingLyrics = false
+                }
+            }
         }
     }
 
@@ -419,88 +644,27 @@ final class TrackDetailViewModel: ObservableObject {
     }
 
     private func fetchAIPlatforms(using server: ServerConfig) async throws -> [AIPlatformOption] {
-        let cacheKey = serverCacheKey(server)
-        if let cached = Self.aiPlatformCache[cacheKey], !cached.isEmpty {
-            return cached
-        }
-
-        let client = APIClient(baseURL: server.baseURL)
-        let response: AIPlatformListResponse = try await client.getJSON(path: APIPath.aiModels)
-        let platforms = response.platforms
-        Self.aiPlatformCache[cacheKey] = platforms
-        return platforms
+        try await modelSelectionStore.fetchPlatforms(using: server)
     }
 
     private func fetchAIModels(using server: ServerConfig, platformID: String) async throws -> [AIModelOption] {
-        let cacheKey = serverCacheKey(server)
-        if let cached = Self.aiModelCache[cacheKey]?[platformID], !cached.isEmpty {
-            return cached
-        }
-
-        let client = APIClient(baseURL: server.baseURL)
-        let response: AIModelListResponse = try await client.getJSON(path: APIPath.aiPlatformModels(platformID: platformID))
-        let models = response.models
-        var scopedCache = Self.aiModelCache[cacheKey] ?? [:]
-        scopedCache[platformID] = models
-        Self.aiModelCache[cacheKey] = scopedCache
-        return models
-    }
-
-    private func serverCacheKey(_ server: ServerConfig) -> String {
-        server.baseURL.absoluteString
-    }
-
-    private func preferredPlatformStorageKey(for server: ServerConfig) -> String {
-        preferredPlatformStoragePrefix + serverCacheKey(server)
-    }
-
-    private func preferredModelStorageKey(for server: ServerConfig) -> String {
-        preferredModelStoragePrefix + serverCacheKey(server)
-    }
-
-    private func legacyPreferredModelStorageKey(for server: ServerConfig) -> String {
-        legacyPreferredModelStoragePrefix + serverCacheKey(server)
+        try await modelSelectionStore.fetchModels(using: server, platformID: platformID)
     }
 
     private func savePreferredSelections(platformID: String, modelID: String, for server: ServerConfig) {
-        UserDefaults.standard.set(platformID, forKey: preferredPlatformStorageKey(for: server))
-        UserDefaults.standard.set(modelID, forKey: preferredModelStorageKey(for: server))
+        modelSelectionStore.savePreferredSelections(platformID: platformID, modelID: modelID, for: server)
     }
 
     private func resolvePreferredPlatform(using server: ServerConfig, platforms: [AIPlatformOption]) -> String {
-        let stored = UserDefaults.standard.string(forKey: preferredPlatformStorageKey(for: server))?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if platforms.contains(where: { $0.id == stored }) {
-            return stored
-        }
-
-        let legacy = UserDefaults.standard.string(forKey: preferredModelStorageKey(for: server))?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if platforms.contains(where: { $0.id == legacy }) {
-            UserDefaults.standard.set(legacy, forKey: preferredPlatformStorageKey(for: server))
-            UserDefaults.standard.set("", forKey: preferredModelStorageKey(for: server))
-            UserDefaults.standard.set(legacy, forKey: legacyPreferredModelStorageKey(for: server))
-            return legacy
-        }
-
-        return platforms.first?.id ?? ""
+        modelSelectionStore.resolvePreferredPlatform(using: server, platforms: platforms)
     }
 
     private func resolvePreferredModel(using server: ServerConfig, platformID: String, models: [AIModelOption]) -> String {
-        let stored = UserDefaults.standard.string(forKey: preferredModelStorageKey(for: server))?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if models.contains(where: { $0.id == stored }) {
-            return stored
-        }
-
-        if let platform = availableAIPlatforms.first(where: { $0.id == platformID }),
-           let defaultModel = platform.defaultModel,
-           models.contains(where: { $0.id == defaultModel }) {
-            return defaultModel
-        }
-        if let defaultOption = models.first(where: \.isDefault) {
-            return defaultOption.id
-        }
-        return models.first?.id ?? ""
+        modelSelectionStore.resolvePreferredModel(
+            using: server,
+            platformID: platformID,
+            platforms: availableAIPlatforms,
+            models: models
+        )
     }
 }

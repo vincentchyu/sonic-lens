@@ -2,12 +2,15 @@ package model
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
 )
 
 func TestGetTopArtistsFromStatReturnsRawRows(t *testing.T) {
@@ -93,4 +96,173 @@ func TestGetPlayTrendFromStatByDaysUsesHalfOpenWindow(t *testing.T) {
 	assert.Equal(t, 3, hourly[todayKey].Hourly[20])
 
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestRefreshDashboardStatsLightRebuildsBrokenDashboardStatTable(t *testing.T) {
+	dsn := fmt.Sprintf("file:dashboard_stat_rebuild_%d?mode=memory&cache=shared", time.Now().UnixNano())
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	require.NoError(t, err)
+
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+
+	origDB := GlobalDBForMysql
+	GlobalDBForMysql = db
+	t.Cleanup(func() { GlobalDBForMysql = origDB })
+
+	// 使用 SQLite 兼容 DDL 初始化业务表与其余快照表，刻意用旧版缺陷 DDL 创建无 id 列的 dashboard_stat
+	schemaDDLs := []string{
+		`CREATE TABLE track (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			artist TEXT NOT NULL,
+			album TEXT NOT NULL,
+			album_subtitle TEXT DEFAULT '',
+			track TEXT NOT NULL,
+			play_count INTEGER DEFAULT 0,
+			is_apple_music_fav INTEGER DEFAULT 0,
+			is_last_fm_fav INTEGER DEFAULT 0,
+			version INTEGER DEFAULT 1,
+			album_artist TEXT DEFAULT '',
+			track_number INTEGER DEFAULT 0,
+			disc_number INTEGER DEFAULT 1,
+			duration INTEGER DEFAULT 0,
+			genre TEXT DEFAULT '',
+			composer TEXT DEFAULT '',
+			release_date TEXT DEFAULT '',
+			music_brainz_id TEXT DEFAULT '',
+			source TEXT DEFAULT '',
+			bundle_id TEXT DEFAULT '',
+			unique_id TEXT DEFAULT '',
+			created_at DATETIME,
+			updated_at DATETIME
+		)`,
+		`CREATE TABLE track_play_records (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			artist TEXT NOT NULL,
+			album_artist TEXT DEFAULT '',
+			track TEXT NOT NULL,
+			album TEXT NOT NULL,
+			album_subtitle TEXT DEFAULT '',
+			genre TEXT DEFAULT '',
+			album_id INTEGER DEFAULT 0,
+			duration INTEGER DEFAULT 0,
+			play_time DATETIME,
+			scrobbled INTEGER DEFAULT 0,
+			music_brainz_id TEXT DEFAULT '',
+			track_number INTEGER DEFAULT 0,
+			disc_number INTEGER DEFAULT 1,
+			source TEXT DEFAULT '',
+			release_type TEXT DEFAULT '',
+			cover_art_path TEXT DEFAULT '',
+			trace_id TEXT DEFAULT '',
+			root_span_id TEXT DEFAULT '',
+			trace_sampled INTEGER DEFAULT 0,
+			resolved_track_id INTEGER DEFAULT 0,
+			resolution_status TEXT DEFAULT 'pending',
+			resolution_confidence INTEGER DEFAULT 0,
+			library_applied INTEGER DEFAULT 0,
+			created_at DATETIME,
+			updated_at DATETIME
+		)`,
+		`CREATE TABLE play_source_stat (
+			source TEXT PRIMARY KEY,
+			count INTEGER DEFAULT 0,
+			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+		)`,
+		`CREATE TABLE track_rank_stat (
+			period_type TEXT NOT NULL,
+			rank INTEGER NOT NULL,
+			track_id INTEGER DEFAULT 0,
+			artist TEXT NOT NULL,
+			album TEXT NOT NULL,
+			track TEXT NOT NULL,
+			track_number INTEGER DEFAULT 1,
+			disc_number INTEGER DEFAULT 1,
+			play_count INTEGER DEFAULT 0,
+			cover_art_url TEXT DEFAULT '',
+			cover_art_mime TEXT DEFAULT '',
+			cover_art_object_key TEXT DEFAULT '',
+			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (period_type, rank),
+			UNIQUE (period_type, artist, album, track, disc_number, track_number)
+		)`,
+		`CREATE TABLE album (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			name TEXT NOT NULL,
+			name_subtitle TEXT DEFAULT '',
+			artist TEXT NOT NULL,
+			cover_art_url TEXT DEFAULT '',
+			cover_art_mime TEXT DEFAULT '',
+			cover_art_object_key TEXT DEFAULT ''
+		)`,
+		`CREATE TABLE track_album (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			track_id INTEGER NOT NULL,
+			album_id INTEGER NOT NULL,
+			track_number INTEGER DEFAULT 0,
+			disc_number INTEGER DEFAULT 1
+		)`,
+		`CREATE TABLE library_change_log (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			entity_type TEXT NOT NULL,
+			entity_id INTEGER NOT NULL,
+			operation TEXT NOT NULL,
+			created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+		)`,
+		`CREATE TABLE dashboard_stat (
+			total_plays INTEGER DEFAULT 0,
+			total_tracks INTEGER DEFAULT 0,
+			total_artist INTEGER DEFAULT 0,
+			total_albums INTEGER DEFAULT 0,
+			updated_at DATETIME
+		)`,
+	}
+	for _, ddl := range schemaDDLs {
+		require.NoError(t, db.Exec(ddl).Error)
+	}
+
+	now := time.Date(2026, 12, 3, 19, 30, 0, 0, time.UTC)
+	require.NoError(
+		t,
+		db.Create(&Track{
+			Artist:      "Pink Floyd",
+			Album:       "Wish You Were Here",
+			Track:       "Shine On You Crazy Diamond",
+			PlayCount:   5,
+			TrackNumber: 1,
+			DiscNumber:  1,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		}).Error,
+	)
+	require.NoError(
+		t,
+		db.Create(&TrackPlayRecord{
+			Artist:      "Pink Floyd",
+			Album:       "Wish You Were Here",
+			Track:       "Shine On You Crazy Diamond",
+			PlayTime:    now,
+			Source:      "Apple Music",
+			TrackNumber: 1,
+			DiscNumber:  1,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		}).Error,
+	)
+
+	// 应自动捕获缺列异常、重建 dashboard_stat 并完成整套轻量统计刷新
+	require.NoError(t, RefreshDashboardStatsLight(t.Context()))
+
+	overview, err := GetDashboardOverviewFromStat(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), overview.ID)
+	assert.Equal(t, int64(5), overview.TotalPlays)
+	assert.Equal(t, int64(1), overview.TotalTracks)
+	assert.Equal(t, int64(1), overview.TotalArtist)
+	assert.Equal(t, int64(1), overview.TotalAlbums)
+
+	sources, err := GetPlayCountsBySourceFromStat(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), sources["Apple Music"])
 }

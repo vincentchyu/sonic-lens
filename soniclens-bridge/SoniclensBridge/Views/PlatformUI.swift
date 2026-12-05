@@ -1,6 +1,7 @@
 import SwiftUI
 import CoreImage
 import CoreImage.CIFilterBuiltins
+import Nuke
 
 #if os(macOS)
 import AppKit
@@ -179,5 +180,27 @@ extension PlatformImage {
             CGFloat(bitmap[2]) / 255,
             1
         )
+    }
+}
+
+enum SonicImagePipeline {
+    private static var didConfigure = false
+
+    /// 统一配置三端 Nuke 内存与磁盘缓存，并在 macOS 上开启后台解压，避免滚动时主线程解码大图卡顿
+    @MainActor
+    static func configureIfNeeded() {
+        guard !didConfigure else { return }
+        didConfigure = true
+
+        ImageCache.shared.costLimit = 128 * 1024 * 1024
+        ImageCache.shared.countLimit = 400
+
+        var config = ImagePipeline.Configuration.withDataCache(
+            name: "com.vincentchyu.soniclens.image-cache",
+            sizeLimit: 200 * 1024 * 1024
+        )
+        config.isDecompressionEnabled = true
+        config.dataCachePolicy = .storeAll
+        ImagePipeline.shared = ImagePipeline(configuration: config)
     }
 }

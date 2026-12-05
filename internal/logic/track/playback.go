@@ -28,6 +28,7 @@ var (
 	artworkEnsureAlbumCover     = artworklogic.EnsureAlbumCover
 	cacheGetEnglishGenre        = cache.GetEnglishGenre
 	timeNow                     = time.Now
+	playbackInsertRetryDelays   = []time.Duration{2 * time.Second, 5 * time.Second}
 )
 
 const (
@@ -322,7 +323,8 @@ func (s *TrackServiceImpl) ProbeAndSyncTrackFavorite(
 
 			if input.PlayerSource == common.PlayerAppleMusic {
 				shouldApplyFavorite := (probe.appleKnown && probe.appleLiked) || (probe.lastKnown && probe.lastLiked)
-				if shouldApplyFavorite && (!trackAppleFav || !trackLastFav) {
+				needLastFmSync := lastfmExtendedAPIAvailable() && !trackLastFav
+				if shouldApplyFavorite && (!trackAppleFav || needLastFmSync) {
 					projection, err := s.SetTrackFavorite(
 						ctx,
 						input.Artist,
@@ -461,7 +463,7 @@ func (s *TrackServiceImpl) HandleTrackPlaybackThreshold(
 		Genre:         input.Metadata.Genre,
 		Duration:      req.Duration,
 		PlayTime:      time.Unix(req.Timestamp, 0),
-		Scrobbled:     allowsLastfmScrobble(input.PlayerSource),
+		Scrobbled:     false, // 先落本地事实库，Last.fm 上报成功后再回写 scrobbled=true
 		MusicBrainzID: req.MusicBrainzTrackID,
 		TrackNumber:   input.TrackNumber,
 		DiscNumber:    input.DiscNumber,
@@ -473,23 +475,7 @@ func (s *TrackServiceImpl) HandleTrackPlaybackThreshold(
 		TraceSampled:  input.TraceSampled,
 	}
 
-	if allowsLastfmScrobble(input.PlayerSource) {
-		_, err := lastfmPushTrackScrobble(ctx, req)
-		if err != nil {
-			log.Warn(ctx, "HandleTrackPlaybackThreshold PushTrackScrobble err", zap.Error(err))
-			record.Scrobbled = false
-		}
-	} else {
-		log.Info(
-			ctx,
-			"当前来源跳过 Last.fm scrobble 上报",
-			zap.String("artist", input.Artist),
-			zap.String("album", input.Album),
-			zap.String("track", input.Track),
-			zap.String("player_source", string(input.PlayerSource)),
-		)
-	}
-
+	// 1. 先执行 60 秒窗口去重，避免重复写库或重复推送 Last.fm
 	if isDup, dupErr := modelIsDuplicateTrackPlayRecord(ctx, record, 60*time.Second); dupErr == nil && isDup {
 		log.Warn(
 			ctx,
@@ -500,12 +486,27 @@ func (s *TrackServiceImpl) HandleTrackPlaybackThreshold(
 			zap.String("player_source", record.Source),
 			zap.Time("play_time", record.PlayTime),
 		)
-		return PlaybackThresholdResult{Scrobbled: record.Scrobbled}
+		return PlaybackThresholdResult{Scrobbled: false}
 	}
 
-	if insertErr := modelInsertTrackPlayRecord(ctx, record); insertErr != nil {
-		log.Warn(ctx, "HandleTrackPlaybackThreshold insert play record err", zap.Error(insertErr))
-	} else if processErr := modelProcessTrackPlayRecord(ctx, record.ID, input.Metadata); processErr != nil {
+	// 2. 先落本地听歌流水表（含瞬断退避重试），确保网络或外部平台异常时绝不丢流水
+	insertErr := insertTrackPlayRecordWithRetry(ctx, record)
+	if insertErr != nil {
+		log.Error(
+			ctx,
+			"HandleTrackPlaybackThreshold 写入本地听歌流水彻底失败，跳过后续上报",
+			zap.Error(insertErr),
+			zap.String("artist", record.Artist),
+			zap.String("album", record.Album),
+			zap.String("track", record.Track),
+			zap.String("player_source", record.Source),
+			zap.Time("play_time", record.PlayTime),
+		)
+		return PlaybackThresholdResult{Scrobbled: false}
+	}
+
+	// 3. 本地归因、流派统计、广播最近播放更新与封面/专辑版本补齐
+	if processErr := modelProcessTrackPlayRecord(ctx, record.ID, input.Metadata); processErr != nil {
 		log.Warn(ctx, "HandleTrackPlaybackThreshold process play record err", zap.Error(processErr))
 	} else {
 		playRecord, err := modelGetTrackPlayRecordByID(ctx, record.ID)
@@ -559,6 +560,38 @@ func (s *TrackServiceImpl) HandleTrackPlaybackThreshold(
 		}
 	}
 
+	// 4. 本地流水与归因就绪后，再推送 Last.fm 并在成功后回写 scrobbled=true（失败自动留在 unscrobbled 列表等待补同步）
+	if allowsLastfmScrobble(input.PlayerSource) {
+		if _, err := lastfmPushTrackScrobble(ctx, req); err != nil {
+			log.Warn(
+				ctx,
+				"HandleTrackPlaybackThreshold PushTrackScrobble 失败，记录已保留为未上报待补同步",
+				zap.Error(err),
+				zap.Int64("record_id", record.ID),
+			)
+		} else if record.ID > 0 {
+			if updateErr := modelBatchUpdateScrobbledStatus(ctx, []int64{record.ID}, true); updateErr != nil {
+				log.Error(
+					ctx,
+					"HandleTrackPlaybackThreshold 回写 scrobbled 状态失败",
+					zap.Error(updateErr),
+					zap.Int64("record_id", record.ID),
+				)
+			} else {
+				record.Scrobbled = true
+			}
+		}
+	} else {
+		log.Info(
+			ctx,
+			"当前来源跳过 Last.fm scrobble 上报",
+			zap.String("artist", input.Artist),
+			zap.String("album", input.Album),
+			zap.String("track", input.Track),
+			zap.String("player_source", string(input.PlayerSource)),
+		)
+	}
+
 	if input.PlayerSource == common.PlayerAppleMusic && input.ControllerFavoriteKnown && input.ControllerFavorite {
 		if _, favErr := s.SetTrackFavorite(
 			ctx,
@@ -583,6 +616,44 @@ func (s *TrackServiceImpl) HandleTrackPlaybackThreshold(
 		zap.Int64("record_id", record.ID),
 	)
 	return PlaybackThresholdResult{Scrobbled: record.Scrobbled}
+}
+
+func insertTrackPlayRecordWithRetry(ctx context.Context, record *model.TrackPlayRecord) error {
+	err := modelInsertTrackPlayRecord(ctx, record)
+	if err == nil {
+		return nil
+	}
+	for idx, delay := range playbackInsertRetryDelays {
+		if ctx != nil && ctx.Err() != nil {
+			return err
+		}
+		log.Warn(
+			ctx,
+			"写入本地听歌流水失败，准备退避重试",
+			zap.Int("retry_attempt", idx+1),
+			zap.Duration("delay", delay),
+			zap.Error(err),
+		)
+		if delay > 0 {
+			timer := time.NewTimer(delay)
+			if ctx != nil {
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return err
+				case <-timer.C:
+				}
+			} else {
+				<-timer.C
+			}
+		}
+		if retryErr := modelInsertTrackPlayRecord(ctx, record); retryErr == nil {
+			return nil
+		} else {
+			err = retryErr
+		}
+	}
+	return err
 }
 
 // IngestAppleMusicPlaybackBatch 统一接入移动端（iOS/iPadOS）离线采集的 Apple Music 历史播放流水。
@@ -816,7 +887,9 @@ func (s *TrackServiceImpl) probeLastfmFavorite(
 
 	favorited, err := lastfmIsFavorite(ctx, input.Artist, input.Track)
 	if err != nil {
-		log.Warn(ctx, "ProbeAndSyncTrackFavorite lastfm favorite err", zap.Error(err))
+		if !lastfm.IsProRequiredError(err) {
+			log.Warn(ctx, "ProbeAndSyncTrackFavorite lastfm favorite err", zap.Error(err))
+		}
 		if cached, ok := s.getLastfmFavoriteSnapshot(cacheKey, cacheVersion); ok {
 			return cached, true
 		}

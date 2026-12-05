@@ -17,6 +17,7 @@
 
 # bin
 /shell/bin/sonic-lens
+/shell/bin/sonic-applemusic-helper
 /shell/bin/nowplaying-cli-mac
 
 # dev

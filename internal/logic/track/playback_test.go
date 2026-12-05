@@ -68,7 +68,9 @@ func TestHandleNowPlayingStartedSkipsLastfmForFoobar2000(t *testing.T) {
 
 func TestHandleTrackPlaybackThresholdProcessesRecord(t *testing.T) {
 	originalPush := lastfmPushTrackScrobble
+	originalIsDup := modelIsDuplicateTrackPlayRecord
 	originalInsert := modelInsertTrackPlayRecord
+	originalBatchUpdate := modelBatchUpdateScrobbledStatus
 	originalProcess := modelProcessTrackPlayRecord
 	originalAppleSet := appleMusicSetFavorite
 	originalModelAppleSet := modelSetAppleMusicFavorite
@@ -83,7 +85,9 @@ func TestHandleTrackPlaybackThresholdProcessesRecord(t *testing.T) {
 	originalUpdateAlbumTitleMetadataByID := modelUpdateAlbumTitleMetadataByID
 	t.Cleanup(func() {
 		lastfmPushTrackScrobble = originalPush
+		modelIsDuplicateTrackPlayRecord = originalIsDup
 		modelInsertTrackPlayRecord = originalInsert
+		modelBatchUpdateScrobbledStatus = originalBatchUpdate
 		modelProcessTrackPlayRecord = originalProcess
 		appleMusicSetFavorite = originalAppleSet
 		modelSetAppleMusicFavorite = originalModelAppleSet
@@ -98,22 +102,37 @@ func TestHandleTrackPlaybackThresholdProcessesRecord(t *testing.T) {
 		modelUpdateAlbumTitleMetadataByID = originalUpdateAlbumTitleMetadataByID
 	})
 
+	var steps []string
 	var capturedReq lastfm.PushTrackScrobbleReq
 	lastfmPushTrackScrobble = func(ctx context.Context, req *lastfm.PushTrackScrobbleReq) (string, error) {
+		steps = append(steps, "lastfm_push")
 		capturedReq = *req
 		return "ok", nil
+	}
+	modelIsDuplicateTrackPlayRecord = func(ctx context.Context, record *model.TrackPlayRecord, window time.Duration) (bool, error) {
+		return false, nil
 	}
 
 	insertCalled := false
 	processCalled := false
 	var insertedRecord model.TrackPlayRecord
 	modelInsertTrackPlayRecord = func(ctx context.Context, record *model.TrackPlayRecord) error {
+		steps = append(steps, "insert_record")
 		insertCalled = true
 		insertedRecord = *record
 		record.ID = 42
 		return nil
 	}
+	var updatedScrobbledIDs []int64
+	var updatedScrobbledState bool
+	modelBatchUpdateScrobbledStatus = func(ctx context.Context, ids []int64, scrobbled bool) error {
+		steps = append(steps, "update_scrobbled")
+		updatedScrobbledIDs = append([]int64(nil), ids...)
+		updatedScrobbledState = scrobbled
+		return nil
+	}
 	modelProcessTrackPlayRecord = func(ctx context.Context, recordID int64, metadata model.TrackMetadata) error {
+		steps = append(steps, "process_record")
 		processCalled = true
 		require.Equal(t, int64(42), recordID)
 		require.Equal(t, int8(8), metadata.TrackNumber)
@@ -124,6 +143,7 @@ func TestHandleTrackPlaybackThresholdProcessesRecord(t *testing.T) {
 		fn(ctx)
 	}
 	websocketBroadcastRecentPlaysUpdated = func(ctx context.Context) {
+		steps = append(steps, "broadcast_recent_plays")
 		recentPlaysUpdated = true
 	}
 	modelGetTrackPlayRecordByID = func(ctx context.Context, id int64) (*model.TrackPlayRecord, error) {
@@ -159,6 +179,10 @@ func TestHandleTrackPlaybackThresholdProcessesRecord(t *testing.T) {
 	require.True(t, result.Scrobbled)
 	require.True(t, insertCalled)
 	require.True(t, processCalled)
+	require.False(t, insertedRecord.Scrobbled)
+	require.Equal(t, []int64{42}, updatedScrobbledIDs)
+	require.True(t, updatedScrobbledState)
+	require.Equal(t, []string{"insert_record", "process_record", "broadcast_recent_plays", "lastfm_push", "update_scrobbled"}, steps)
 	require.Equal(t, "Artist", capturedReq.Artist)
 	require.Equal(t, "Album Artist", capturedReq.AlbumArtist)
 	require.Equal(t, "Album Artist", insertedRecord.AlbumArtist)
@@ -172,14 +196,18 @@ func TestHandleTrackPlaybackThresholdProcessesRecord(t *testing.T) {
 
 func TestHandleTrackPlaybackThresholdSkipsLastfmForFoobar2000ButStillPersistsRecord(t *testing.T) {
 	originalPush := lastfmPushTrackScrobble
+	originalIsDup := modelIsDuplicateTrackPlayRecord
 	originalInsert := modelInsertTrackPlayRecord
+	originalBatchUpdate := modelBatchUpdateScrobbledStatus
 	originalProcess := modelProcessTrackPlayRecord
 	originalGoSafe := telemetryGoOnlySafe
 	originalBroadcastRecentPlaysUpdated := websocketBroadcastRecentPlaysUpdated
 	originalGetTrackPlayRecordByID := modelGetTrackPlayRecordByID
 	t.Cleanup(func() {
 		lastfmPushTrackScrobble = originalPush
+		modelIsDuplicateTrackPlayRecord = originalIsDup
 		modelInsertTrackPlayRecord = originalInsert
+		modelBatchUpdateScrobbledStatus = originalBatchUpdate
 		modelProcessTrackPlayRecord = originalProcess
 		telemetryGoOnlySafe = originalGoSafe
 		websocketBroadcastRecentPlaysUpdated = originalBroadcastRecentPlaysUpdated
@@ -190,6 +218,13 @@ func TestHandleTrackPlaybackThresholdSkipsLastfmForFoobar2000ButStillPersistsRec
 	lastfmPushTrackScrobble = func(ctx context.Context, req *lastfm.PushTrackScrobbleReq) (string, error) {
 		lastfmCalled = true
 		return "ok", nil
+	}
+	modelIsDuplicateTrackPlayRecord = func(ctx context.Context, record *model.TrackPlayRecord, window time.Duration) (bool, error) {
+		return false, nil
+	}
+	modelBatchUpdateScrobbledStatus = func(ctx context.Context, ids []int64, scrobbled bool) error {
+		require.Fail(t, "should not update scrobbled status for Foobar2000")
+		return nil
 	}
 
 	insertCalled := false
@@ -242,7 +277,9 @@ func TestHandleTrackPlaybackThresholdSkipsLastfmForFoobar2000ButStillPersistsRec
 
 func TestHandleTrackPlaybackThresholdUpdatesAlbumTitleMetadata(t *testing.T) {
 	originalPush := lastfmPushTrackScrobble
+	originalIsDup := modelIsDuplicateTrackPlayRecord
 	originalInsert := modelInsertTrackPlayRecord
+	originalBatchUpdate := modelBatchUpdateScrobbledStatus
 	originalProcess := modelProcessTrackPlayRecord
 	originalGetTrackPlayRecordByID := modelGetTrackPlayRecordByID
 	originalUpdateAlbumTitleMetadataByID := modelUpdateAlbumTitleMetadataByID
@@ -251,7 +288,9 @@ func TestHandleTrackPlaybackThresholdUpdatesAlbumTitleMetadata(t *testing.T) {
 	originalBroadcastRecentPlaysUpdated := websocketBroadcastRecentPlaysUpdated
 	t.Cleanup(func() {
 		lastfmPushTrackScrobble = originalPush
+		modelIsDuplicateTrackPlayRecord = originalIsDup
 		modelInsertTrackPlayRecord = originalInsert
+		modelBatchUpdateScrobbledStatus = originalBatchUpdate
 		modelProcessTrackPlayRecord = originalProcess
 		modelGetTrackPlayRecordByID = originalGetTrackPlayRecordByID
 		modelUpdateAlbumTitleMetadataByID = originalUpdateAlbumTitleMetadataByID
@@ -263,8 +302,14 @@ func TestHandleTrackPlaybackThresholdUpdatesAlbumTitleMetadata(t *testing.T) {
 	lastfmPushTrackScrobble = func(ctx context.Context, req *lastfm.PushTrackScrobbleReq) (string, error) {
 		return "ok", nil
 	}
+	modelIsDuplicateTrackPlayRecord = func(ctx context.Context, record *model.TrackPlayRecord, window time.Duration) (bool, error) {
+		return false, nil
+	}
 	modelInsertTrackPlayRecord = func(ctx context.Context, record *model.TrackPlayRecord) error {
 		record.ID = 99
+		return nil
+	}
+	modelBatchUpdateScrobbledStatus = func(ctx context.Context, ids []int64, scrobbled bool) error {
 		return nil
 	}
 	modelProcessTrackPlayRecord = func(ctx context.Context, recordID int64, metadata model.TrackMetadata) error {
@@ -843,6 +888,7 @@ func TestIngestAppleMusicPlaybackBatch(t *testing.T) {
 	originalPush := lastfmPushTrackScrobble
 	originalIsDup := modelIsDuplicateTrackPlayRecord
 	originalInsert := modelInsertTrackPlayRecord
+	originalBatchUpdate := modelBatchUpdateScrobbledStatus
 	originalProcess := modelProcessTrackPlayRecord
 	originalGetRecord := modelGetTrackPlayRecordByID
 	originalGoSafe := telemetryGoOnlySafe
@@ -851,6 +897,7 @@ func TestIngestAppleMusicPlaybackBatch(t *testing.T) {
 		lastfmPushTrackScrobble = originalPush
 		modelIsDuplicateTrackPlayRecord = originalIsDup
 		modelInsertTrackPlayRecord = originalInsert
+		modelBatchUpdateScrobbledStatus = originalBatchUpdate
 		modelProcessTrackPlayRecord = originalProcess
 		modelGetTrackPlayRecordByID = originalGetRecord
 		telemetryGoOnlySafe = originalGoSafe
@@ -873,6 +920,9 @@ func TestIngestAppleMusicPlaybackBatch(t *testing.T) {
 	modelInsertTrackPlayRecord = func(ctx context.Context, record *model.TrackPlayRecord) error {
 		insertedCount++
 		record.ID = int64(insertedCount)
+		return nil
+	}
+	modelBatchUpdateScrobbledStatus = func(ctx context.Context, ids []int64, scrobbled bool) error {
 		return nil
 	}
 	modelProcessTrackPlayRecord = func(ctx context.Context, recordID int64, metadata model.TrackMetadata) error {
@@ -957,6 +1007,7 @@ func TestHandleTrackPlaybackThresholdPrefersStoredNormalizedGenre(t *testing.T) 
 	originalPush := lastfmPushTrackScrobble
 	originalIsDup := modelIsDuplicateTrackPlayRecord
 	originalInsert := modelInsertTrackPlayRecord
+	originalBatchUpdate := modelBatchUpdateScrobbledStatus
 	originalProcess := modelProcessTrackPlayRecord
 	originalGetRecord := modelGetTrackPlayRecordByID
 	originalIncrementGenre := modelIncrementGenrePlayCount
@@ -967,6 +1018,7 @@ func TestHandleTrackPlaybackThresholdPrefersStoredNormalizedGenre(t *testing.T) 
 		lastfmPushTrackScrobble = originalPush
 		modelIsDuplicateTrackPlayRecord = originalIsDup
 		modelInsertTrackPlayRecord = originalInsert
+		modelBatchUpdateScrobbledStatus = originalBatchUpdate
 		modelProcessTrackPlayRecord = originalProcess
 		modelGetTrackPlayRecordByID = originalGetRecord
 		modelIncrementGenrePlayCount = originalIncrementGenre
@@ -983,6 +1035,9 @@ func TestHandleTrackPlaybackThresholdPrefersStoredNormalizedGenre(t *testing.T) 
 	}
 	modelInsertTrackPlayRecord = func(ctx context.Context, record *model.TrackPlayRecord) error {
 		record.ID = 100
+		return nil
+	}
+	modelBatchUpdateScrobbledStatus = func(ctx context.Context, ids []int64, scrobbled bool) error {
 		return nil
 	}
 	modelProcessTrackPlayRecord = func(ctx context.Context, recordID int64, metadata model.TrackMetadata) error {
@@ -1033,4 +1088,148 @@ func TestHandleTrackPlaybackThresholdPrefersStoredNormalizedGenre(t *testing.T) 
 	})
 
 	require.Equal(t, []string{"Alternative Rock", "独立摇滚"}, incrementedGenres)
+}
+
+func TestHandleTrackPlaybackThresholdPersistsRecordWhenLastfmFails(t *testing.T) {
+	originalPush := lastfmPushTrackScrobble
+	originalIsDup := modelIsDuplicateTrackPlayRecord
+	originalInsert := modelInsertTrackPlayRecord
+	originalBatchUpdate := modelBatchUpdateScrobbledStatus
+	originalProcess := modelProcessTrackPlayRecord
+	originalGetRecord := modelGetTrackPlayRecordByID
+	originalGoSafe := telemetryGoOnlySafe
+	originalBroadcast := websocketBroadcastRecentPlaysUpdated
+	t.Cleanup(func() {
+		lastfmPushTrackScrobble = originalPush
+		modelIsDuplicateTrackPlayRecord = originalIsDup
+		modelInsertTrackPlayRecord = originalInsert
+		modelBatchUpdateScrobbledStatus = originalBatchUpdate
+		modelProcessTrackPlayRecord = originalProcess
+		modelGetTrackPlayRecordByID = originalGetRecord
+		telemetryGoOnlySafe = originalGoSafe
+		websocketBroadcastRecentPlaysUpdated = originalBroadcast
+	})
+
+	lastfmPushTrackScrobble = func(ctx context.Context, req *lastfm.PushTrackScrobbleReq) (string, error) {
+		return "", errors.New("lastfm timeout")
+	}
+	modelIsDuplicateTrackPlayRecord = func(ctx context.Context, record *model.TrackPlayRecord, window time.Duration) (bool, error) {
+		return false, nil
+	}
+	inserted := false
+	processed := false
+	recentPlaysBroadcasted := false
+	var storedScrobbled bool
+	modelInsertTrackPlayRecord = func(ctx context.Context, record *model.TrackPlayRecord) error {
+		inserted = true
+		storedScrobbled = record.Scrobbled
+		record.ID = 301
+		return nil
+	}
+	modelProcessTrackPlayRecord = func(ctx context.Context, recordID int64, metadata model.TrackMetadata) error {
+		processed = true
+		return nil
+	}
+	modelGetTrackPlayRecordByID = func(ctx context.Context, id int64) (*model.TrackPlayRecord, error) {
+		return &model.TrackPlayRecord{ID: id}, nil
+	}
+	telemetryGoOnlySafe = func(ctx context.Context, fn func(context.Context)) {
+		fn(ctx)
+	}
+	websocketBroadcastRecentPlaysUpdated = func(ctx context.Context) {
+		recentPlaysBroadcasted = true
+	}
+	modelBatchUpdateScrobbledStatus = func(ctx context.Context, ids []int64, scrobbled bool) error {
+		require.Fail(t, "should not mark record as scrobbled when Last.fm fails")
+		return nil
+	}
+
+	service := &TrackServiceImpl{}
+	result := service.HandleTrackPlaybackThreshold(t.Context(), PlaybackEventInput{
+		Artist:            "Artist",
+		Album:             "Album",
+		Track:             "Track",
+		Duration:          200,
+		PlayerSource:      common.PlayerAppleMusic,
+		PlaybackStartedAt: time.Unix(1700000000, 0),
+	})
+
+	require.True(t, inserted)
+	require.True(t, processed)
+	require.True(t, recentPlaysBroadcasted)
+	require.False(t, storedScrobbled)
+	require.False(t, result.Scrobbled)
+}
+
+func TestHandleTrackPlaybackThresholdRetriesInsertOnTransientError(t *testing.T) {
+	originalPush := lastfmPushTrackScrobble
+	originalIsDup := modelIsDuplicateTrackPlayRecord
+	originalInsert := modelInsertTrackPlayRecord
+	originalBatchUpdate := modelBatchUpdateScrobbledStatus
+	originalProcess := modelProcessTrackPlayRecord
+	originalGetRecord := modelGetTrackPlayRecordByID
+	originalGoSafe := telemetryGoOnlySafe
+	originalBroadcast := websocketBroadcastRecentPlaysUpdated
+	originalDelays := playbackInsertRetryDelays
+	t.Cleanup(func() {
+		lastfmPushTrackScrobble = originalPush
+		modelIsDuplicateTrackPlayRecord = originalIsDup
+		modelInsertTrackPlayRecord = originalInsert
+		modelBatchUpdateScrobbledStatus = originalBatchUpdate
+		modelProcessTrackPlayRecord = originalProcess
+		modelGetTrackPlayRecordByID = originalGetRecord
+		telemetryGoOnlySafe = originalGoSafe
+		websocketBroadcastRecentPlaysUpdated = originalBroadcast
+		playbackInsertRetryDelays = originalDelays
+	})
+
+	playbackInsertRetryDelays = []time.Duration{time.Millisecond, time.Millisecond}
+	modelIsDuplicateTrackPlayRecord = func(ctx context.Context, record *model.TrackPlayRecord, window time.Duration) (bool, error) {
+		return false, nil
+	}
+
+	insertAttempts := 0
+	modelInsertTrackPlayRecord = func(ctx context.Context, record *model.TrackPlayRecord) error {
+		insertAttempts++
+		if insertAttempts == 1 {
+			return errors.New("mysql connection reset")
+		}
+		record.ID = 405
+		return nil
+	}
+	modelProcessTrackPlayRecord = func(ctx context.Context, recordID int64, metadata model.TrackMetadata) error {
+		require.Equal(t, int64(405), recordID)
+		return nil
+	}
+	modelGetTrackPlayRecordByID = func(ctx context.Context, id int64) (*model.TrackPlayRecord, error) {
+		return &model.TrackPlayRecord{ID: id}, nil
+	}
+	telemetryGoOnlySafe = func(ctx context.Context, fn func(context.Context)) {
+		fn(ctx)
+	}
+	websocketBroadcastRecentPlaysUpdated = func(ctx context.Context) {}
+	lastfmPushTrackScrobble = func(ctx context.Context, req *lastfm.PushTrackScrobbleReq) (string, error) {
+		return "ok", nil
+	}
+	batchUpdated := false
+	modelBatchUpdateScrobbledStatus = func(ctx context.Context, ids []int64, scrobbled bool) error {
+		batchUpdated = true
+		require.Equal(t, []int64{405}, ids)
+		require.True(t, scrobbled)
+		return nil
+	}
+
+	service := &TrackServiceImpl{}
+	result := service.HandleTrackPlaybackThreshold(t.Context(), PlaybackEventInput{
+		Artist:            "Artist",
+		Album:             "Album",
+		Track:             "Track",
+		Duration:          200,
+		PlayerSource:      common.PlayerAppleMusic,
+		PlaybackStartedAt: time.Unix(1700000000, 0),
+	})
+
+	require.Equal(t, 2, insertAttempts)
+	require.True(t, batchUpdated)
+	require.True(t, result.Scrobbled)
 }

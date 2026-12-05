@@ -1,7 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 
-VERSION="v1.0.0"
+VERSION="${VERSION:-v1.0.1}"
+SEMVER="${VERSION#v}"
 APP_NAME="Soniclens Bridge"
 PROJECT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 ROOT_DIR="$(cd "$PROJECT_DIR/.." && pwd)"
@@ -15,14 +16,17 @@ echo "=========================================="
 mkdir -p "$DIST_DIR"
 rm -rf "$BUILD_DIR"
 
-echo "1. 正在使用 xcodebuild 编译 Release 模式..."
+echo "1. 正在使用 xcodebuild 编译 Universal Release 模式 (${VERSION})..."
 xcodebuild \
   -project "$PROJECT_DIR/SoniclensBridge.xcodeproj" \
   -scheme SoniclensBridgeMac \
   -configuration Release \
   -destination 'generic/platform=macOS' \
   -derivedDataPath "$BUILD_DIR" \
-  CODE_SIGN_IDENTITY="" \
+  ARCHS="arm64 x86_64" \
+  ONLY_ACTIVE_ARCH=NO \
+  MARKETING_VERSION="$SEMVER" \
+  CODE_SIGN_IDENTITY="-" \
   CODE_SIGNING_REQUIRED=NO \
   build -quiet
 
@@ -37,6 +41,20 @@ echo "2. 正在提取并重命名 App 产物..."
 TARGET_APP="$DIST_DIR/$APP_NAME.app"
 rm -rf "$TARGET_APP"
 cp -R "$BUILT_APP" "$TARGET_APP"
+
+echo "   -> 执行 Ad-hoc 深度签名与产物自检..."
+codesign --force --deep --sign - "$TARGET_APP"
+codesign --verify --deep --strict "$TARGET_APP"
+LIPO_INFO="$(lipo -info "$TARGET_APP/Contents/MacOS/SoniclensBridgeMac")"
+if [[ "$LIPO_INFO" != *"x86_64"* ]] || [[ "$LIPO_INFO" != *"arm64"* ]]; then
+  echo "❌ 主程序并非 Universal (arm64 + x86_64): $LIPO_INFO"
+  exit 1
+fi
+if [ ! -f "$TARGET_APP/Contents/Resources/AppIcon.icns" ]; then
+  echo "❌ 缺少应用图标: $TARGET_APP/Contents/Resources/AppIcon.icns"
+  exit 1
+fi
+echo "   -> 自检通过 ($LIPO_INFO)"
 
 if [ "${1:-}" = "--app-only" ]; then
   echo "=========================================="
@@ -75,7 +93,10 @@ cd "$DIST_DIR"
 ditto -c -k --sequesterRsrc --keepParent "$APP_NAME.app" "$ZIP_NAME"
 
 echo "5. 正在计算产物校验和 (SHA-256)..."
-shasum -a 256 "$DMG_PATH" "$ZIP_PATH" > "$DIST_DIR/checksums.txt"
+(
+  cd "$DIST_DIR"
+  shasum -a 256 "$DMG_NAME" "$ZIP_NAME" > "$DIST_DIR/checksums.txt"
+)
 
 echo "=========================================="
 echo "🎉 打包完成！发布产物位于: $DIST_DIR"

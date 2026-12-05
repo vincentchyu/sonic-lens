@@ -185,3 +185,61 @@ func TestRedisCacheMiddlewareServesCachedResponseAndHonorsETag(t *testing.T) {
 		t.Fatalf("unexpected etag on 304: %q", got)
 	}
 }
+
+func TestRedisCacheMiddlewareFlushesNonCacheableStatusWithoutCaching(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	store := &fakeHTTPCacheStore{}
+	engine := gin.New()
+	engine.GET("/pending", newRedisCacheMiddleware(withRedisCacheStore(store)), func(c *gin.Context) {
+		c.JSON(http.StatusAccepted, gin.H{"status": "pending"})
+	})
+	engine.GET("/error", newRedisCacheMiddleware(withRedisCacheStore(store)), func(c *gin.Context) {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "boom"})
+	})
+
+	recAccepted := httptest.NewRecorder()
+	engine.ServeHTTP(recAccepted, httptest.NewRequest(http.MethodGet, "/pending", nil))
+	if recAccepted.Code != http.StatusAccepted {
+		t.Fatalf("unexpected status for 202: %d", recAccepted.Code)
+	}
+	if got := recAccepted.Body.String(); got != `{"status":"pending"}` {
+		t.Fatalf("unexpected body for 202: %q", got)
+	}
+
+	recErr := httptest.NewRecorder()
+	engine.ServeHTTP(recErr, httptest.NewRequest(http.MethodGet, "/error", nil))
+	if recErr.Code != http.StatusInternalServerError {
+		t.Fatalf("unexpected status for 500: %d", recErr.Code)
+	}
+	if got := recErr.Body.String(); got != `{"error":"boom"}` {
+		t.Fatalf("unexpected body for 500: %q", got)
+	}
+
+	if len(store.setCalls) != 0 {
+		t.Fatalf("expected no cache writes for non-cacheable statuses, got %d", len(store.setCalls))
+	}
+}
+
+func TestRedisCacheMiddlewareRespectsSkipCacheWriteFlag(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	store := &fakeHTTPCacheStore{}
+	engine := gin.New()
+	engine.GET("/skip", newRedisCacheMiddleware(withRedisCacheStore(store)), func(c *gin.Context) {
+		markSkipRedisCacheWrite(c)
+		c.JSON(http.StatusOK, gin.H{"status": "not_found"})
+	})
+
+	recorder := httptest.NewRecorder()
+	engine.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/skip", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("unexpected status: %d", recorder.Code)
+	}
+	if got := recorder.Body.String(); got != `{"status":"not_found"}` {
+		t.Fatalf("unexpected body: %q", got)
+	}
+	if len(store.setCalls) != 0 {
+		t.Fatalf("expected no cache write when skip flag is set, got %d", len(store.setCalls))
+	}
+}

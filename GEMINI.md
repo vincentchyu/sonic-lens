@@ -103,11 +103,14 @@ SonicLens 核心架构蓝图、领域规则、开发规范与防坑记忆。AI A
 | **Favorite**<br>[`track_favorite_event.go`](./internal/model/track_favorite_event.go) | 收藏意图事件 | 1. 事件表仅记意图，对外读取统一由 Logic 层 Favorite Projection 合成稳定态与 pending 态；<br>2. 结构化输出 `apple_music_state`、`lastfm_state`、`favorite_state`。 |
 | **PendingAlbum**<br>[`pending_album_work_item.go`](./internal/model/pending_album_work_item.go) | 待归因工单 / 维护草稿 | 1. 维护冻结上下文与实时比对，支持 `context_stale` 刷新；<br>2. 待归因工单与正式专辑维护 100% 复用预审比对弹窗与 `staging_draft_json` 草稿机制。 |
 | **Genre**<br>[`genre.go`](./internal/model/genre.go) | 流派权威源 | 1. `internal/cache/genre_cache.go`（基于 DB 表）为全局唯一权威源，彻底废弃静态字典；<br>2. 对账时严禁自动创建未认证流派，未匹配项进 `unmatchedGenres` 供人工映射；<br>3. 热门流派支持 Top 50，专辑检索采用精确 Token 词界匹配。 |
-| **Insight / Job**<br>[`insight_job.go`](./internal/model/insight_job.go)<br>[`track_insight.go`](./internal/model/track_insight.go) | 音眸异步任务与解析 | 1. JSON Schema 以 `core/ai/agent_insight_*.go` 为唯一契约；<br>2. iPhone 端通过 `/api/insight-jobs` 异步执行 + WS `insight_job_updated` 广播 + 降级轮询；<br>3. 专辑音眸基于已有最高分曲目音眸二次聚合，不重复逐曲请求 LLM。 |
+| **Insight / Job**<br>[`insight_job.go`](./internal/model/insight_job.go)<br>[`track_insight.go`](./internal/model/track_insight.go) | 音眸异步任务与解析 | 1. JSON Schema 以 `core/ai/agent_insight_*.go` 为唯一契约；<br>2. iPhone 端通过 `/api/insight-jobs` 异步执行 + WS `insight_job_updated` 广播 + 降级轮询；<br>3. 专辑音眸基于已有最高分曲目音眸二次聚合，不重复逐曲请求 LLM；<br>4. 歌词 `/api/track-lyrics` 采用单飞异步抓取 + `202 pending` + WS `track_lyrics_updated` 实时推送与兜底对账。 |
 | **LibrarySync**<br>[`library_change_log.go`](./internal/model/library_change_log.go) | 增量版本日志 | 记录增删改 Tombstone，驱动 Bridge 端的增量同步游标。 |
 
 ### 3.2 核心底座与外部集成
 - **AI 抽象 (`core/ai/`)**：平台工厂 + `LLMProvider` 架构，统一对齐 OMLX 规范。`MultiStepAnalyzeTrack` 按翻译 (Step 1) -> 解读 (Step 2) -> 深度总结 (Step 3) 流式多步推进，支持纯音乐自动跳过与单步指数退避重试；上下文透传 `ContextKeyJobID` 便于全链路排障。
+- **播放热路径与 WS 解耦 (`internal/scrobbler/` & `core/websocket/`)**：`BasePlayerChecker` 热路径仅使用本地缓存立即推送 `now_playing`（零外部网络/AppleScript 阻塞），封面、收藏、Last.fm `UpdateNowPlaying`（Latest-Wins）与达标 Scrobble（FIFO 队列先写本地流水再推 Last.fm 回写）分 4 通道异步执行并以 `sessionSeq` 防陈旧补推；`core/websocket` 采用 Per-Client Write Pump + 慢客户端自动剔除。
+- **Apple Music 事件驱动采集 (`tools/sonic-applemusic-helper/` & `core/applemusic/`)**：优先通过 Swift 原生常驻 Helper（`NSDistributedNotificationCenter` + `ScriptingBridge` + NDJSON，编译至 `./shell/bin/sonic-applemusic-helper`）毫秒级唤醒 `BasePlayerChecker` 并零阻塞读取内存快照与收藏态，未就绪或异常时透明降级至 3 秒超时的轻量 AppleScript 采集；`/health` 通过 `collector` 暴露实时运行模式（`helper` / `fallback`）。
+- **Last.fm 协议客户端 (`core/lastfm/`)**：自研可控超时 Last.fm v2.0 HTTP 客户端（Dial 3s / TLS 3s / Header 5s / 读 5s / 写 8s），全程透传 `ctx` 取消、接入 `telemetry.WrapHTTPClient`、支持瞬时错误单次重试与 50 条批量 Scrobble，已完全移除 `shkh/lastfm-go`。
 - **可观测性 (`core/telemetry/`)**：全局 SigNoz OTLP gRPC 接入；Scrobbler 坚持单曲长根 span + 阶段 event；HTTP Client 出站统一使用 `WrapHTTPClient` 注入追踪。
 - **D1 增量同步 (`internal/sync/d1_sync.go`)**：基于运行锁与时间戳增量同步；直连 `database/sql` 必须挂载 `otelsql` 指标。
 - **外部集成**：MusicBrainz 统一在包装层建 span（禁止反射）；Redis 走 `redisotel`；S3/MinIO/R2 走 smithy 原生 OTel adapter。

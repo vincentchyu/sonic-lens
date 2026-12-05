@@ -13,6 +13,7 @@ if [[ "$1" == "--uninstall" ]]; then
   launchctl remove com.vincent.sonic-lens.job 2>/dev/null || true
   rm -f "$PLIST"
   rm -f ./shell/bin/sonic-lens
+  rm -f ./shell/bin/sonic-applemusic-helper
 fi
 
 echo "服务已停止。"

@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help init backend start stop restart reload status logs macos dmg install-macos client-install ios ipad test test-go test-bridge ui-snapshots ui-verify-ios clean
+.PHONY: help init backend start stop restart reload status logs sonic-applemusic-helper macos dmg install-macos client-install ios ipad test test-go test-bridge ui-snapshots ui-verify-ios release-local release clean
 
 # 自动探测 Go 编译器（优先 PATH，其次 asdf 活跃版本）
 GO_BIN := $(shell command -v go 2>/dev/null)
@@ -25,6 +25,7 @@ help:
 	@echo "  make reload          不编译直接重启已有二进制服务"
 	@echo "  make status          查看 launchd 任务与 8082 端口状态"
 	@echo "  make logs            实时追踪服务 stdout/stderr 日志"
+	@echo "  make sonic-applemusic-helper 编译 Apple Music 原生事件采集 Helper"
 	@echo ""
 	@echo "🍏 macOS 客户端 (Soniclens Bridge):"
 	@echo "  make macos           仅编译 Release 版 Soniclens Bridge.app"
@@ -34,6 +35,8 @@ help:
 	@echo "📱 iOS / iPadOS 客户端:"
 	@echo "  make ios             编译验证 SoniclensBridgePhone (generic/platform=iOS)"
 	@echo "  make ipad            编译验证 SoniclensBridgePad (generic/platform=iOS)"
+	@echo "  make release-local   本地执行 macOS Universal 多架构打包 (VERSION=v1.0.1)"
+	@echo "  make release         执行全自动 GitHub Release 与 Homebrew Tap 同步"
 	@echo ""
 	@echo "🧪 自动化测试 & 清理:"
 	@echo "  make test            运行 Go 全量单元测试"
@@ -69,6 +72,12 @@ status:
 
 logs:
 	@zsh ./sonic-lens-run.sh logs
+
+sonic-applemusic-helper:
+	@mkdir -p ./shell/bin
+	@swiftc -O -framework Foundation -framework AppKit -framework ScriptingBridge ./tools/sonic-applemusic-helper/main.swift -o ./shell/bin/sonic-applemusic-helper
+	@chmod +x ./shell/bin/sonic-applemusic-helper
+	@echo "✅ 编译完成: ./shell/bin/sonic-applemusic-helper"
 
 # ==============================================================================
 # macOS 客户端构建与打包（代理调度 package_macos.sh / sonic-lens-run.sh）
@@ -120,6 +129,12 @@ ui-verify-ios:
 test-bridge:
 	@bash ./soniclens-bridge/scripts/verify_ui.sh snapshots
 	@bash ./soniclens-bridge/scripts/verify_ui.sh phone-tests
+
+release-local:
+	@VERSION=$(or $(VERSION),v1.0.1) bash ./scripts/release.sh --build-only
+
+release:
+	@VERSION=$(or $(VERSION),v1.0.1) bash ./scripts/release.sh
 
 clean:
 	@echo "🧹 清理 sonic-lens 构建产物与缓存..."

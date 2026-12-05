@@ -69,12 +69,9 @@ CREATE TABLE IF NOT EXISTS tracks
 )
     );
 
--- 创建索引以提升查询性能
-CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist);
-CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album);
-CREATE INDEX IF NOT EXISTS idx_tracks_genre ON tracks(genre);
-CREATE INDEX IF NOT EXISTS idx_tracks_source ON tracks(source);
+-- 创建索引以提升查询性能（仅保留 Worker 查询实际依赖的索引，降低 D1 写入放大）
 CREATE INDEX IF NOT EXISTS idx_tracks_play_count ON tracks(play_count DESC);
+CREATE INDEX IF NOT EXISTS idx_tracks_artist_track ON tracks(artist, track);
 
 -- 播放记录表
 CREATE TABLE IF NOT EXISTS track_play_records
@@ -94,6 +91,8 @@ CREATE TABLE IF NOT EXISTS track_play_records
     TEXT
     NOT
     NULL,
+    album_subtitle
+    TEXT,
     track
     TEXT
     NOT
@@ -156,15 +155,9 @@ CREATE TABLE IF NOT EXISTS track_play_records
     NULL
 );
 
--- 创建索引
+-- 创建索引（仅保留 play_time 及未同步局部索引）
 CREATE INDEX IF NOT EXISTS idx_play_records_play_time ON track_play_records(play_time DESC);
-CREATE INDEX IF NOT EXISTS idx_play_records_artist ON track_play_records(artist);
-CREATE INDEX IF NOT EXISTS idx_play_records_source ON track_play_records(source);
-CREATE INDEX IF NOT EXISTS idx_play_records_album_id ON track_play_records(album_id);
-CREATE INDEX IF NOT EXISTS idx_play_records_music_brainz_id ON track_play_records(music_brainz_id);
-CREATE INDEX IF NOT EXISTS idx_play_records_resolved_track_id ON track_play_records(resolved_track_id);
-CREATE INDEX IF NOT EXISTS idx_play_records_resolution_status ON track_play_records(resolution_status);
-CREATE INDEX IF NOT EXISTS idx_play_records_library_applied ON track_play_records(library_applied);
+CREATE INDEX IF NOT EXISTS idx_play_records_unscrobbled ON track_play_records(play_time DESC) WHERE scrobbled = 0;
 
 -- 流派统计表
 CREATE TABLE IF NOT EXISTS genres
@@ -197,10 +190,6 @@ CREATE TABLE IF NOT EXISTS genres
 
 -- 创建索引
 CREATE INDEX IF NOT EXISTS idx_genres_play_count ON genres(play_count DESC);
-
--- 新增优化索引
-CREATE INDEX IF NOT EXISTS idx_tracks_genre_play_count ON tracks(genre, play_count DESC);
-CREATE INDEX IF NOT EXISTS idx_tracks_artist_track ON tracks(artist, track);
 
 -- Dashboard 总览统计表
 CREATE TABLE IF NOT EXISTS dashboard_stat

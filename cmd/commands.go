@@ -25,6 +25,5 @@ import (
 // 4. 错误处理规范：
 //    - RunE 函数统一返回 error（通过 fmt.Errorf("%w") 包装），由 Cobra 处理异常退出。
 func RegisterCommands(rootCmd *cobra.Command) {
-	// 在此处按需注册新的子命令，示例：
-	// rootCmd.AddCommand(NewMyToolCommand())
+	rootCmd.AddCommand(NewD1MaintainCommand())
 }

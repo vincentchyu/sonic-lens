@@ -206,7 +206,15 @@ struct TrackDetailView: View {
 
             if viewModel.lyricLines.isEmpty {
                 VStack(spacing: 12) {
-                    if viewModel.lyricsLoadFailed {
+                    if viewModel.isLoadingLyrics {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("正在获取歌词…")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if viewModel.lyricsLoadFailed {
                         Image(systemName: "exclamationmark.triangle")
                             .font(.system(size: 22))
                             .foregroundStyle(Color.orange)
@@ -479,15 +487,23 @@ struct LyricsPane: View {
                                         .frame(maxWidth: .infinity, alignment: .center)
                                         .padding(.vertical, 6)
                                 } else {
-                                    Text(line.text)
-                                        .font(isCurrent ? .title3 : .body)
-                                        .fontWeight(isCurrent ? .semibold : .regular)
-                                        .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
-                                        .padding(.vertical, 4)
-                                        .padding(.horizontal, 6)
-                                        .background(isCurrent ? Color.accentColor.opacity(0.12) : Color.clear)
-                                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(line.text)
+                                            .font(isCurrent ? .title3 : .body)
+                                            .fontWeight(isCurrent ? .semibold : .regular)
+                                            .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
+
+                                        if let secondaryText = line.secondaryText, !secondaryText.isEmpty {
+                                            Text(secondaryText)
+                                                .font(isCurrent ? .subheadline : .callout)
+                                                .foregroundStyle(isCurrent ? Color.primary.opacity(0.72) : Color.secondary.opacity(0.78))
+                                        }
+                                    }
+                                    .padding(.vertical, 4)
+                                    .padding(.horizontal, 6)
+                                    .background(isCurrent ? Color.accentColor.opacity(0.12) : Color.clear)
+                                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                                    .frame(maxWidth: .infinity, alignment: .leading)
                                 }
                             }
                             .id(line.id)

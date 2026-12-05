@@ -3,7 +3,6 @@ import SwiftUI
 #if os(iOS)
 struct PadHomeView: View {
     @EnvironmentObject private var store: AppStore
-    @Environment(PlaybackStore.self) private var playbackStore
     @StateObject private var viewModel = HomeViewModel()
     @State private var selectedRecentTrack: Track?
     @State private var selectedAlbumID: Int64?
@@ -26,7 +25,7 @@ struct PadHomeView: View {
             )
 
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 24) {
                     if store.currentServer == nil && store.isOfflineBrowsing {
                         OfflineModeBanner()
                     }
@@ -35,7 +34,7 @@ struct PadHomeView: View {
                         ErrorBanner(message: message)
                     }
 
-                    PadHomeHero(nowPlaying: playbackStore.nowPlaying, onOpenNowPlaying: onOpenNowPlaying)
+                    PadHomeHero(onOpenNowPlaying: onOpenNowPlaying)
 
                     MobileScrobbleStatusCard()
 
@@ -54,7 +53,7 @@ struct PadHomeView: View {
                             points: trendSnapshot.points,
                             hourlyData: trendSnapshot.hourlyData,
                             title: "聆听趋势",
-                            subtitle: "按日期展开 24 小时播放分布，保持时间轴比例，可横向浏览完整 90 天。",
+                            subtitle: "按日期展开 24 小时播放分布，自动折叠连续空档，完整呈现近 90 天活跃时段。",
                             heatmapLayout: .fixedWidthScrollable(cellWidth: 7),
                             axisLabelStyle: .dayStride(step: 3, rotationDegrees: 42)
                         )
@@ -179,7 +178,6 @@ struct PadHomeView: View {
 #endif
 
 private struct PadHomeHero: View {
-    let nowPlaying: NowPlaying?
     let onOpenNowPlaying: () -> Void
 
     var body: some View {
@@ -198,46 +196,7 @@ private struct PadHomeHero: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                if let nowPlaying {
-                    Button(action: onOpenNowPlaying) {
-                        HStack(spacing: 16) {
-                            PlaybackArtworkView(artworkURL: nowPlaying.artwork)
-                                .frame(width: 60, height: 60)
-
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("正在播放")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(SonicTheme.textSecondary)
-                                Text(nowPlaying.track)
-                                    .font(.title3.weight(.semibold))
-                                    .foregroundStyle(SonicTheme.textPrimary)
-                                    .lineLimit(1)
-                                Text([nowPlaying.artist, nowPlaying.displayAlbumTitle].compactMap { $0 }.joined(separator: " · "))
-                                    .font(.subheadline)
-                                    .foregroundStyle(SonicTheme.textSecondary)
-                                    .lineLimit(1)
-                            }
-
-                            Spacer()
-
-                            Label("进入沉浸播放中", systemImage: "arrow.up.left.and.arrow.down.right")
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(TrendHeatmapView.levelFour)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 10)
-                                .background(TrendHeatmapView.levelFour.opacity(0.10), in: Capsule())
-                        }
-                        .padding(18)
-                        .background(
-                            SonicTheme.dynamicColor(
-                                light: .sonicRGBA(0.99, 0.98, 0.95, 0.82),
-                                dark: .sonicWhite(1, alpha: 0.08)
-                            ),
-                            in: RoundedRectangle(cornerRadius: 22)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
+                PadHomeHeroNowPlayingSlot(onOpenNowPlaying: onOpenNowPlaying)
             }
             .padding(24)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -266,6 +225,81 @@ private struct PadHomeHero: View {
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
             }
+        }
+    }
+}
+
+private struct PadHomeHeroNowPlayingSlot: View {
+    @Environment(PlaybackStore.self) private var playbackStore
+    let onOpenNowPlaying: () -> Void
+
+    var body: some View {
+        let nowPlaying = playbackStore.nowPlaying
+        PadHomeHeroNowPlayingContent(
+            track: nowPlaying?.track,
+            artist: nowPlaying?.artist,
+            albumTitle: nowPlaying?.displayAlbumTitle,
+            artwork: nowPlaying?.artwork,
+            onOpenNowPlaying: onOpenNowPlaying
+        )
+        .equatable()
+    }
+}
+
+private struct PadHomeHeroNowPlayingContent: View, Equatable {
+    let track: String?
+    let artist: String?
+    let albumTitle: String?
+    let artwork: String?
+    let onOpenNowPlaying: () -> Void
+
+    static func == (lhs: PadHomeHeroNowPlayingContent, rhs: PadHomeHeroNowPlayingContent) -> Bool {
+        lhs.track == rhs.track &&
+        lhs.artist == rhs.artist &&
+        lhs.albumTitle == rhs.albumTitle &&
+        lhs.artwork == rhs.artwork
+    }
+
+    var body: some View {
+        if let track {
+            Button(action: onOpenNowPlaying) {
+                HStack(spacing: 16) {
+                    PlaybackArtworkView(artworkURL: artwork)
+                        .frame(width: 60, height: 60)
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("正在播放")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(SonicTheme.textSecondary)
+                        Text(track)
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(SonicTheme.textPrimary)
+                            .lineLimit(1)
+                        Text([artist, albumTitle].compactMap { $0 }.joined(separator: " · "))
+                            .font(.subheadline)
+                            .foregroundStyle(SonicTheme.textSecondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer()
+
+                    Label("进入沉浸播放中", systemImage: "arrow.up.left.and.arrow.down.right")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(TrendHeatmapView.levelFour)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(TrendHeatmapView.levelFour.opacity(0.10), in: Capsule())
+                }
+                .padding(18)
+                .background(
+                    SonicTheme.dynamicColor(
+                        light: .sonicRGBA(0.99, 0.98, 0.95, 0.82),
+                        dark: .sonicWhite(1, alpha: 0.08)
+                    ),
+                    in: RoundedRectangle(cornerRadius: 22)
+                )
+            }
+            .buttonStyle(.plain)
         }
     }
 }

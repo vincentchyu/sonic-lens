@@ -83,6 +83,7 @@ import AppKit
 struct AppLayoutView: View {
     @EnvironmentObject private var store: AppStore
     @State private var selection: SidebarDestination = .home
+    @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
     @State private var showNowPlaying = false
     @State private var albumSort: LibrarySort = .recent
     @State private var trackSort: LibrarySort = .recent
@@ -92,8 +93,8 @@ struct AppLayoutView: View {
     @StateObject private var libraryViewModel = LibraryViewModel()
     @StateObject private var navigationCoordinator = NavigationCoordinator()
     @AppStorage("soniclens.performanceMode") private var performanceModeEnabled: Bool = false
-    @State private var playbackOverlayController = PlaybackBarWindowOverlayController()
     @State private var nowPlayingOverlayController = NowPlayingWindowOverlayController()
+    @State private var quickFavoriteShortcutMonitor = MacNowPlayingShortcutMonitor()
     @State private var didApplyUIVerificationLaunchConfig = false
 
     private var sidebarSelectionBinding: Binding<SidebarDestination> {
@@ -106,7 +107,7 @@ struct AppLayoutView: View {
     }
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
             SidebarView(selection: sidebarSelectionBinding)
         } detail: {
             NavigationStack(path: $navigationCoordinator.path) {
@@ -146,13 +147,18 @@ struct AppLayoutView: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
+        .overlay(alignment: .bottom) {
+            if !showNowPlaying {
+                PlaybackBarView(isExpanded: $showNowPlaying)
+                    .accessibilityIdentifier("mac_floating_playback_bar")
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
         .environment(\.sonicPerformanceModeEnabled, performanceModeEnabled)
         .environmentObject(navigationCoordinator)
         .background(
             MacPlaybackOverlayHostView(
-                playbackOverlayController: playbackOverlayController,
                 nowPlayingOverlayController: nowPlayingOverlayController,
-                performanceModeEnabled: performanceModeEnabled,
                 showNowPlaying: $showNowPlaying
             )
         )
@@ -190,8 +196,8 @@ struct AppLayoutView: View {
             }
         }
         .onDisappear {
-            playbackOverlayController.detach()
             nowPlayingOverlayController.detach()
+            quickFavoriteShortcutMonitor.stop()
         }
         .onAppear {
             #if DEBUG
@@ -213,16 +219,78 @@ struct AppLayoutView: View {
             Group {
                 Button("") { navigationCoordinator.goBack() }.keyboardShortcut("[", modifiers: .command)
                 Button("") { navigationCoordinator.goForward() }.keyboardShortcut("]", modifiers: .command)
+                Button("") { toggleSidebarVisibility() }.keyboardShortcut("b", modifiers: .command)
                 Button("") { navigationCoordinator.selectTab(.home) }.keyboardShortcut("1", modifiers: .control)
                 Button("") { navigationCoordinator.selectTab(.albums) }.keyboardShortcut("2", modifiers: .control)
                 Button("") { navigationCoordinator.selectTab(.tracks) }.keyboardShortcut("3", modifiers: .control)
                 Button("") { navigationCoordinator.selectTab(.unreported) }.keyboardShortcut("4", modifiers: .control)
                 Button("") { navigationCoordinator.selectTab(.sonicLens) }.keyboardShortcut("5", modifiers: .control)
                 Button("") { navigationCoordinator.selectTab(.futureFeatures) }.keyboardShortcut("6", modifiers: .control)
+                MacWindowHostProbe { window in
+                    quickFavoriteShortcutMonitor.start(
+                        window: window,
+                        canTrigger: { store.playbackStore.hasActiveNowPlaying },
+                        onTrigger: triggerQuickFavoriteFromShortcut
+                    )
+                }
             }
             .opacity(0)
             .allowsHitTesting(false)
         )
+    }
+
+    private func toggleSidebarVisibility() {
+        guard let nextVisibility = SidebarVisibilityTogglePolicy.nextVisibility(
+            from: columnVisibility,
+            isNowPlayingVisible: showNowPlaying
+        ) else {
+            return
+        }
+        withAnimation(.easeInOut(duration: 0.22)) {
+            columnVisibility = nextVisibility
+        }
+    }
+
+    private func triggerQuickFavoriteFromShortcut() {
+        guard store.playbackStore.hasActiveNowPlaying,
+              let active = store.playbackStore.nowPlaying else {
+            return
+        }
+
+        if !showNowPlaying {
+            let projection = active.favoriteProjection
+            if projection.allowsFavoriteAction,
+               !store.favoriteActionStore.state.isLoading(matching: active) {
+                ToastManager.shared.show("正在收藏「\(active.track)」…", style: .info, duration: 2.0)
+            }
+        }
+
+        Task { @MainActor in
+            let outcome = await store.favoriteActiveNowPlaying()
+            guard !showNowPlaying else { return }
+
+            switch outcome {
+            case .triggered:
+                switch store.favoriteActionStore.state {
+                case .success(_, let message):
+                    ToastManager.shared.show("「\(active.track)」\(message)", style: .success, duration: 3.0)
+                    store.favoriteActionStore.clear()
+                case .failure(_, let message):
+                    ToastManager.shared.show("「\(active.track)」\(message)", style: .error, duration: 3.5)
+                    store.favoriteActionStore.clear()
+                case .loading, .idle:
+                    break
+                }
+            case .alreadyFavorited:
+                ToastManager.shared.show("「\(active.track)」已双端收藏", style: .info, duration: 2.0)
+            case .pendingSync:
+                ToastManager.shared.show("「\(active.track)」收藏已记录，等待归因", style: .info, duration: 2.0)
+            case .unfavoritePendingSync:
+                ToastManager.shared.show("「\(active.track)」取消收藏处理中", style: .info, duration: 2.0)
+            case .noActiveNowPlaying, .alreadyLoading:
+                break
+            }
+        }
     }
 
     @ViewBuilder
@@ -284,33 +352,22 @@ struct AppLayoutView: View {
 private struct MacPlaybackOverlayHostView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(PlaybackStore.self) private var playbackStore
-    let playbackOverlayController: PlaybackBarWindowOverlayController
+    @Environment(\.sonicPerformanceModeEnabled) private var performanceModeEnabled
     let nowPlayingOverlayController: NowPlayingWindowOverlayController
-    let performanceModeEnabled: Bool
     @Binding var showNowPlaying: Bool
 
     var body: some View {
+        let hasActiveNowPlaying = playbackStore.hasActiveNowPlaying
         Color.clear
             .allowsHitTesting(false)
             .background(
-                PlaybackBarWindowOverlayBridge(
-                    controller: playbackOverlayController,
-                    nowPlaying: playbackStore.nowPlaying,
-                    performanceModeEnabled: performanceModeEnabled,
-                    isVisible: !showNowPlaying,
-                    style: .regular,
-                    onActivate: {
-                        guard playbackStore.hasActiveNowPlaying else { return }
-                        showNowPlaying = true
-                    }
-                )
-            )
-            .background(
                 NowPlayingWindowOverlayBridge(
                     controller: nowPlayingOverlayController,
-                    nowPlaying: playbackStore.nowPlaying,
+                    hasActiveNowPlaying: hasActiveNowPlaying,
+                    nowPlayingProvider: { playbackStore.nowPlaying },
                     appStore: store,
                     playbackStore: playbackStore,
+                    performanceModeEnabled: performanceModeEnabled,
                     isVisible: showNowPlaying,
                     onClose: {
                         showNowPlaying = false
@@ -329,8 +386,8 @@ private struct MacPlaybackOverlayHostView: View {
                 .opacity(0)
                 .allowsHitTesting(false)
             )
-            .onChange(of: playbackStore.hasActiveNowPlaying) { _, hasActiveNowPlaying in
-                guard !hasActiveNowPlaying else { return }
+            .onChange(of: hasActiveNowPlaying) { _, active in
+                guard !active else { return }
                 showNowPlaying = false
             }
     }
@@ -1019,7 +1076,165 @@ struct ToolbarTitleMenu: View {
         .keyboardShortcut(item.keyboardShortcutKey, modifiers: .control)
     }
 }
+
+enum MacNowPlayingQuickFavoriteShortcut {
+    static func shouldTrigger(
+        charactersIgnoringModifiers: String?,
+        modifierFlags: NSEvent.ModifierFlags,
+        isRepeat: Bool,
+        isAppActive: Bool,
+        isSameWindow: Bool,
+        isKeyWindow: Bool,
+        hasAttachedSheet: Bool,
+        hasModalWindow: Bool,
+        isTextInputFocused: Bool,
+        hasMarkedText: Bool,
+        hasActiveNowPlaying: Bool
+    ) -> Bool {
+        guard hasActiveNowPlaying,
+              !isRepeat,
+              isAppActive,
+              isSameWindow,
+              isKeyWindow,
+              !hasAttachedSheet,
+              !hasModalWindow,
+              !isTextInputFocused,
+              !hasMarkedText else {
+            return false
+        }
+
+        let blockedModifiers: NSEvent.ModifierFlags = [.command, .control, .option, .shift, .function]
+        guard modifierFlags.intersection(blockedModifiers).isEmpty else {
+            return false
+        }
+
+        return charactersIgnoringModifiers == "."
+    }
+}
+
+@MainActor
+private final class MacNowPlayingShortcutMonitor {
+    private weak var hostWindow: NSWindow?
+    nonisolated(unsafe) private var monitor: Any?
+    private var canTrigger: (@MainActor () -> Bool)?
+    private var onTrigger: (@MainActor () -> Void)?
+
+    func start(
+        window: NSWindow?,
+        canTrigger: @escaping @MainActor () -> Bool,
+        onTrigger: @escaping @MainActor () -> Void
+    ) {
+        if let window {
+            hostWindow = window
+        }
+        self.canTrigger = canTrigger
+        self.onTrigger = onTrigger
+
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard Thread.isMainThread else { return event }
+            let characters = event.charactersIgnoringModifiers
+            let modifierRawValue = event.modifierFlags.rawValue
+            let isRepeat = event.isARepeat
+            let eventWindowNumber = event.windowNumber
+
+            let shouldConsume = MainActor.assumeIsolated { [weak self] in
+                guard let self else { return false }
+                return self.handleKeyDown(
+                    charactersIgnoringModifiers: characters,
+                    modifierFlags: NSEvent.ModifierFlags(rawValue: modifierRawValue),
+                    isRepeat: isRepeat,
+                    eventWindowNumber: eventWindowNumber
+                )
+            }
+            return shouldConsume ? nil : event
+        }
+    }
+
+    func stop() {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+        canTrigger = nil
+        onTrigger = nil
+        hostWindow = nil
+    }
+
+    private func handleKeyDown(
+        charactersIgnoringModifiers: String?,
+        modifierFlags: NSEvent.ModifierFlags,
+        isRepeat: Bool,
+        eventWindowNumber: Int
+    ) -> Bool {
+        let targetWindow = NSApp.window(withWindowNumber: eventWindowNumber) ?? NSApp.keyWindow
+        let firstResponder = targetWindow?.firstResponder
+        let isTextInputFocused = (firstResponder is NSText) || (firstResponder is NSTextField)
+        let hasMarkedText = (firstResponder as? NSTextInputClient)?.hasMarkedText() ?? false
+        let isSameWindow = (hostWindow == nil) ? (targetWindow != nil) : (targetWindow === hostWindow)
+
+        let shouldHandle = MacNowPlayingQuickFavoriteShortcut.shouldTrigger(
+            charactersIgnoringModifiers: charactersIgnoringModifiers,
+            modifierFlags: modifierFlags,
+            isRepeat: isRepeat,
+            isAppActive: NSApp.isActive,
+            isSameWindow: isSameWindow,
+            isKeyWindow: targetWindow?.isKeyWindow ?? false,
+            hasAttachedSheet: targetWindow?.attachedSheet != nil,
+            hasModalWindow: NSApp.modalWindow != nil,
+            isTextInputFocused: isTextInputFocused,
+            hasMarkedText: hasMarkedText,
+            hasActiveNowPlaying: canTrigger?() ?? false
+        )
+        guard shouldHandle else { return false }
+
+        onTrigger?()
+        return true
+    }
+
+    deinit {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+        }
+    }
+}
+
+private struct MacWindowHostProbe: NSViewRepresentable {
+    let onWindowChange: (NSWindow?) -> Void
+
+    func makeNSView(context: Context) -> ProbeView {
+        let view = ProbeView(frame: .zero)
+        view.onWindowChange = onWindowChange
+        return view
+    }
+
+    func updateNSView(_ nsView: ProbeView, context: Context) {
+        nsView.onWindowChange = onWindowChange
+        if let window = nsView.window {
+            onWindowChange(window)
+        }
+    }
+
+    final class ProbeView: NSView {
+        var onWindowChange: ((NSWindow?) -> Void)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            onWindowChange?(window)
+        }
+    }
+}
 #endif
+
+enum SidebarVisibilityTogglePolicy {
+    static func nextVisibility(
+        from current: NavigationSplitViewVisibility,
+        isNowPlayingVisible: Bool
+    ) -> NavigationSplitViewVisibility? {
+        guard !isNowPlayingVisible else { return nil }
+        return current == .detailOnly ? .all : .detailOnly
+    }
+}
 
 struct MenuSelectionRow: View {
     let title: String

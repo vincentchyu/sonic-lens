@@ -2,7 +2,6 @@ import SwiftUI
 
 struct PlayerView: View {
     @EnvironmentObject private var store: AppStore
-    @Environment(PlaybackStore.self) private var playbackStore
     @StateObject private var viewModel = PlayerViewModel()
     @State private var selectedTab: PlayerTab = .lyrics
     @State private var currentNowPlaying: NowPlaying
@@ -95,7 +94,11 @@ struct PlayerView: View {
                 .frame(width: 260)
 
                 if selectedTab == .lyrics {
-                    LyricsLiveSection(lines: viewModel.lyricLines, currentLineID: viewModel.currentLineID)
+                    LyricsLiveSection(
+                        lines: viewModel.lyricLines,
+                        currentLineID: viewModel.currentLineID,
+                        isLoading: viewModel.isLoadingLyrics
+                    )
                 } else {
                     InsightLiveSection(items: viewModel.insights)
                 }
@@ -105,12 +108,50 @@ struct PlayerView: View {
             .padding(24)
         }
         .overlay(alignment: .bottom) {
-            PlayerProgressBar(
-                currentTime: viewModel.currentTime,
+            PlayerLiveProgressBar(
+                progressState: viewModel.progressState,
                 duration: currentNowPlaying.duration ?? 0
             )
             .padding(.horizontal, 32)
             .padding(.bottom, 16)
+        }
+        .background {
+            // 隔离高频 WS 心跳，仅在进度或展示字段真正变化时同步
+            NowPlayingPlaybackSyncBridge(
+                fallbackReceivedAt: currentNowPlaying.receivedAt,
+                onSyncProgress: { position, positionMs, receivedAt in
+                    viewModel.syncProgress(
+                        position: position,
+                        positionMs: positionMs,
+                        receivedAt: receivedAt
+                    )
+                },
+                onDisplayChange: { updated in
+                    let trackChanged =
+                        updated.artist != currentNowPlaying.artist ||
+                        updated.album != currentNowPlaying.album ||
+                        updated.track != currentNowPlaying.track
+                    currentNowPlaying = updated
+                    updateFavoriteStatus(from: updated)
+                    guard trackChanged, let server = store.currentServer else { return }
+                    Task {
+                        await viewModel.load(
+                            using: server,
+                            artist: updated.artist,
+                            album: updated.album,
+                            track: updated.track,
+                            trackNumber: updated.trackNumber,
+                            discNumber: updated.discNumber
+                        )
+                        viewModel.startProgress(
+                            position: updated.position,
+                            positionMs: updated.positionMs,
+                            receivedAt: updated.receivedAt
+                        )
+                    }
+                },
+                onClose: nil
+            )
         }
         .task {
             if let server = store.currentServer {
@@ -128,35 +169,6 @@ struct PlayerView: View {
                     receivedAt: currentNowPlaying.receivedAt
                 )
             }
-        }
-        .onChange(of: playbackStore.nowPlaying?.track) { _, _ in
-            guard let updated = playbackStore.nowPlaying else { return }
-            currentNowPlaying = updated
-            updateFavoriteStatus(from: updated)
-            if let server = store.currentServer {
-                Task {
-                    await viewModel.load(
-                        using: server,
-                        artist: updated.artist,
-                        album: updated.album,
-                        track: updated.track,
-                        trackNumber: updated.trackNumber,
-                        discNumber: updated.discNumber
-                    )
-                    viewModel.startProgress(
-                        position: updated.position,
-                        positionMs: updated.positionMs,
-                        receivedAt: updated.receivedAt
-                    )
-                }
-            }
-        }
-        .onChange(of: playbackSyncToken) { _, token in
-            viewModel.syncProgress(
-                position: token.position,
-                positionMs: token.positionMs,
-                receivedAt: token.receivedAt ?? currentNowPlaying.receivedAt
-            )
         }
         .onDisappear {
             viewModel.stopProgress()
@@ -185,10 +197,6 @@ struct PlayerView: View {
         }
     }
 
-    private var playbackSyncToken: PlaybackProgressSyncToken {
-        PlaybackProgressSyncToken(nowPlaying: playbackStore.nowPlaying)
-    }
-
     private func updateFavoriteStatus(from nowPlaying: NowPlaying) {
         let apple = nowPlaying.isAppleMusicFav ?? false
         let lastfm = nowPlaying.isLastFmFav ?? false
@@ -202,6 +210,19 @@ struct PlayerView: View {
             favoriteStatus = .none
             isFavorited = false
         }
+    }
+}
+
+/// 隔离高频 `currentTime` 订阅，避免整页重建。
+private struct PlayerLiveProgressBar: View {
+    let progressState: PlayerProgressState
+    let duration: Int
+
+    var body: some View {
+        PlayerProgressBar(
+            currentTime: progressState.currentTime,
+            duration: duration
+        )
     }
 }
 
@@ -334,6 +355,7 @@ struct LyricsButtonStyle: ButtonStyle {
 struct LyricsLiveSection: View {
     let lines: [LyricLine]
     let currentLineID: UUID?
+    var isLoading: Bool = false
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -341,8 +363,17 @@ struct LyricsLiveSection: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         if lines.isEmpty {
-                            Text("暂无歌词")
-                                .foregroundColor(SonicTheme.textSecondary)
+                            if isLoading {
+                                HStack(spacing: 8) {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                    Text("正在加载歌词…")
+                                        .foregroundColor(SonicTheme.textSecondary)
+                                }
+                            } else {
+                                Text("暂无歌词")
+                                    .foregroundColor(SonicTheme.textSecondary)
+                            }
                         } else {
                             ForEach(lines) { line in
                                 let isCurrent = line.id == currentLineID

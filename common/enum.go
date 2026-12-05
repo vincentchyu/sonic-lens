@@ -136,3 +136,13 @@ const (
 	DatabaseTypeSQLite DatabaseType = "sqlite"
 	DatabaseTypeMySQL  DatabaseType = "mysql"
 )
+
+// TrackLyricsFetchStatus 定义曲目歌词获取状态。
+type TrackLyricsFetchStatus string
+
+const (
+	TrackLyricsStatusReady    TrackLyricsFetchStatus = "ready"
+	TrackLyricsStatusPending  TrackLyricsFetchStatus = "pending"
+	TrackLyricsStatusNotFound TrackLyricsFetchStatus = "not_found"
+	TrackLyricsStatusFailed   TrackLyricsFetchStatus = "failed"
+)

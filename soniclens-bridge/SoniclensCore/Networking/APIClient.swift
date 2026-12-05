@@ -4,6 +4,20 @@ import OSLog
 import UIKit
 #endif
 
+enum APIError: LocalizedError, Equatable {
+    case httpError(statusCode: Int, message: String?)
+
+    var errorDescription: String? {
+        switch self {
+        case let .httpError(statusCode, message):
+            if let message = message?.trimmingCharacters(in: .whitespacesAndNewlines), !message.isEmpty {
+                return message
+            }
+            return "服务端响应异常 (HTTP \(statusCode))"
+        }
+    }
+}
+
 final class APIClient {
     private let baseURL: URL
     private let session: URLSession
@@ -26,14 +40,26 @@ final class APIClient {
         logger.log("GET \(url.absoluteString, privacy: .public)")
         let request = makeRequest(url: url, method: "GET")
         let activeSession = sessionForRequest(timeout: timeout)
+        defer {
+            if timeout != nil {
+                activeSession.finishTasksAndInvalidate()
+            }
+        }
         var activeRequest = request
         if let timeout {
             activeRequest.timeoutInterval = timeout
         }
         let (data, response) = try await activeSession.data(for: activeRequest)
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            logger.error("GET failed url=\(url.absoluteString, privacy: .public) response=\(String(describing: response), privacy: .public) body=\(self.responsePreview(from: data), privacy: .public)")
+        guard let http = response as? HTTPURLResponse else {
+            logger.error("GET failed url=\(url.absoluteString, privacy: .public) response=\(String(describing: response), privacy: .public)")
             throw URLError(.badServerResponse)
+        }
+        guard (200...299).contains(http.statusCode) else {
+            logger.error("GET failed url=\(url.absoluteString, privacy: .public) status=\(http.statusCode, privacy: .public) body=\(self.responsePreview(from: data), privacy: .public)")
+            throw APIError.httpError(
+                statusCode: http.statusCode,
+                message: Self.extractServerErrorMessage(from: data)
+            )
         }
         logger.log("GET response status=\(http.statusCode, privacy: .public) url=\(url.absoluteString, privacy: .public) body=\(self.responsePreview(from: data), privacy: .public)")
         return data
@@ -63,10 +89,22 @@ final class APIClient {
 
         logger.log("POST \(url.absoluteString, privacy: .public) body=\(self.responsePreview(from: request.httpBody ?? Data()), privacy: .public)")
         let activeSession = sessionForRequest(timeout: timeout)
+        defer {
+            if timeout != nil {
+                activeSession.finishTasksAndInvalidate()
+            }
+        }
         let (data, response) = try await activeSession.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-            logger.error("POST failed url=\(url.absoluteString, privacy: .public) response=\(String(describing: response), privacy: .public) body=\(self.responsePreview(from: data), privacy: .public)")
+        guard let http = response as? HTTPURLResponse else {
+            logger.error("POST failed url=\(url.absoluteString, privacy: .public) response=\(String(describing: response), privacy: .public)")
             throw URLError(.badServerResponse)
+        }
+        guard (200...299).contains(http.statusCode) else {
+            logger.error("POST failed url=\(url.absoluteString, privacy: .public) status=\(http.statusCode, privacy: .public) body=\(self.responsePreview(from: data), privacy: .public)")
+            throw APIError.httpError(
+                statusCode: http.statusCode,
+                message: Self.extractServerErrorMessage(from: data)
+            )
         }
         logger.log("POST response status=\(http.statusCode, privacy: .public) url=\(url.absoluteString, privacy: .public) body=\(self.responsePreview(from: data), privacy: .public)")
         return data
@@ -128,6 +166,22 @@ final class APIClient {
         guard !data.isEmpty else { return "<empty>" }
         let text = String(decoding: data.prefix(800), as: UTF8.self)
         return data.count > 800 ? text + "..." : text
+    }
+
+    static func extractServerErrorMessage(from data: Data) -> String? {
+        guard !data.isEmpty,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        for key in ["error", "message"] {
+            if let value = json[key] as? String {
+                let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    return trimmed
+                }
+            }
+        }
+        return nil
     }
 
     private static let terminalHeaderField = "X-SonicLens-Terminal"

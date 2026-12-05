@@ -2,14 +2,18 @@ package objectstorage
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
@@ -22,19 +26,41 @@ import (
 	"github.com/vincentchyu/sonic-lens/core/telemetry"
 )
 
+const (
+	s3DialTimeout           = 3 * time.Second
+	s3TLSHandshakeTimeout   = 3 * time.Second
+	s3ResponseHeaderTimeout = 8 * time.Second
+	s3RequestTimeout        = 15 * time.Second
+	s3EnsureBucketTimeout   = 10 * time.Second
+)
+
 // S3Provider 使用 S3 兼容接口（MinIO/R2/AWS）实现对象存储能力。
 type S3Provider struct {
 	client *s3.Client
 	cfg    config.ObjectStorageConfig
 }
 
+func newS3HTTPClient() *http.Client {
+	transport := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   s3DialTimeout,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		TLSHandshakeTimeout:   s3TLSHandshakeTimeout,
+		ResponseHeaderTimeout: s3ResponseHeaderTimeout,
+		IdleConnTimeout:       60 * time.Second,
+	}
+	return &http.Client{
+		Timeout:   s3RequestTimeout,
+		Transport: transport,
+	}
+}
+
 // NewS3Provider 创建 S3 兼容 Provider。
 func NewS3Provider(cfg config.ObjectStorageConfig) (*S3Provider, error) {
 	endpoint := normalizeEndpoint(cfg.Endpoint, cfg.UseSSL)
-	region := strings.TrimSpace(cfg.Region)
-	if region == "" {
-		region = "auto"
-	}
+	region := cmp.Or(strings.TrimSpace(cfg.Region), "auto")
 
 	awsCfg := aws.Config{
 		Region:      region,
@@ -44,8 +70,10 @@ func NewS3Provider(cfg config.ObjectStorageConfig) (*S3Provider, error) {
 		awsCfg.BaseEndpoint = aws.String(endpoint)
 	}
 
+	httpClient := newS3HTTPClient()
 	client := s3.NewFromConfig(
 		awsCfg, func(o *s3.Options) {
+			o.HTTPClient = httpClient
 			o.UsePathStyle = cfg.ForcePathStyle || endpoint != ""
 			o.TracerProvider = smithyoteltracing.Adapt(telemetry.GetTracerProvider())
 			o.MeterProvider = smithyotelmetrics.Adapt(telemetry.GetMeterProvider())
@@ -56,7 +84,9 @@ func NewS3Provider(cfg config.ObjectStorageConfig) (*S3Provider, error) {
 		client: client,
 		cfg:    cfg,
 	}
-	if err := provider.ensureBucket(context.Background()); err != nil {
+	ensureCtx, cancel := context.WithTimeout(context.Background(), s3EnsureBucketTimeout)
+	defer cancel()
+	if err := provider.ensureBucket(ensureCtx); err != nil {
 		return nil, err
 	}
 	return provider, nil

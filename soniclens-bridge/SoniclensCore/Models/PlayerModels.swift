@@ -1,12 +1,124 @@
 import Foundation
 
-struct TrackLyricsResponse: Decodable {
+enum TrackLyricsStatus: String, Decodable, Equatable {
+    case ready
+    case pending
+    case notFound = "not_found"
+    case failed
+}
+
+struct TrackLyricsResponse: Decodable, Equatable {
     let lyrics: String
     let hasLRC: Bool
+    let status: TrackLyricsStatus
 
     enum CodingKeys: String, CodingKey {
         case lyrics
         case hasLRC = "has_lrc"
+        case status
+    }
+
+    init(lyrics: String, hasLRC: Bool, status: TrackLyricsStatus = .ready) {
+        self.lyrics = lyrics
+        self.hasLRC = hasLRC
+        self.status = status
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let lyrics = try container.decodeIfPresent(String.self, forKey: .lyrics) ?? ""
+        let hasLRC = try container.decodeIfPresent(Bool.self, forKey: .hasLRC) ?? false
+        let decodedStatus = try container.decodeIfPresent(TrackLyricsStatus.self, forKey: .status)
+        self.lyrics = lyrics
+        self.hasLRC = hasLRC
+        self.status = decodedStatus ?? (lyrics.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .notFound : .ready)
+    }
+}
+
+struct TrackLyricsUpdatedMessage: Decodable {
+    let type: String
+    let data: TrackLyricsUpdatePayload
+}
+
+struct TrackLyricsUpdatePayload: Decodable, Equatable {
+    let artist: String
+    let album: String
+    let track: String
+    let trackNumber: Int?
+    let discNumber: Int?
+    let status: TrackLyricsStatus
+    let lyrics: String?
+    let hasLRC: Bool
+    let source: String?
+    let error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case artist
+        case album
+        case track
+        case trackNumber = "track_number"
+        case discNumber = "disc_number"
+        case status
+        case lyrics
+        case hasLRC = "has_lrc"
+        case source
+        case error
+    }
+
+    init(
+        artist: String,
+        album: String,
+        track: String,
+        trackNumber: Int? = nil,
+        discNumber: Int? = nil,
+        status: TrackLyricsStatus,
+        lyrics: String? = nil,
+        hasLRC: Bool = false,
+        source: String? = nil,
+        error: String? = nil
+    ) {
+        self.artist = artist
+        self.album = album
+        self.track = track
+        self.trackNumber = trackNumber
+        self.discNumber = discNumber
+        self.status = status
+        self.lyrics = lyrics
+        self.hasLRC = hasLRC
+        self.source = source
+        self.error = error
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        artist = try container.decodeIfPresent(String.self, forKey: .artist) ?? ""
+        album = try container.decodeIfPresent(String.self, forKey: .album) ?? ""
+        track = try container.decodeIfPresent(String.self, forKey: .track) ?? ""
+        trackNumber = try container.decodeIfPresent(Int.self, forKey: .trackNumber)
+        discNumber = try container.decodeIfPresent(Int.self, forKey: .discNumber)
+        status = try container.decodeIfPresent(TrackLyricsStatus.self, forKey: .status) ?? .failed
+        lyrics = try container.decodeIfPresent(String.self, forKey: .lyrics)
+        hasLRC = try container.decodeIfPresent(Bool.self, forKey: .hasLRC) ?? false
+        source = try container.decodeIfPresent(String.self, forKey: .source)
+        error = try container.decodeIfPresent(String.self, forKey: .error)
+    }
+
+    func matches(artist: String, album: String?, track: String) -> Bool {
+        let lhsArtist = Self.normalizedComponent(self.artist)
+        let rhsArtist = Self.normalizedComponent(artist)
+        let lhsTrack = Self.normalizedComponent(self.track)
+        let rhsTrack = Self.normalizedComponent(track)
+        guard !lhsArtist.isEmpty, !lhsTrack.isEmpty,
+              lhsArtist == rhsArtist, lhsTrack == rhsTrack else {
+            return false
+        }
+        let lhsAlbum = Self.normalizedComponent(self.album)
+        let rhsAlbum = Self.normalizedComponent(album ?? "")
+        return lhsAlbum.isEmpty || rhsAlbum.isEmpty || lhsAlbum == rhsAlbum
+    }
+
+    private static func normalizedComponent(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 }
 
@@ -14,7 +126,37 @@ struct LyricLine: Identifiable {
     let id = UUID()
     let time: TimeInterval?
     let text: String
+    let secondaryText: String?
+    let endTime: TimeInterval?
     let isSectionLabel: Bool
+
+    init(
+        time: TimeInterval?,
+        text: String,
+        secondaryText: String? = nil,
+        endTime: TimeInterval? = nil,
+        isSectionLabel: Bool = false
+    ) {
+        self.time = time
+        self.text = text
+        self.secondaryText = secondaryText
+        self.endTime = endTime
+        self.isSectionLabel = isSectionLabel
+    }
+}
+
+/// 低频同步的歌词时间锚点，供当前行局部 TimelineView 插值驱动流光扫过与间奏动画。
+struct LyricTimelineAnchor: Equatable {
+    let baseTime: TimeInterval
+    let syncedAt: Date
+    let isPlaying: Bool
+
+    static let inactive = LyricTimelineAnchor(baseTime: 0, syncedAt: .distantPast, isPlaying: false)
+
+    func interpolatedTime(at date: Date = Date()) -> TimeInterval {
+        guard isPlaying else { return baseTime }
+        return baseTime + max(0, date.timeIntervalSince(syncedAt))
+    }
 }
 
 /// 播放静默状态，用于区分“仍在更新”“已暂停/已停止更新”和“无活动播放”。
@@ -135,7 +277,95 @@ enum LRCParser {
             }
         }
 
-        return result
+        return enrichTimedLyrics(result)
+    }
+
+    /// 对定时歌词执行稳定排序、同时间戳双语合并以及行结束时间推导。
+    private static func enrichTimedLyrics(_ rawLines: [LyricLine]) -> [LyricLine] {
+        guard !rawLines.isEmpty else { return [] }
+
+        // 仅重排带时间戳的行，保持无时间戳段落标记在原始相对上下文附近。
+        var indexedTimed: [(order: Int, line: LyricLine)] = []
+        var prefixUntimed: [LyricLine] = []
+        var suffixByTimedOrder: [Int: [LyricLine]] = [:]
+        var lastTimedOrder: Int?
+
+        for (order, line) in rawLines.enumerated() {
+            if line.time != nil {
+                indexedTimed.append((order: order, line: line))
+                lastTimedOrder = order
+            } else if let anchorOrder = lastTimedOrder {
+                suffixByTimedOrder[anchorOrder, default: []].append(line)
+            } else {
+                prefixUntimed.append(line)
+            }
+        }
+
+        let sortedTimed = indexedTimed.sorted { lhs, rhs in
+            let lt = lhs.line.time ?? 0
+            let rt = rhs.line.time ?? 0
+            if abs(lt - rt) < 0.0005 {
+                return lhs.order < rhs.order
+            }
+            return lt < rt
+        }
+
+        // 合并相邻同时间戳双语歌词（如原文 + 中文译文）。
+        var mergedTimed: [(order: Int, line: LyricLine)] = []
+        for entry in sortedTimed {
+            if let last = mergedTimed.last,
+               let prevTime = last.line.time,
+               let currTime = entry.line.time,
+               !last.line.isSectionLabel,
+               !entry.line.isSectionLabel,
+               abs(prevTime - currTime) < 0.05 {
+                let prevText = last.line.text
+                let currText = entry.line.text
+                if prevText.caseInsensitiveCompare(currText) == .orderedSame {
+                    continue
+                }
+                let combinedSecondary: String
+                if let existingSecondary = last.line.secondaryText, !existingSecondary.isEmpty {
+                    if existingSecondary.caseInsensitiveCompare(currText) == .orderedSame {
+                        continue
+                    }
+                    combinedSecondary = "\(existingSecondary)\n\(currText)"
+                } else {
+                    combinedSecondary = currText
+                }
+                mergedTimed[mergedTimed.count - 1].line = LyricLine(
+                    time: prevTime,
+                    text: prevText,
+                    secondaryText: combinedSecondary,
+                    endTime: nil,
+                    isSectionLabel: false
+                )
+                continue
+            }
+            mergedTimed.append(entry)
+        }
+
+        // 推导每条定时歌词的 endTime（下一条定时歌词开始时间）。
+        for idx in mergedTimed.indices {
+            let nextTime: TimeInterval? = idx + 1 < mergedTimed.count ? mergedTimed[idx + 1].line.time : nil
+            let current = mergedTimed[idx].line
+            mergedTimed[idx].line = LyricLine(
+                time: current.time,
+                text: current.text,
+                secondaryText: current.secondaryText,
+                endTime: nextTime,
+                isSectionLabel: current.isSectionLabel
+            )
+        }
+
+        var finalLines: [LyricLine] = prefixUntimed
+        for entry in mergedTimed {
+            finalLines.append(entry.line)
+            if let trailing = suffixByTimedOrder[entry.order] {
+                finalLines.append(contentsOf: trailing)
+            }
+        }
+        return finalLines
     }
 
     private static func containsTimedLyrics(_ raw: String) -> Bool {

@@ -5,6 +5,10 @@ import SwiftUI
 struct SoniclensBridgePhoneApp: App {
     @StateObject private var store = AppStore()
 
+    init() {
+        SonicImagePipeline.configureIfNeeded()
+    }
+
     var body: some Scene {
         WindowGroup {
             PhoneRootView()

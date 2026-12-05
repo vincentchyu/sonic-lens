@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"html/template"
 	"net/http"
 	"net/url"
@@ -596,7 +597,7 @@ func setupRouter(name string) *gin.Engine {
 		},
 	)
 
-	// 获取歌词数据（优先查库，没有则调用 lrcapi 等）
+	// 获取歌词数据（优先查库，未命中则单飞异步回源并在完成后通过 WebSocket 推送）
 	r.GET(
 		"/api/track-lyrics", redisCache(5*time.Minute), func(c *gin.Context) {
 			artist := c.Query("artist")
@@ -604,29 +605,61 @@ func setupRouter(name string) *gin.Engine {
 			track := c.Query("track")
 			trackNumber := parseInt8Query(c, "trackNumber")
 			discNumber := parseInt8Query(c, "discNumber")
+			force := strings.EqualFold(strings.TrimSpace(c.Query("force")), "true")
 
 			if artist == "" || track == "" {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "缺少必需参数 artist 和 track"})
 				return
 			}
 
-			lyricsData, err := insightService.GetLyrics(
-				c.Request.Context(), artist, album, track, trackNumber, discNumber,
+			result, err := insightService.GetLyricsAsync(
+				c.Request.Context(), artist, album, track, trackNumber, discNumber, force,
 			)
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 				return
 			}
 
-			lrcContent := lyricsData.LyricsOriginal
-			hasLRC := lyricsData.Synced
-
-			c.JSON(
-				http.StatusOK, gin.H{
-					"lyrics":  lrcContent,
-					"has_lrc": hasLRC,
-				},
-			)
+			switch result.Status {
+			case common.TrackLyricsStatusReady:
+				if force {
+					markSkipRedisCacheWrite(c)
+					c.Header("Cache-Control", "no-store")
+				}
+				lrcContent := ""
+				hasLRC := false
+				if result.Lyrics != nil {
+					lrcContent = result.Lyrics.LyricsOriginal
+					hasLRC = result.Lyrics.Synced
+				}
+				c.JSON(
+					http.StatusOK, gin.H{
+						"lyrics":  lrcContent,
+						"has_lrc": hasLRC,
+						"status":  result.Status,
+					},
+				)
+			case common.TrackLyricsStatusPending:
+				markSkipRedisCacheWrite(c)
+				c.Header("Cache-Control", "no-store")
+				c.JSON(
+					http.StatusAccepted, gin.H{
+						"lyrics":  "",
+						"has_lrc": false,
+						"status":  result.Status,
+					},
+				)
+			default:
+				markSkipRedisCacheWrite(c)
+				c.Header("Cache-Control", "no-store")
+				c.JSON(
+					http.StatusOK, gin.H{
+						"lyrics":  "",
+						"has_lrc": false,
+						"status":  result.Status,
+					},
+				)
+			}
 		},
 	)
 
@@ -2213,7 +2246,7 @@ func setupRouter(name string) *gin.Engine {
 
 			if err != nil {
 				log.Error(ctx, "Failed to set track favorite", zap.Error(err))
-				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to set track favorite"})
+				c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("设置收藏状态失败: %v", err)})
 				return
 			}
 
@@ -2256,7 +2289,12 @@ func setupRouter(name string) *gin.Engine {
 	// Health check endpoint
 	r.GET(
 		"/health", func(c *gin.Context) {
-			c.JSON(http.StatusOK, gin.H{"status": "ok"})
+			c.JSON(
+				http.StatusOK, gin.H{
+					"status":          "ok",
+					"scrobbler_async": scrobbler.GetAsyncHealthSnapshots(),
+				},
+			)
 		},
 	)
 

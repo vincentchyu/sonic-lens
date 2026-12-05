@@ -19,14 +19,21 @@ struct PadNowPlayingView: View {
     @State private var selectedTab: PadNowPlayingTab = .lyrics
     @State private var animate = false
     @State private var favoriteNoticeDismissTask: Task<Void, Never>?
+    @State private var displayNowPlaying: NowPlaying
 
     let nowPlaying: NowPlaying
     let onClose: () -> Void
 
+    init(nowPlaying: NowPlaying, onClose: @escaping () -> Void) {
+        self.nowPlaying = nowPlaying
+        self.onClose = onClose
+        _displayNowPlaying = State(initialValue: nowPlaying)
+    }
+
     var body: some View {
         GeometryReader { geo in
             let landscape = geo.size.width > geo.size.height
-            let current = currentNowPlaying
+            let current = displayNowPlaying
             let topInset = max(geo.safeAreaInsets.top + 10, 34)
 
             ZStack {
@@ -101,10 +108,9 @@ struct PadNowPlayingView: View {
                 VStack {
                     Spacer()
 
-                    PadNowPlayingProgressSection(
-                        currentTime: viewModel.currentTime,
-                        duration: TimeInterval(current.duration ?? 0),
-                        progress: progress
+                    PadNowPlayingLiveProgressSection(
+                        progressState: viewModel.progressState,
+                        duration: TimeInterval(current.duration ?? 0)
                     )
                     .padding(.horizontal, landscape ? 28 : 20)
                     .padding(.bottom, max(geo.safeAreaInsets.bottom, 12))
@@ -112,61 +118,69 @@ struct PadNowPlayingView: View {
             }
         }
         .ignoresSafeArea()
+        .background {
+            // 将高频 WS 心跳与进度同步隔离在零视觉桥接视图中
+            NowPlayingPlaybackSyncBridge(
+                fallbackReceivedAt: displayNowPlaying.receivedAt,
+                onSyncProgress: { position, positionMs, receivedAt in
+                    viewModel.syncProgress(
+                        position: position,
+                        positionMs: positionMs,
+                        receivedAt: receivedAt
+                    )
+                },
+                onDisplayChange: { updated in
+                    displayNowPlaying = updated
+                },
+                onClose: onClose
+            )
+        }
         .task {
             animate = true
+            if let latest = playbackStore.nowPlaying,
+               NowPlayingDisplaySnapshot(nowPlaying: latest) != NowPlayingDisplaySnapshot(nowPlaying: displayNowPlaying) {
+                displayNowPlaying = latest
+            }
             await refreshNowPlaying(forcePaletteRefresh: true)
         }
         .onChange(of: trackIdentity) { _, _ in
             Task { await refreshNowPlaying(forcePaletteRefresh: true) }
         }
-        .onChange(of: playbackStore.nowPlaying?.artwork) { _, artwork in
+        .onChange(of: displayNowPlaying.artwork) { _, artwork in
             Task { await updatePalette(for: artwork) }
-        }
-        .onChange(of: playbackSyncToken) { _, token in
-            viewModel.syncProgress(
-                position: token.position,
-                positionMs: token.positionMs,
-                receivedAt: token.receivedAt ?? nowPlaying.receivedAt
-            )
         }
         .onChange(of: favoriteActionStore.state) { _, state in
             handleFavoriteActionStateChange(state)
-        }
-        .onChange(of: playbackStore.hasActiveNowPlaying) { _, hasActive in
-            if !hasActive {
-                onClose()
-            }
         }
         .onDisappear {
             viewModel.stopProgress()
             favoriteNoticeDismissTask?.cancel()
             favoriteNoticeDismissTask = nil
         }
-    }
-
-    private var currentNowPlaying: NowPlaying {
-        playbackStore.nowPlaying ?? nowPlaying
+        .background(
+            Button("") {
+                toggleFavorite()
+            }
+            .keyboardShortcut(".", modifiers: [])
+            .opacity(0)
+            .allowsHitTesting(false)
+        )
     }
 
     private var trackIdentity: String {
-        let active = currentNowPlaying
-        return "\(active.artist)::\(active.album ?? "")::\(active.track)"
-    }
-
-    private var playbackSyncToken: PlaybackProgressSyncToken {
-        PlaybackProgressSyncToken(nowPlaying: playbackStore.nowPlaying)
+        "\(displayNowPlaying.artist)::\(displayNowPlaying.album ?? "")::\(displayNowPlaying.track)"
     }
 
     private var favoriteStatus: NowPlayingFavoriteStatus {
-        .init(projection: currentNowPlaying.favoriteProjection)
+        .init(projection: displayNowPlaying.favoriteProjection)
     }
 
     private var favoriteActionLoading: Bool {
-        favoriteActionStore.state.isLoading(matching: currentNowPlaying)
+        favoriteActionStore.state.isLoading(matching: displayNowPlaying)
     }
 
     private var favoriteActionNotice: FavoriteActionNotice? {
-        favoriteActionStore.state.notice(matching: currentNowPlaying)
+        favoriteActionStore.state.notice(matching: displayNowPlaying)
     }
 
     private var favoriteStatusTagText: String? {
@@ -186,36 +200,21 @@ struct PadNowPlayingView: View {
         case .partial:
             return .warning
         case .pending, .unfavoritePending:
-            return .loading
+            return .pending
         case .none:
             return nil
         }
     }
 
-    private var progress: Double {
-        let duration = TimeInterval(currentNowPlaying.duration ?? 0)
-        guard duration > 0 else { return 0 }
-        return min(viewModel.currentTime / duration, 1)
-    }
-
     private func toggleFavorite() {
-        guard favoriteStatus.allowsFavoriteAction else { return }
-        let active = currentNowPlaying
         Task {
-            await store.setFavorite(
-                artist: active.artist,
-                album: active.album,
-                track: active.track,
-                trackNumber: active.trackNumber,
-                discNumber: active.discNumber,
-                favorite: true
-            )
+            await store.favoriteActiveNowPlaying()
         }
     }
 
     private func refreshNowPlaying(forcePaletteRefresh: Bool) async {
         guard let server = store.currentServer else { return }
-        let active = currentNowPlaying
+        let active = displayNowPlaying
 
         viewModel.startProgress(
             position: active.position,
@@ -224,7 +223,12 @@ struct PadNowPlayingView: View {
         )
         await Task.yield()
 
-        await viewModel.load(
+        let shouldUpdatePalette = forcePaletteRefresh || lastArtworkURL != active.artwork
+        if shouldUpdatePalette {
+            lastArtworkURL = active.artwork
+        }
+
+        async let payloadTask: Void = viewModel.load(
             using: server,
             artist: active.artist,
             album: active.album,
@@ -233,9 +237,10 @@ struct PadNowPlayingView: View {
             discNumber: active.discNumber
         )
 
-        guard forcePaletteRefresh || lastArtworkURL != active.artwork else { return }
-        lastArtworkURL = active.artwork
-        await updatePalette(for: active.artwork)
+        if shouldUpdatePalette {
+            await updatePalette(for: active.artwork)
+        }
+        await payloadTask
     }
 
     private func updatePalette(for artworkURL: String?) async {
@@ -257,7 +262,7 @@ struct PadNowPlayingView: View {
         favoriteNoticeDismissTask?.cancel()
         favoriteNoticeDismissTask = nil
 
-        guard state.notice(matching: currentNowPlaying) != nil else { return }
+        guard state.notice(matching: displayNowPlaying) != nil else { return }
         favoriteNoticeDismissTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             guard !Task.isCancelled else { return }
@@ -282,18 +287,59 @@ private struct PadNowPlayingTopBar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 14) {
-                HStack(spacing: 10) {
-                    Text("正在播放")
-                        .font(.system(size: 28, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
+            ZStack(alignment: .center) {
+                HStack(spacing: 12) {
+                    HStack(spacing: 10) {
+                        Text("正在播放")
+                            .font(.system(size: 28, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white)
 
-                    if let statusBannerText {
-                        PlaybackStatusBanner(text: statusBannerText)
+                        if let statusBannerText {
+                            PlaybackStatusBanner(text: statusBannerText)
+                        }
+                    }
+
+                    Spacer(minLength: 16)
+
+                    HStack(spacing: 12) {
+                        Button(action: {
+                            withAnimation(.easeInOut(duration: 0.16)) {
+                                lyricsFollowMode.toggle()
+                            }
+                        }) {
+                            Label(lyricsFollowMode ? "跟随播放" : "自由浏览", systemImage: lyricsFollowMode ? "dot.radiowaves.left.and.right" : "hand.draw")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                                .background(Color.white.opacity(0.12), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+
+                        NowPlayingFavoriteButton(
+                            status: favoriteStatus,
+                            isLoading: favoriteActionLoading,
+                            action: onFavorite
+                        )
+
+                        Button(action: onClose) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 16, weight: .bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 40, height: 40)
+                                .background {
+                                    if performanceModeEnabled {
+                                        Circle()
+                                            .fill(SonicTheme.card.opacity(0.92))
+                                    } else {
+                                        Circle()
+                                            .fill(.ultraThinMaterial)
+                                    }
+                                }
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
-
-                Spacer()
 
                 Picker("", selection: $selectedTab) {
                     ForEach(PadNowPlayingTab.allCases, id: \.self) { tab in
@@ -301,44 +347,7 @@ private struct PadNowPlayingTopBar: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(maxWidth: 220)
-
-                Button(action: {
-                    withAnimation(.easeInOut(duration: 0.16)) {
-                        lyricsFollowMode.toggle()
-                    }
-                }) {
-                    Label(lyricsFollowMode ? "跟随播放" : "自由浏览", systemImage: lyricsFollowMode ? "dot.radiowaves.left.and.right" : "hand.draw")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(Color.white.opacity(0.12), in: Capsule())
-                }
-                .buttonStyle(.plain)
-
-                NowPlayingFavoriteButton(
-                    status: favoriteStatus,
-                    isLoading: favoriteActionLoading,
-                    action: onFavorite
-                )
-
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 40, height: 40)
-                        .background {
-                            if performanceModeEnabled {
-                                Circle()
-                                    .fill(SonicTheme.card.opacity(0.92))
-                            } else {
-                                Circle()
-                                    .fill(.ultraThinMaterial)
-                            }
-                        }
-                }
-                .buttonStyle(.plain)
+                .frame(maxWidth: 168)
             }
 
             if let favoriteActionNotice {
@@ -412,7 +421,14 @@ private struct PadNowPlayingContentColumn: View {
                     lines: viewModel.lyricLines,
                     currentLineID: viewModel.currentLineID,
                     highlightedIndex: viewModel.currentLineIndex,
-                    followMode: $lyricsFollowMode
+                    followMode: $lyricsFollowMode,
+                    style: .immersiveMain,
+                    timelineAnchor: viewModel.lyricTimelineAnchor,
+                    isLoading: viewModel.isLoadingLyrics,
+                    onUserScroll: {
+                        guard lyricsFollowMode else { return }
+                        lyricsFollowMode = false
+                    }
                 )
                 .frame(maxWidth: .infinity, minHeight: 560)
                 .frame(maxHeight: .infinity, alignment: .center)
@@ -447,6 +463,25 @@ private struct PadNowPlayingInsightPanel: View {
                 startPoint: .top,
                 endPoint: .bottom
             )
+        )
+    }
+}
+
+/// 隔离高频 `currentTime` 订阅，避免 Pad 播放页全量重建。
+private struct PadNowPlayingLiveProgressSection: View {
+    let progressState: PlayerProgressState
+    let duration: TimeInterval
+
+    private var progress: Double {
+        guard duration > 0 else { return 0 }
+        return min(max(progressState.currentTime / duration, 0), 1)
+    }
+
+    var body: some View {
+        PadNowPlayingProgressSection(
+            currentTime: progressState.currentTime,
+            duration: duration,
+            progress: progress
         )
     }
 }

@@ -89,7 +89,7 @@ func Init(
 			)
 
 			appleMusicChecker = NewBasePlayerChecker(
-				&AppleMusicPlayerController{},
+				NewAppleMusicPlayerController(),
 				common.PlayerAppleMusic,
 				&pushCount,
 				&atomicPlaying,
@@ -149,4 +149,15 @@ func GetCurrentPlayingTrack(source common.PlayerType) (*websocket.WsInfo, bool) 
 		return nil, false
 	}
 	return trackInfo, true
+}
+
+// GetAsyncHealthSnapshots 返回已注册播放器检查器的异步副作用通道健康快照。
+func GetAsyncHealthSnapshots() map[common.PlayerType]PlayerAsyncHealthSnapshot {
+	snapshots := make(map[common.PlayerType]PlayerAsyncHealthSnapshot, len(playerCheckers))
+	for playerType, checker := range playerCheckers {
+		if baseChecker, ok := checker.(*BasePlayerChecker); ok && baseChecker != nil {
+			snapshots[playerType] = baseChecker.GetAsyncHealthSnapshot()
+		}
+	}
+	return snapshots
 }

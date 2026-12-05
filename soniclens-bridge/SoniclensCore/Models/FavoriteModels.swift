@@ -64,6 +64,16 @@ struct TrackFavoriteProjection: Equatable {
         favoriteState.isPending || appleMusicState.isPending || lastfmState.isPending
     }
 
+    /// 当前是否允许发起“收藏 / 补全双平台收藏”动作。
+    var allowsFavoriteAction: Bool {
+        switch favoriteState {
+        case .favoritePending, .unfavoritePending:
+            return false
+        case .favorited, .notFavorited:
+            return !(appleMusic && lastfm)
+        }
+    }
+
     private static func aggregate(
         appleMusicState: TrackFavoriteState,
         lastfmState: TrackFavoriteState

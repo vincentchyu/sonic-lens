@@ -12,7 +12,7 @@ final class AppStoreFavoriteActionTests: XCTestCase {
             await withCheckedContinuation { continuation in
                 resumeContinuation = continuation
             }
-            return makeSuccessResponse()
+            return self.makeSuccessResponse()
         }
         store.currentServer = makeServer()
 
@@ -47,7 +47,7 @@ final class AppStoreFavoriteActionTests: XCTestCase {
         var capturedRequest: FavoriteRequest?
         let store = makeStore { _, request in
             capturedRequest = request
-            return makeSuccessResponse()
+            return self.makeSuccessResponse()
         }
         store.currentServer = makeServer()
 
@@ -117,6 +117,123 @@ final class AppStoreFavoriteActionTests: XCTestCase {
             trackNumber: 1,
             discNumber: 1
         ))
+    }
+
+    func testFavoriteActiveNowPlayingSkipsWhenInactiveOrAlreadyFavorited() async {
+        var requestCount = 0
+        let store = makeStore { _, _ in
+            requestCount += 1
+            return self.makeSuccessResponse()
+        }
+        store.currentServer = makeServer()
+
+        let emptyOutcome = await store.favoriteActiveNowPlaying()
+        XCTAssertEqual(emptyOutcome, .noActiveNowPlaying)
+        XCTAssertEqual(requestCount, 0)
+
+        store.playbackStore.update(
+            nowPlaying: makeNowPlaying(
+                appleMusic: false,
+                lastfm: false,
+                receivedAt: Date().addingTimeInterval(-NowPlaying.inactiveTimeout - 1)
+            ),
+            source: "Apple Music"
+        )
+        let staleOutcome = await store.favoriteActiveNowPlaying()
+        XCTAssertEqual(staleOutcome, .noActiveNowPlaying)
+        XCTAssertEqual(requestCount, 0)
+
+        store.playbackStore.update(
+            nowPlaying: makeNowPlaying(appleMusic: true, lastfm: true),
+            source: "Apple Music"
+        )
+        let fullOutcome = await store.favoriteActiveNowPlaying()
+        XCTAssertEqual(fullOutcome, .alreadyFavorited)
+        XCTAssertEqual(requestCount, 0)
+
+        store.playbackStore.update(
+            nowPlaying: makeNowPlaying(appleMusic: false, lastfm: false, favoriteState: .favoritePending),
+            source: "Apple Music"
+        )
+        let pendingOutcome = await store.favoriteActiveNowPlaying()
+        XCTAssertEqual(pendingOutcome, .pendingSync)
+        XCTAssertEqual(requestCount, 0)
+    }
+
+    func testFavoriteActiveNowPlayingTriggersForActiveUnfavoritedOrPartialTrack() async {
+        var capturedRequests: [FavoriteRequest] = []
+        let store = makeStore { _, request in
+            capturedRequests.append(request)
+            return self.makeSuccessResponse()
+        }
+        store.currentServer = makeServer()
+        store.playbackStore.update(
+            nowPlaying: makeNowPlaying(appleMusic: true, lastfm: false),
+            source: "Last.fm"
+        )
+
+        let outcome = await store.favoriteActiveNowPlaying()
+        XCTAssertEqual(outcome, .triggered)
+        XCTAssertEqual(capturedRequests.count, 1)
+        XCTAssertEqual(capturedRequests.first?.track, "Owner of a Lonely Heart")
+        XCTAssertEqual(capturedRequests.first?.source, "Last.fm")
+        XCTAssertEqual(capturedRequests.first?.favorite, true)
+        XCTAssertTrue(store.playbackStore.nowPlaying?.isLastFmFav ?? false)
+    }
+
+    func testSetFavoriteHTTPErrorExtractsServerMessageInsteadOfNSURLError1011() async {
+        let errorJSON = #"{"error":"设置收藏状态失败: LastfmError[33]: Pro Required"}"#
+        let extracted = APIClient.extractServerErrorMessage(from: Data(errorJSON.utf8))
+        XCTAssertEqual(extracted, "设置收藏状态失败: LastfmError[33]: Pro Required")
+
+        let store = makeStore { _, _ in
+            throw APIError.httpError(statusCode: 500, message: extracted)
+        }
+        store.currentServer = makeServer()
+
+        await store.setFavorite(
+            artist: "OneRepublic",
+            album: "Native",
+            track: "Counting Stars",
+            trackNumber: 1,
+            discNumber: 1,
+            favorite: true,
+            source: "Apple Music"
+        )
+
+        guard case let .failure(_, message) = store.favoriteActionStore.state else {
+            XCTFail("应该进入 failure 状态")
+            return
+        }
+        XCTAssertEqual(message, "收藏失败：设置收藏状态失败: LastfmError[33]: Pro Required")
+    }
+
+    private func makeNowPlaying(
+        appleMusic: Bool,
+        lastfm: Bool,
+        favoriteState: TrackFavoriteState? = nil,
+        receivedAt: Date = Date()
+    ) -> NowPlaying {
+        NowPlaying(
+            artist: "Yes",
+            album: "90125 (Deluxe Edition)",
+            albumSubtitle: "Deluxe Edition",
+            track: "Owner of a Lonely Heart",
+            duration: 269,
+            position: 30,
+            positionMs: 30_000,
+            sampleRate: 44100,
+            artwork: nil,
+            isAppleMusicFav: appleMusic,
+            isLastFmFav: lastfm,
+            appleMusicState: appleMusic ? .favorited : .notFavorited,
+            lastfmState: lastfm ? .favorited : .notFavorited,
+            favoriteState: favoriteState,
+            trackNumber: 1,
+            discNumber: 1,
+            genre: "Rock",
+            receivedAt: receivedAt
+        )
     }
 
     private func makeStore(

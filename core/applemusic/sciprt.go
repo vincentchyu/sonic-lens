@@ -22,6 +22,11 @@ import (
 	"github.com/vincentchyu/sonic-lens/internal/model"
 )
 
+const defaultAppleScriptTimeout = 3 * time.Second
+
+// runAppleScriptFn 允许单元测试替身替换底层 osascript 执行逻辑。
+var runAppleScriptFn = runOSAScript
+
 const appleSciprtGetNowPlayingTrackInfo = `-- 安全 JSON 值转换
 on safeJSONValue(v)
 	try
@@ -82,54 +87,15 @@ tell application "Music"
 				set json to json & "\"playerPosition\":\"" & my safeJSONValue(player position) & "\","
 				set json to json & "\"databaseID\":\"" & my safeJSONValue(database ID of t) & "\","
 				set json to json & "\"composer\":\"" & my safeJSONValue(composer of t) & "\","
-				set json to json & "\"albumDisliked\":\"" & my safeJSONValue(album disliked of t) & "\","
-				set json to json & "\"albumFavorited\":\"" & my safeJSONValue(album favorited of t) & "\","
-				set json to json & "\"albumRating\":\"" & my safeJSONValue(album rating of t) & "\","
-				set json to json & "\"bitRate\":\"" & my safeJSONValue(bit rate of t) & "\","
-				set json to json & "\"bookmark\":\"" & my safeJSONValue(bookmark of t) & "\","
-				set json to json & "\"bpm\":\"" & my safeJSONValue(bpm of t) & "\","
-				set json to json & "\"category\":\"" & my safeJSONValue(category of t) & "\","
-				set json to json & "\"comment\":\"" & my safeJSONValue(comment of t) & "\","
-				set json to json & "\"compilation\":\"" & my safeJSONValue(compilation of t) & "\","
-				set json to json & "\"dateAdded\":\"" & my safeJSONValue(date added of t) & "\","
-				set json to json & "\"description\":\"" & my safeJSONValue(description of t) & "\","
 				set json to json & "\"discCount\":\"" & my safeJSONValue(disc count of t) & "\","
 				set json to json & "\"discNumber\":\"" & my safeJSONValue(disc number of t) & "\","
-				set json to json & "\"disliked\":\"" & my safeJSONValue(disliked of t) & "\","
-				set json to json & "\"enabled\":\"" & my safeJSONValue(enabled of t) & "\","
-				set json to json & "\"EQ\":\"" & my safeJSONValue(EQ of t) & "\","
-				set json to json & "\"finish\":\"" & my safeJSONValue(finish of t) & "\","
-				set json to json & "\"gapless\":\"" & my safeJSONValue(gapless of t) & "\","
 				set json to json & "\"genre\":\"" & my safeJSONValue(genre of t) & "\","
-				set json to json & "\"grouping\":\"" & my safeJSONValue(grouping of t) & "\","
 				set json to json & "\"kind\":\"" & my safeJSONValue(kind of t) & "\","
-				set json to json & "\"longDescription\":\"" & my safeJSONValue(long description of t) & "\","
 				set json to json & "\"favorited\":\"" & my safeJSONValue(favorited of t) & "\","
-				set json to json & "\"lyrics\":\"" & my safeJSONValue(lyrics of t) & "\","
-				set json to json & "\"modificationDate\":\"" & my safeJSONValue(modification date of t) & "\","
-				set json to json & "\"movement\":\"" & my safeJSONValue(movement of t) & "\","
-				set json to json & "\"movementCount\":\"" & my safeJSONValue(movement count of t) & "\","
-				set json to json & "\"movementNumber\":\"" & my safeJSONValue(movement number of t) & "\","
-				set json to json & "\"playedCount\":\"" & my safeJSONValue(played count of t) & "\","
-				set json to json & "\"playedDate\":\"" & my safeJSONValue(played date of t) & "\","
-				set json to json & "\"rating\":\"" & my safeJSONValue(rating of t) & "\","
 				set json to json & "\"releaseDate\":\"" & my safeJSONValue(release date of t) & "\","
 				set json to json & "\"sampleRate\":\"" & my safeJSONValue(sample rate of t) & "\","
-				set json to json & "\"shufflable\":\"" & my safeJSONValue(shufflable of t) & "\","
-				set json to json & "\"skippedCount\":\"" & my safeJSONValue(skipped count of t) & "\","
-				set json to json & "\"skippedDate\":\"" & my safeJSONValue(skipped date of t) & "\","
-				set json to json & "\"sortAlbum\":\"" & my safeJSONValue(sort album of t) & "\","
-				set json to json & "\"sortArtist\":\"" & my safeJSONValue(sort artist of t) & "\","
-				set json to json & "\"sortAlbumArtist\":\"" & my safeJSONValue(sort album artist of t) & "\","
-				set json to json & "\"sortName\":\"" & my safeJSONValue(sort name of t) & "\","
-				set json to json & "\"sortComposer\":\"" & my safeJSONValue(sort composer of t) & "\","
-				set json to json & "\"size\":\"" & my safeJSONValue(size of t) & "\","
-				set json to json & "\"start\":\"" & my safeJSONValue(start of t) & "\","
 				set json to json & "\"trackCount\":\"" & my safeJSONValue(track count of t) & "\","
 				set json to json & "\"trackNumber\":\"" & my safeJSONValue(track number of t) & "\","
-				set json to json & "\"unplayed\":\"" & my safeJSONValue(unplayed of t) & "\","
-				set json to json & "\"volumeAdjustment\":\"" & my safeJSONValue(volume adjustment of t) & "\","
-				set json to json & "\"work\":\"" & my safeJSONValue(work of t) & "\","
 				set json to json & "\"year\":\"" & my safeJSONValue(year of t) & "\""
 				
 				set json to json & "}"
@@ -231,6 +197,7 @@ type (
 	}
 
 	tmp struct {
+		Error            string `json:"error"`
 		Name             string `json:"name"`
 		Album            string `json:"album"`
 		Artist           string `json:"artist"`
@@ -312,24 +279,14 @@ func (ti *TrackInfo) ToTrackMetadata() model.TrackMetadata {
 }
 
 func IsRunning(ctx context.Context) bool {
-	tell, err := applesciprt.Tell(
-		ctx,
-		common.AppSystemEvents, fmt.Sprintf(
-			`set listApplicationProcessNames to name of every application process
-			if listApplicationProcessNames contains "%s" then
-				set APPLE_MUSIC_RUNNING_STATE to "true"
-			else
-				set APPLE_MUSIC_RUNNING_STATE to "false"
-			end if`, "Music",
-		),
-	)
+	tell, err := run(ctx, `application "Music" is running`)
 	if err != nil {
 		return false
 	}
 
-	parseBool, err := strconv.ParseBool(tell)
+	parseBool, err := strconv.ParseBool(strings.TrimSpace(tell))
 	if err != nil {
-		alog.Warn(ctx, "err:", zap.Error(err))
+		alog.Warn(ctx, "解析 Music 运行状态失败", zap.Error(err))
 		return false
 	}
 	return parseBool
@@ -338,18 +295,18 @@ func IsRunning(ctx context.Context) bool {
 // GetState 使用 AppleScript 从 Apple Music 应用获取当前播放器状态。
 // 返回播放器状态（common.PlayerState）以及过程中遇到的任何错误。
 func GetState(ctx context.Context) (playerState common.PlayerState, err error) {
-	result, err := applesciprt.Tell(ctx, "Music", `set musicState to get player state`)
+	result, err := run(ctx, `tell application "Music" to return (player state as string)`)
 	if err != nil {
-		alog.Warn(ctx, "err:", zap.Error(err))
+		alog.Warn(ctx, "获取 Apple Music 播放状态失败", zap.Error(err))
 		return "", err
 	}
-	switch result {
+	switch strings.TrimSpace(result) {
 	case "playing":
 		return common.PlayerStatePlaying, nil
 	case "paused":
 		return common.PlayerStatePaused, nil
 	default:
-		return common.PlayerState(result), nil
+		return common.PlayerState(strings.TrimSpace(result)), nil
 	}
 }
 
@@ -639,36 +596,32 @@ func GetNowPlayingTrackInfo(ctx context.Context) *TrackInfo {
 }
 
 func GetNowPlayingTrackInfoV2(ctx context.Context) *TrackInfo {
-	// 首先检查是否正在播放
-	state, err := GetState(ctx)
-	if err != nil || state != common.PlayerStatePlaying {
-		// 如果没有播放或获取状态出错，返回nil
-		return nil
-	}
-
-	// 使用更简洁的AppleScript代码获取所有相关信息
+	// 单次 AppleScript 内直接守卫 playing 状态并采集轻量字段，避免重复 GetState 往返
 	tell, err := run(ctx, appleSciprtGetNowPlayingTrackInfo)
 	if err != nil {
-		alog.Warn(ctx, "AppleScript runtime error:", zap.String("response", tell))
+		alog.Warn(ctx, "AppleScript 执行失败", zap.Error(err), zap.String("response", tell))
 		return nil
 	}
 
 	// 检查是否有错误
 	if strings.HasPrefix(tell, "error:") {
-		alog.Warn(ctx, "AppleScript runtime error:", zap.String("response", tell))
+		alog.Warn(ctx, "AppleScript 运行时返回错误", zap.String("response", tell))
 		return nil
 	}
 
 	// 如果没有返回数据，说明没有播放曲目
-	if tell == "" {
+	if strings.TrimSpace(tell) == "" {
 		return nil
 	}
 
-	// 解析AppleScript返回的记录格式数据
-	// 格式类似于: {name:Song Title, album:Album Name, artist:Artist Name, ...}
+	// 解析AppleScript返回的JSON格式数据
 	tmp, err := parseTrackInfo(tell)
 	if err != nil {
-		alog.Warn(ctx, "AppleScript parse error:", zap.String("response", tell))
+		alog.Warn(ctx, "AppleScript 返回数据解析失败", zap.Error(err), zap.String("response", tell))
+		return nil
+	}
+	if tmp.Error != "" {
+		alog.Warn(ctx, "AppleScript 脚本内部返回错误", zap.String("error", tmp.Error))
 		return nil
 	}
 	trackInfo := convertTmpToTrackBase(tmp)
@@ -722,9 +675,9 @@ func parseTrackInfo(output string) (*tmp, error) {
 	return &info, nil
 }
 
-// Build the AppleScript command from a set of optional parameters, return the output
+// run 在带链路追踪和超时保护的上下文中执行 AppleScript。
 func run(ctx context.Context, command string) (string, error) {
-	_, span := telemetry.StartSpanForTracerName(
+	spanCtx, span := telemetry.StartSpanForTracerName(
 		ctx,
 		"sonic-lens/core/applemusic",
 		"applemusic.run_osascript",
@@ -737,14 +690,31 @@ func run(ctx context.Context, command string) (string, error) {
 	)
 	defer span.End()
 
-	cmd := exec.Command("osascript", "-e", command)
-	output, err := cmd.CombinedOutput()
-	prettyOutput := strings.Replace(string(output), "\n", "", -1)
-
-	// Ignore errors from the user hitting the cancel button
-	if err != nil && strings.Index(string(output), "User canceled.") < 0 {
+	prettyOutput, err := runAppleScriptFn(spanCtx, command)
+	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
+		return "", err
+	}
+
+	return prettyOutput, nil
+}
+
+func runOSAScript(ctx context.Context, command string) (string, error) {
+	runCtx := ctx
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		runCtx, cancel = context.WithTimeout(ctx, defaultAppleScriptTimeout)
+		defer cancel()
+	}
+
+	cmd := exec.CommandContext(runCtx, "osascript", "-e", command)
+	cmd.WaitDelay = 500 * time.Millisecond
+	output, err := cmd.CombinedOutput()
+	prettyOutput := strings.TrimSpace(strings.ReplaceAll(string(output), "\n", ""))
+
+	// 忽略用户取消弹窗触发的报错
+	if err != nil && !strings.Contains(string(output), "User canceled.") {
 		return "", errors.New(err.Error() + ": " + prettyOutput + " (" + command + ")")
 	}
 

@@ -1,5 +1,46 @@
 # 记忆索引
 
+## 2026-12-03
+
+- **日期**: 2026-12-03
+    - **聚合摘要**: 彻底根治 Cloudflare D1 每日 `100,000 rows_written` 写入超限事故并落地安全维护 CLI：
+        1. 修复 `getLastSyncTime` 吞错返回零时间及错误降级全量扫描的致命 Bug，新增 `resolveSyncWatermark` 强校验、查询退避重试与 `checkIncrementalLimit`（单表 2000 行）熔断器；
+        2. 全量表改用 `INSERT ... ON CONFLICT(...) DO UPDATE`（附 `WHERE` 守卫实现 0 写跳过），为 `track_play_records` 引入本地 `id` 幂等主键，精简 12 个冗余死索引并引入局部索引 `idx_play_records_unscrobbled`，优化启动探测为 0 写入（规避 `cfd1` 空结果集 panic）；
+        3. 加固 `d1_scheduler.go` 客户端自愈与日限额长退避（次日 `00:05 UTC` 自动恢复），并新增 `sonic-lens d1-maintain`（默认只读审计，支持清理死索引、分批去重与 1:1 主键重建）。
+    - **特性清单**: [feature_manifest.md](./memory/2026-12-03/feature_manifest.md)
+
+## 2026-11-30
+
+- **日期**: 2026-11-30
+    - **聚合摘要**: macOS「正在播放」全屏与宽屏自适应流体剧场（Fluid Stage）重构落地：
+        1. 新增纯值布局引擎 `NowPlayingStageLayout`（`compactDual` / `wideTheaterDual` / `wideTheaterTriple` / `wideInsightFocus`），打破 `1240pt` 宽度锁死并按阅读舒适宽度与分辨率弹性缩放；
+        2. 统一视觉语言为纯净画框封面 + 单行元数据细条 `NowPlayingMetadataStrip` + 左舞台垂直光学居中与高频隔离内嵌进度条 `NowPlayingStageLiveProgressBar`，移除“沉浸模式”占位文案；
+        3. 宽屏有音眸自动展开右侧伴读栏 `MacNowPlayingTheaterInsightColumn`（`Cmd + I` 自由开合、`.theaterCompanion` 专属排版），无歌词自动聚焦宽幅音眸，窄窗音眸态辅助歌词顶部保留迷你封面曲目头；原生全屏独享 `QuietChromeActivityObserver` 3.5s 静默隐退，保持 iPadOS / iOS 零回归。
+    - **特性清单**: [feature_manifest.md](./memory/2026-11-30/feature_manifest.md)
+
+## 2026-11-25
+
+- **日期**: 2026-11-25
+    - **聚合摘要**: 歌词加载全面升级为“异步单飞抓取 + WebSocket `track_lyrics_updated` 实时推送 + 兜底 GET 对账”全链路闭环：
+        1. 后端新增 `TrackLyricsFetchStatus`、`core/websocket.BroadcastTrackLyricsUpdate` 与 `insight.GetLyricsAsync` 单飞调度器（45s 超时、60s 负缓存、`force=true` 穿透），并修复 `api/cache_middleware.go` 非可缓存状态码（如 `202 Accepted`）透传写出；
+        2. 客户端 `SoniclensCore`、`PlayerViewModel`、`TrackDetailViewModel` 与 Web `lyrics_live.html` 全面消费 `pending` 态与 `track_lyrics_updated` 实时回填渲染，消除首次抓取超时卡死“暂无歌词”问题；
+        3. `applemusic-helper` 全仓统一更名为 `sonic-applemusic-helper`。
+    - **特性清单**: [feature_manifest.md](./memory/2026-11-25/feature_manifest.md)
+
+## 2026-11-24
+
+- **日期**: 2026-11-24
+    - **聚合摘要**: Apple Music 采集架构升级为 Swift 原生常驻事件驱动 Helper（`NSDistributedNotificationCenter` + `ScriptingBridge` + NDJSON）与客户端播放态/歌词超时治理闭环：
+        1. 新增 `tools/sonic-applemusic-helper/main.swift` 常驻 Helper 与 `core/applemusic/helper_client.go` 托管客户端，实现切歌/起播/暂停毫秒级推送、原生强类型 JSON/ISO8601 输出、45s 看门狗、指数退避重启及无感降级至超时可控的轻量 AppleScript 采集（补全 `kind` 字段），并在 `/health` 暴露 `collector` 状态；
+        2. 修复客户端在拉歌词较慢或轮询抖动时的误判暂停与卡底色问题：放宽 `NowPlaying` 判停阈值（12s/25s）、隔离 `/api/track-lyrics`（15s 超时）与 `/api/track-insight`、修复 `.pausedStale` 恢复重锚、区分“正在加载歌词…”状态并三端并发提取封面氛围色。
+    - **特性清单**: [feature_manifest.md](./memory/2026-11-24/feature_manifest.md)
+
+## 2026-11-22
+
+- **日期**: 2026-11-22
+    - **聚合摘要**: 后端“正在播放” WebSocket 通知与业务副作用彻底解耦（第一、二阶段完整闭环）：`BasePlayerChecker` 热路径纯本地直推 + 4 条独立异步通道（封面/收藏/UpdateNowPlaying/Scrobble）+ `sessionSeq` 防陈旧补推；`HandleTrackPlaybackThreshold` 先落本地 `track_play_records` 再推 Last.fm 回写；`core/websocket` 升级 Per-Client Write Pump 与慢连接剔除；`core/objectstorage` 注入 HTTP 超时；`core/lastfm` 自研可控超时 HTTP 客户端无感替换 `shkh/lastfm-go`（支持 `ctx` 取消、连接复用、结构化错误与重试、批量 Scrobble 与 OTel 链路）；`/health` 暴露 `scrobbler_async` 健康快照。
+    - **特性清单**: [feature_manifest.md](./memory/2026-11-22/feature_manifest.md)
+
 ## 2026-11-21
 
 - **日期**: 2026-11-21

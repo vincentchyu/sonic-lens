@@ -1,5 +1,8 @@
 import Foundation
 import OSLog
+#if os(iOS)
+import UIKit
+#endif
 
 @MainActor
 final class InsightAnalysisCoordinator: ObservableObject {
@@ -14,6 +17,16 @@ final class InsightAnalysisCoordinator: ObservableObject {
     #if os(iOS)
     private let liveActivityManager = InsightLiveActivityManager()
     #endif
+
+    private static var currentClientPlatform: String {
+        #if os(macOS)
+        return "macos"
+        #elseif os(iOS)
+        return UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone"
+        #else
+        return "unknown"
+        #endif
+    }
 
     init() {
         restorePersistedState()
@@ -57,7 +70,7 @@ final class InsightAnalysisCoordinator: ObservableObject {
             albumID: nil,
             provider: provider,
             model: model,
-            clientPlatform: "iphone"
+            clientPlatform: Self.currentClientPlatform
         )
         let response: InsightJobResponse = try await APIClient(baseURL: server.baseURL).postJSON(path: APIPath.insightJobs, body: request)
         let route = InsightAnalysisRouteSnapshot.track(jobID: response.job.id, track: track, artworkDescriptor: artworkResource)
@@ -90,7 +103,7 @@ final class InsightAnalysisCoordinator: ObservableObject {
             albumID: albumID,
             provider: provider,
             model: model,
-            clientPlatform: "iphone"
+            clientPlatform: Self.currentClientPlatform
         )
         let response: InsightJobResponse = try await APIClient(baseURL: server.baseURL).postJSON(path: APIPath.insightJobs, body: request)
         let route = InsightAnalysisRouteSnapshot.album(jobID: response.job.id, albumID: albumID, artworkDescriptor: artworkResource)

@@ -1592,6 +1592,34 @@ struct InsightRenderStyle {
         plainBlockBorder: .clear
     )
 
+    static let theaterCompanion = InsightRenderStyle(
+        sectionSpacing: 14,
+        blockSpacing: 16,
+        blockPadding: 14,
+        innerSpacing: 10,
+        rowSpacing: 8,
+        stacksTaggedRows: true,
+        wrapBlocksInCards: false,
+        showProviderLine: true,
+        simplifiedCards: true,
+        translationUsesItalic: false,
+        providerFont: .system(size: 12, weight: .medium),
+        blockTitleFont: .system(size: 16, weight: .bold, design: .rounded),
+        sectionTitleFont: .system(size: 13.5, weight: .semibold),
+        bodyFont: .system(size: 15, weight: .regular),
+        originalFont: .system(size: 14.5, weight: .medium),
+        translationFont: .system(size: 13.5, weight: .regular),
+        explainFont: .system(size: 15.5, weight: .semibold),
+        textColor: .white.opacity(0.94),
+        secondaryTextColor: .white.opacity(0.72),
+        originalColor: .white.opacity(0.86),
+        translationColor: .white.opacity(0.60),
+        explainColor: .white.opacity(0.95),
+        explainBackground: Color.white.opacity(0.05),
+        plainBlockBackground: .clear,
+        plainBlockBorder: .clear
+    )
+
     static let phoneCompact = InsightRenderStyle(
         sectionSpacing: 14,
         blockSpacing: 12,
@@ -1647,6 +1675,36 @@ struct InsightRenderStyle {
         plainBlockBackground: .clear,
         plainBlockBorder: .clear
     )
+
+    func hidingProviderLine() -> InsightRenderStyle {
+        InsightRenderStyle(
+            sectionSpacing: sectionSpacing,
+            blockSpacing: blockSpacing,
+            blockPadding: blockPadding,
+            innerSpacing: innerSpacing,
+            rowSpacing: rowSpacing,
+            stacksTaggedRows: stacksTaggedRows,
+            wrapBlocksInCards: wrapBlocksInCards,
+            showProviderLine: false,
+            simplifiedCards: simplifiedCards,
+            translationUsesItalic: translationUsesItalic,
+            providerFont: providerFont,
+            blockTitleFont: blockTitleFont,
+            sectionTitleFont: sectionTitleFont,
+            bodyFont: bodyFont,
+            originalFont: originalFont,
+            translationFont: translationFont,
+            explainFont: explainFont,
+            textColor: textColor,
+            secondaryTextColor: secondaryTextColor,
+            originalColor: originalColor,
+            translationColor: translationColor,
+            explainColor: explainColor,
+            explainBackground: explainBackground,
+            plainBlockBackground: plainBlockBackground,
+            plainBlockBorder: plainBlockBorder
+        )
+    }
 }
 
 struct InsightPrimaryContentView: View {
@@ -1671,7 +1729,7 @@ struct InsightRichContentView: View {
     let style: InsightRenderStyle
 
     var body: some View {
-        VStack(alignment: .leading, spacing: style.blockSpacing) {
+        LazyVStack(alignment: .leading, spacing: style.blockSpacing) {
             if style.showProviderLine, let providerLine = insight.providerLine {
                 Text(providerLine)
                     .font(style.providerFont)
@@ -1768,7 +1826,7 @@ private struct InsightTaggedRowsView: View {
     let style: InsightRenderStyle
 
     var body: some View {
-        VStack(alignment: .leading, spacing: style.rowSpacing) {
+        LazyVStack(alignment: .leading, spacing: style.rowSpacing) {
             ForEach(Array(rows.enumerated()), id: \.offset) { item in
                 let row = item.element
                 if style.stacksTaggedRows {

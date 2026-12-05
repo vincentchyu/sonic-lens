@@ -22,10 +22,17 @@ import (
 )
 
 const (
-	defaultRedisCacheTTL      = 5 * time.Minute
-	defaultRedisEmptyCacheTTL = 3 * time.Second
-	redisCacheKeyPrefix       = "http:cache:"
+	defaultRedisCacheTTL         = 5 * time.Minute
+	defaultRedisEmptyCacheTTL    = 3 * time.Second
+	redisCacheKeyPrefix          = "http:cache:"
+	skipRedisCacheWriteContextKey = "skip_redis_cache_write"
 )
+
+func markSkipRedisCacheWrite(c *gin.Context) {
+	if c != nil {
+		c.Set(skipRedisCacheWriteContextKey, true)
+	}
+}
 
 var errRedisHTTPCacheUnavailable = errors.New("redis http cache unavailable")
 
@@ -197,6 +204,7 @@ func newRedisCacheMiddleware(opts ...redisCacheOption) gin.HandlerFunc {
 		c.Next()
 
 		if shouldSkipCacheWrite(c) {
+			flushRecordedResponse(c, originalWriter, recorder)
 			return
 		}
 
@@ -204,11 +212,13 @@ func newRedisCacheMiddleware(opts ...redisCacheOption) gin.HandlerFunc {
 		body := recorder.body.Bytes()
 		cacheTTL, cacheable := cacheTTLForResponse(status, body, options.ttl, options.emptyTTL)
 		if !cacheable {
+			flushRecordedResponse(c, originalWriter, recorder)
 			return
 		}
 
 		entry = buildHTTPCacheEntry(status, recorder.Header(), body, cacheTTL)
 		if entry == nil {
+			flushRecordedResponse(c, originalWriter, recorder)
 			return
 		}
 
@@ -416,7 +426,22 @@ func shouldSkipCacheWrite(c *gin.Context) bool {
 	if c == nil || c.Writer == nil {
 		return true
 	}
-	return false
+	if c.GetBool(skipRedisCacheWriteContextKey) {
+		return true
+	}
+	cacheControl := strings.ToLower(c.Writer.Header().Get("Cache-Control"))
+	return strings.Contains(cacheControl, "no-store")
+}
+
+func flushRecordedResponse(c *gin.Context, originalWriter gin.ResponseWriter, recorder *cacheResponseRecorder) {
+	c.Writer = originalWriter
+	status := recorder.Status()
+	c.Writer.WriteHeader(status)
+	if c.Request.Method != http.MethodHead && recorder.body.Len() > 0 {
+		if _, writeErr := c.Writer.Write(recorder.body.Bytes()); writeErr != nil {
+			log.Warn(c.Request.Context(), "写出未缓存响应失败", zap.Error(writeErr))
+		}
+	}
 }
 
 func matchETag(incoming, expected string) bool {

@@ -9,6 +9,16 @@ extension Notification.Name {
     static let libraryFavoriteDidChange = Notification.Name("libraryFavoriteDidChange")
     static let librarySyncDidUpdate = Notification.Name("librarySyncDidUpdate")
     static let recentPlaysDidUpdate = Notification.Name("recentPlaysDidUpdate")
+    static let trackLyricsDidUpdate = Notification.Name("trackLyricsDidUpdate")
+}
+
+enum QuickFavoriteNowPlayingOutcome: Equatable {
+    case triggered
+    case noActiveNowPlaying
+    case alreadyLoading
+    case alreadyFavorited
+    case pendingSync
+    case unfavoritePendingSync
 }
 
 struct LibraryFavoriteChange {
@@ -650,6 +660,17 @@ final class AppStore: ObservableObject {
                 )
             }
         }
+        service.onTrackLyricsUpdate = { payload in
+            Task {
+                await NowPlayingPayloadStore.shared.applyLyricsUpdate(payload, for: server)
+            }
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(
+                    name: .trackLyricsDidUpdate,
+                    object: payload
+                )
+            }
+        }
         nowPlayingService = service
         service.start()
     }
@@ -752,6 +773,39 @@ final class AppStore: ObservableObject {
             favorite: nextValue,
             source: source
         )
+    }
+
+    @MainActor
+    @discardableResult
+    func favoriteActiveNowPlaying() async -> QuickFavoriteNowPlayingOutcome {
+        guard playbackStore.hasActiveNowPlaying, let active = playbackStore.nowPlaying else {
+            return .noActiveNowPlaying
+        }
+        guard !favoriteActionStore.state.isLoading(matching: active) else {
+            return .alreadyLoading
+        }
+
+        let projection = active.favoriteProjection
+        switch projection.favoriteState {
+        case .favoritePending:
+            return .pendingSync
+        case .unfavoritePending:
+            return .unfavoritePendingSync
+        case .favorited, .notFavorited:
+            if !projection.allowsFavoriteAction {
+                return .alreadyFavorited
+            }
+        }
+
+        await setFavorite(
+            artist: active.artist,
+            album: active.album,
+            track: active.track,
+            trackNumber: active.trackNumber,
+            discNumber: active.discNumber,
+            favorite: true
+        )
+        return .triggered
     }
 
     @MainActor
@@ -1173,6 +1227,9 @@ final class AppStore: ObservableObject {
     }
 
     private func resolveConnectionErrorMessage(_ error: Error) -> String {
+        if case .httpError = error as? APIError {
+            return "服务端响应异常"
+        }
         if let urlError = error as? URLError {
             switch urlError.code {
             case .timedOut, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .networkConnectionLost:

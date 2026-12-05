@@ -26,9 +26,16 @@ struct PhoneNowPlayingView: View {
     @State private var lyricsScrollRequestToken = 0
     @State private var animate = false
     @State private var favoriteNoticeDismissTask: Task<Void, Never>?
+    @State private var displayNowPlaying: NowPlaying
 
     let nowPlaying: NowPlaying
     let onClose: () -> Void
+
+    init(nowPlaying: NowPlaying, onClose: @escaping () -> Void) {
+        self.nowPlaying = nowPlaying
+        self.onClose = onClose
+        _displayNowPlaying = State(initialValue: nowPlaying)
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -41,8 +48,29 @@ struct PhoneNowPlayingView: View {
             }
         }
         .ignoresSafeArea()
+        .background {
+            // 将高频 WS 心跳与进度同步隔离在零视觉桥接视图中
+            NowPlayingPlaybackSyncBridge(
+                fallbackReceivedAt: displayNowPlaying.receivedAt,
+                onSyncProgress: { position, positionMs, receivedAt in
+                    viewModel.syncProgress(
+                        position: position,
+                        positionMs: positionMs,
+                        receivedAt: receivedAt
+                    )
+                },
+                onDisplayChange: { updated in
+                    displayNowPlaying = updated
+                },
+                onClose: onClose
+            )
+        }
         .task {
             animate = !performanceModeEnabled
+            if let latest = playbackStore.nowPlaying,
+               NowPlayingDisplaySnapshot(nowPlaying: latest) != NowPlayingDisplaySnapshot(nowPlaying: displayNowPlaying) {
+                displayNowPlaying = latest
+            }
             await refreshNowPlaying(forcePaletteRefresh: true)
         }
         .onChange(of: trackIdentity) { _, _ in
@@ -52,23 +80,11 @@ struct PhoneNowPlayingView: View {
                 lyricsFollowMode = true
             }
         }
-        .onChange(of: playbackStore.nowPlaying?.artwork) { _, artwork in
+        .onChange(of: displayNowPlaying.artwork) { _, artwork in
             Task { await updatePalette(for: artwork) }
-        }
-        .onChange(of: playbackSyncToken) { _, token in
-            viewModel.syncProgress(
-                position: token.position,
-                positionMs: token.positionMs,
-                receivedAt: token.receivedAt ?? nowPlaying.receivedAt
-            )
         }
         .onChange(of: favoriteActionStore.state) { _, state in
             handleFavoriteActionStateChange(state)
-        }
-        .onChange(of: playbackStore.hasActiveNowPlaying) { _, hasActive in
-            if !hasActive {
-                onClose()
-            }
         }
         .onDisappear {
             viewModel.stopProgress()
@@ -77,29 +93,20 @@ struct PhoneNowPlayingView: View {
         }
     }
 
-    private var currentNowPlaying: NowPlaying {
-        playbackStore.nowPlaying ?? nowPlaying
-    }
-
     private var trackIdentity: String {
-        let active = currentNowPlaying
-        return "\(active.artist)::\(active.album ?? "")::\(active.track)"
-    }
-
-    private var playbackSyncToken: PlaybackProgressSyncToken {
-        PlaybackProgressSyncToken(nowPlaying: playbackStore.nowPlaying)
+        "\(displayNowPlaying.artist)::\(displayNowPlaying.album ?? "")::\(displayNowPlaying.track)"
     }
 
     private var favoriteStatus: NowPlayingFavoriteStatus {
-        .init(projection: currentNowPlaying.favoriteProjection)
+        .init(projection: displayNowPlaying.favoriteProjection)
     }
 
     private var favoriteActionLoading: Bool {
-        favoriteActionStore.state.isLoading(matching: currentNowPlaying)
+        favoriteActionStore.state.isLoading(matching: displayNowPlaying)
     }
 
     private var favoriteActionNotice: FavoriteActionNotice? {
-        favoriteActionStore.state.notice(matching: currentNowPlaying)
+        favoriteActionStore.state.notice(matching: displayNowPlaying)
     }
 
     private var favoriteStatusTagText: String? {
@@ -119,7 +126,7 @@ struct PhoneNowPlayingView: View {
         case .partial:
             return .warning
         case .pending, .unfavoritePending:
-            return .loading
+            return .pending
         case .none:
             return .neutral
         }
@@ -135,7 +142,7 @@ struct PhoneNowPlayingView: View {
 
     @ViewBuilder
     private func content(geo: GeometryProxy) -> some View {
-        let current = currentNowPlaying
+        let current = displayNowPlaying
         let topInset: CGFloat = 25
         let progressDockHeight = max(geo.safeAreaInsets.bottom, 8) + 46
         let expandedLyricsHeight = max(geo.size.height - topInset - 220 - progressDockHeight, 360)
@@ -324,11 +331,14 @@ struct PhoneNowPlayingView: View {
         if selectedTab == .lyrics {
             if lyricsInteractive {
                 ZStack(alignment: .topTrailing) {
-                    PhoneImmersiveLyricsPanel(
+                    NowPlayingLyricsPanel(
                         lines: viewModel.lyricLines,
                         currentLineID: viewModel.currentLineID,
                         highlightedIndex: viewModel.currentLineIndex,
                         followMode: $lyricsFollowMode,
+                        style: .immersivePhone,
+                        timelineAnchor: viewModel.lyricTimelineAnchor,
+                        isLoading: viewModel.isLoadingLyrics,
                         scrollRequestToken: lyricsScrollRequestToken,
                         scrollEnabled: true,
                         viewportHeight: lyricsHeight,
@@ -338,10 +348,12 @@ struct PhoneNowPlayingView: View {
                             lyricsFollowMode = false
                         }
                     )
+                    .frame(maxWidth: .infinity)
+                    .frame(height: lyricsHeight, alignment: .top)
 
                     if !lyricsFollowMode {
                         Button {
-                            withAnimation(.easeInOut(duration: 0.2)) {
+                            withAnimation(.spring(response: 0.42, dampingFraction: 0.85)) {
                                 lyricsFollowMode = true
                                 lyricsScrollRequestToken += 1
                             }
@@ -349,19 +361,12 @@ struct PhoneNowPlayingView: View {
                             Label("回到当前行", systemImage: "dot.radiowaves.left.and.right")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.white)
-                                .padding(.horizontal, 10)
+                                .padding(.horizontal, 12)
                                 .padding(.vertical, 8)
-                                .background {
-                                    if performanceModeEnabled {
-                                        Capsule()
-                                            .fill(SonicTheme.card.opacity(0.92))
-                                    } else {
-                                        Capsule()
-                                            .fill(.ultraThinMaterial)
-                                    }
-                                }
-                                .overlay(
-                                    Capsule().stroke(.white.opacity(0.18), lineWidth: 1)
+                                .sonicLiquidGlassCapsule(
+                                    tint: .blue,
+                                    isActive: true,
+                                    performanceModeEnabled: performanceModeEnabled
                                 )
                         }
                         .buttonStyle(.plain)
@@ -374,6 +379,7 @@ struct PhoneNowPlayingView: View {
                     lines: viewModel.lyricLines,
                     currentLineID: viewModel.currentLineID,
                     highlightedIndex: viewModel.currentLineIndex,
+                    isLoading: viewModel.isLoadingLyrics,
                     onExpand: {
                         withAnimation(.interactiveSpring(response: 0.34, dampingFraction: 0.86)) {
                             immersiveMode = .lyricsFocused
@@ -388,41 +394,22 @@ struct PhoneNowPlayingView: View {
     }
 
     private func progressDock(bottomInset: CGFloat) -> some View {
-        PlayerProgressBar(
-            currentTime: viewModel.currentTime,
-            duration: currentNowPlaying.duration ?? 0
-        )
-        .padding(.horizontal, 20)
-        .padding(.top, 8)
-        .padding(.bottom, bottomInset)
-        .background(
-            LinearGradient(
-                colors: [.clear, .black.opacity(0.28)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .allowsHitTesting(false)
+        PhoneNowPlayingLiveProgressDock(
+            progressState: viewModel.progressState,
+            duration: displayNowPlaying.duration ?? 0,
+            bottomInset: bottomInset
         )
     }
 
     private func toggleFavorite() {
-        guard favoriteStatus.allowsFavoriteAction else { return }
-        let active = currentNowPlaying
         Task {
-            await store.setFavorite(
-                artist: active.artist,
-                album: active.album,
-                track: active.track,
-                trackNumber: active.trackNumber,
-                discNumber: active.discNumber,
-                favorite: true
-            )
+            await store.favoriteActiveNowPlaying()
         }
     }
 
     private func refreshNowPlaying(forcePaletteRefresh: Bool) async {
         guard let server = store.currentServer else { return }
-        let active = currentNowPlaying
+        let active = displayNowPlaying
 
         viewModel.startProgress(
             position: active.position,
@@ -431,7 +418,12 @@ struct PhoneNowPlayingView: View {
         )
         await Task.yield()
 
-        await viewModel.load(
+        let shouldUpdatePalette = forcePaletteRefresh || lastArtworkURL != active.artwork
+        if shouldUpdatePalette {
+            lastArtworkURL = active.artwork
+        }
+
+        async let payloadTask: Void = viewModel.load(
             using: server,
             artist: active.artist,
             album: active.album,
@@ -440,9 +432,10 @@ struct PhoneNowPlayingView: View {
             discNumber: active.discNumber
         )
 
-        guard forcePaletteRefresh || lastArtworkURL != active.artwork else { return }
-        lastArtworkURL = active.artwork
-        await updatePalette(for: active.artwork)
+        if shouldUpdatePalette {
+            await updatePalette(for: active.artwork)
+        }
+        await payloadTask
     }
 
     private func updatePalette(for artworkURL: String?) async {
@@ -464,7 +457,7 @@ struct PhoneNowPlayingView: View {
         favoriteNoticeDismissTask?.cancel()
         favoriteNoticeDismissTask = nil
 
-        guard state.notice(matching: currentNowPlaying) != nil else { return }
+        guard state.notice(matching: displayNowPlaying) != nil else { return }
         favoriteNoticeDismissTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             guard !Task.isCancelled else { return }
@@ -482,6 +475,31 @@ struct PhoneNowPlayingView: View {
                 guard translation > 120 || predicted > 180 else { return }
                 onClose()
             }
+    }
+}
+
+/// 隔离高频 `currentTime` 订阅，仅重绘底部进度条停靠区。
+private struct PhoneNowPlayingLiveProgressDock: View {
+    let progressState: PlayerProgressState
+    let duration: Int
+    let bottomInset: CGFloat
+
+    var body: some View {
+        PlayerProgressBar(
+            currentTime: progressState.currentTime,
+            duration: duration
+        )
+        .padding(.horizontal, 20)
+        .padding(.top, 8)
+        .padding(.bottom, bottomInset)
+        .background(
+            LinearGradient(
+                colors: [.clear, .black.opacity(0.28)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .allowsHitTesting(false)
+        )
     }
 }
 
@@ -543,148 +561,14 @@ private struct PhoneNowPlayingInsightPanel: View {
     }
 }
 
-private struct PhoneImmersiveLyricsPanel: View {
-    let lines: [LyricLine]
-    let currentLineID: UUID?
-    let highlightedIndex: Int?
-    @Binding var followMode: Bool
-    var scrollRequestToken: Int = 0
-    var scrollEnabled: Bool = true
-    let viewportHeight: CGFloat
-    var bottomContentInset: CGFloat = 24
-    var onUserScroll: (() -> Void)? = nil
-
-    private let visibleRadius = 5
-    @State private var didNotifyUserScroll = false
-    @State private var suppressFollowAnimation = true
-
-    var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(alignment: .center, spacing: 8) {
-                    if lines.isEmpty {
-                        Text("暂无歌词")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.72))
-                            .frame(maxWidth: .infinity, minHeight: max(viewportHeight - 40, 180))
-                    } else {
-                        ForEach(Array(lines.enumerated()), id: \.element.id) { item in
-                            let style = lyricStyle(for: item.offset, highlightedIndex: highlightedIndex)
-                            Group {
-                                if item.element.isSectionLabel {
-                                    Text(item.element.text)
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .tracking(2.4)
-                                        .textCase(.uppercase)
-                                        .foregroundStyle(.white.opacity(0.5))
-                                        .frame(maxWidth: .infinity, alignment: .center)
-                                        .padding(.vertical, 6)
-                                } else {
-                                    Text(item.element.text)
-                                        .font(.system(size: style.size, weight: style.weight))
-                                        .lineSpacing(1)
-                                        .multilineTextAlignment(.center)
-                                        .foregroundStyle(.white)
-                                        .opacity(style.opacity)
-                                        .scaleEffect(style.scale)
-                                        .frame(maxWidth: .infinity, alignment: .center)
-                                }
-                            }
-                            .id(item.element.id)
-                        }
-                    }
-                }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 20)
-                .padding(.bottom, bottomContentInset)
-            }
-            .scrollDisabled(!scrollEnabled)
-            .frame(maxWidth: .infinity)
-            .frame(height: viewportHeight, alignment: .top)
-            .mask(
-                LinearGradient(
-                    colors: [.clear, .black.opacity(0.94), .black, .black.opacity(0.94), .clear],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            )
-            .onChange(of: currentLineID) { _, lineID in
-                guard followMode else { return }
-                guard let lineID else { return }
-                if suppressFollowAnimation {
-                    proxy.scrollTo(lineID, anchor: .center)
-                } else {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        proxy.scrollTo(lineID, anchor: .center)
-                    }
-                }
-            }
-            .task {
-                try? await Task.sleep(nanoseconds: 450_000_000)
-                guard !Task.isCancelled else { return }
-                suppressFollowAnimation = false
-            }
-            .onAppear {
-                if let currentLineID, followMode {
-                    proxy.scrollTo(currentLineID, anchor: .center)
-                }
-            }
-            .onChange(of: scrollRequestToken) { _, _ in
-                guard let currentLineID else { return }
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    proxy.scrollTo(currentLineID, anchor: .center)
-                }
-            }
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 8)
-                    .onChanged { _ in
-                        guard !didNotifyUserScroll else { return }
-                        didNotifyUserScroll = true
-                        onUserScroll?()
-                    }
-                    .onEnded { _ in
-                        didNotifyUserScroll = false
-                    }
-            )
-        }
-    }
-
-    private func lyricStyle(for index: Int, highlightedIndex: Int?) -> PhoneLyricTypography {
-        guard let highlightedIndex else {
-            return PhoneLyricTypography(size: 20, weight: .medium, opacity: 0.58, scale: 0.98)
-        }
-
-        let distance = abs(index - highlightedIndex)
-        if distance == 0 {
-            return PhoneLyricTypography(size: 30, weight: .bold, opacity: 1.0, scale: 1.0)
-        }
-        if distance > visibleRadius {
-            return PhoneLyricTypography(size: 18, weight: .regular, opacity: 0.22, scale: 0.92)
-        }
-
-        let falloff = Double(distance) / Double(visibleRadius)
-        let size = CGFloat(30.0 - falloff * 10.0)
-        let opacity = 0.86 - falloff * 0.46
-        let scale = 1.0 - falloff * 0.06
-        let weight: Font.Weight = distance <= 2 ? .semibold : .medium
-        return PhoneLyricTypography(size: size, weight: weight, opacity: opacity, scale: scale)
-    }
-}
-
-private struct PhoneLyricTypography {
-    let size: CGFloat
-    let weight: Font.Weight
-    let opacity: Double
-    let scale: CGFloat
-}
-
 private struct PhoneLyricsPreviewPanel: View {
     let lines: [LyricLine]
     let currentLineID: UUID?
     let highlightedIndex: Int?
+    var isLoading: Bool = false
     let onExpand: () -> Void
 
-    private let previewLineLimit = 7
+    private let previewLineLimit = 6
 
     private var previewLines: [LyricLine] {
         let normalized = lines.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -693,10 +577,9 @@ private struct PhoneLyricsPreviewPanel: View {
         if let currentLineID,
            let highlightedIndex {
             let normalizedIndex = normalized.firstIndex(where: { $0.id == currentLineID }) ?? highlightedIndex
-            let visibleCount = min(previewLineLimit, normalized.count)
-            let leadingContext = visibleCount / 2
-            let start = min(max(normalizedIndex - leadingContext, 0), max(normalized.count - visibleCount, 0))
-            let end = min(start + visibleCount, normalized.count)
+            let leadingContext = 1
+            let start = min(max(normalizedIndex - leadingContext, 0), max(normalized.count - previewLineLimit, 0))
+            let end = min(start + previewLineLimit, normalized.count)
             return Array(normalized[start..<end])
         }
 
@@ -704,7 +587,7 @@ private struct PhoneLyricsPreviewPanel: View {
     }
 
     var body: some View {
-        VStack(spacing: 4) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("歌词预览")
                     .font(.caption.weight(.semibold))
@@ -712,31 +595,54 @@ private struct PhoneLyricsPreviewPanel: View {
                     .tracking(1.2)
 
                 Spacer()
-                
+
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.45))
             }
 
             if previewLines.isEmpty {
-                Text("暂无歌词")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.72))
-                    .frame(maxWidth: .infinity, minHeight: 180, alignment: .top)
+                if isLoading {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(.white.opacity(0.75))
+                        Text("正在加载歌词…")
+                            .font(.system(size: 17, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.72))
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 180, alignment: .topLeading)
+                } else {
+                    Text("暂无歌词")
+                        .font(.system(size: 17, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.72))
+                        .frame(maxWidth: .infinity, minHeight: 180, alignment: .topLeading)
+                }
             } else {
-                VStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 11) {
                     ForEach(Array(previewLines.enumerated()), id: \.element.id) { item in
                         let style = previewTypography(for: item.element)
-                        Text(item.element.text)
-                            .font(.system(size: style.size, weight: style.weight))
-                            .tracking(style.tracking)
-                            .multilineTextAlignment(.center)
-                            .foregroundStyle(.white)
-                            .opacity(style.opacity)
-                            .frame(maxWidth: .infinity, alignment: .center)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.element.text)
+                                .font(.system(size: style.size, weight: style.weight, design: .rounded))
+                                .tracking(style.tracking)
+                                .multilineTextAlignment(.leading)
+                                .foregroundStyle(.white.opacity(style.opacity))
+
+                            if let secondaryText = item.element.secondaryText, !secondaryText.isEmpty {
+                                Text(secondaryText)
+                                    .font(.system(size: max(12, style.size - 4), weight: .medium, design: .rounded))
+                                    .multilineTextAlignment(.leading)
+                                    .foregroundStyle(.white.opacity(style.opacity * 0.72))
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                .frame(maxWidth: .infinity, minHeight: 180, alignment: .top)
+                .frame(maxWidth: .infinity, minHeight: 180, alignment: .topLeading)
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 12)
         .padding(.top, 2)
         .contentShape(Rectangle())
         .onTapGesture(perform: onExpand)
@@ -748,10 +654,10 @@ private struct PhoneLyricsPreviewPanel: View {
         }
 
         if line.id == currentLineID {
-            return (20, .semibold, 1.0, 0)
+            return (21, .bold, 1.0, 0)
         }
 
-        return (16, .medium, 0.54, 0)
+        return (16, .semibold, 0.52, 0)
     }
 }
 #endif

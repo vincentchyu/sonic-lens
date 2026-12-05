@@ -14,8 +14,8 @@ settings:
   base:
     SWIFT_VERSION: 5.9
     DEVELOPMENT_TEAM: ""
-    MARKETING_VERSION: "1.0.0"
-    CURRENT_PROJECT_VERSION: 1
+    MARKETING_VERSION: "1.0.1"
+    CURRENT_PROJECT_VERSION: 2
 
 packages:
   Nuke:
@@ -91,6 +91,8 @@ targets:
       path: SoniclensBridge/Info-macOS.plist
       properties:
         CFBundleName: "Soniclens Bridge"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSLocalNetworkUsageDescription: "用于发现并连接 SonicLens 服务端"
         NSBonjourServices: ["_soniclens._tcp"]
 

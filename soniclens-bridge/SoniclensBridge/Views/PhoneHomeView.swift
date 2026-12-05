@@ -3,7 +3,6 @@ import SwiftUI
 #if os(iOS)
 struct PhoneHomeView: View {
     @EnvironmentObject private var store: AppStore
-    @Environment(PlaybackStore.self) private var playbackStore
     @StateObject private var viewModel = HomeViewModel(defaultTrendRange: 30)
     @State private var selectedRecentTrack: Track?
     @State private var selectedAlbumID: Int64?
@@ -34,7 +33,7 @@ struct PhoneHomeView: View {
             )
 
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 18) {
                     if store.currentServer == nil && store.isOfflineBrowsing {
                         OfflineModeBanner()
                     }
@@ -43,7 +42,7 @@ struct PhoneHomeView: View {
                         ErrorBanner(message: message)
                     }
 
-                    PhoneHomeHero(nowPlaying: playbackStore.nowPlaying, onOpenNowPlaying: onOpenNowPlaying)
+                    PhoneHomeHero(onOpenNowPlaying: onOpenNowPlaying)
 
                     MobileScrobbleStatusCard()
 
@@ -171,7 +170,6 @@ struct PhoneHomeView: View {
 }
 
 private struct PhoneHomeHero: View {
-    let nowPlaying: NowPlaying?
     let onOpenNowPlaying: () -> Void
 
     var body: some View {
@@ -190,43 +188,7 @@ private struct PhoneHomeHero: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                if let nowPlaying {
-                    Button(action: onOpenNowPlaying) {
-                        HStack(spacing: 14) {
-                            PlaybackArtworkView(artworkURL: nowPlaying.artwork)
-                                .frame(width: 56, height: 56)
-
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("正在播放")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(SonicTheme.textSecondary)
-                                Text(nowPlaying.track)
-                                    .font(.headline.weight(.semibold))
-                                    .foregroundStyle(SonicTheme.textPrimary)
-                                    .lineLimit(1)
-                                Text([nowPlaying.artist, nowPlaying.displayAlbumTitle].compactMap { $0 }.joined(separator: " · "))
-                                    .font(.subheadline)
-                                    .foregroundStyle(SonicTheme.textSecondary)
-                                    .lineLimit(1)
-                            }
-
-                            Spacer()
-
-                            Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                .font(.headline.weight(.semibold))
-                                .foregroundStyle(TrendHeatmapView.levelFour)
-                        }
-                        .padding(14)
-                        .background(
-                            SonicTheme.dynamicColor(
-                                light: .sonicRGBA(0.99, 0.98, 0.95, 0.82),
-                                dark: .sonicWhite(1, alpha: 0.08)
-                            ),
-                            in: RoundedRectangle(cornerRadius: 18)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
+                PhoneHomeHeroNowPlayingSlot(onOpenNowPlaying: onOpenNowPlaying)
             }
             .padding(18)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -255,6 +217,78 @@ private struct PhoneHomeHero: View {
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
             }
+        }
+    }
+}
+
+private struct PhoneHomeHeroNowPlayingSlot: View {
+    @Environment(PlaybackStore.self) private var playbackStore
+    let onOpenNowPlaying: () -> Void
+
+    var body: some View {
+        let nowPlaying = playbackStore.nowPlaying
+        PhoneHomeHeroNowPlayingContent(
+            track: nowPlaying?.track,
+            artist: nowPlaying?.artist,
+            albumTitle: nowPlaying?.displayAlbumTitle,
+            artwork: nowPlaying?.artwork,
+            onOpenNowPlaying: onOpenNowPlaying
+        )
+        .equatable()
+    }
+}
+
+private struct PhoneHomeHeroNowPlayingContent: View, Equatable {
+    let track: String?
+    let artist: String?
+    let albumTitle: String?
+    let artwork: String?
+    let onOpenNowPlaying: () -> Void
+
+    static func == (lhs: PhoneHomeHeroNowPlayingContent, rhs: PhoneHomeHeroNowPlayingContent) -> Bool {
+        lhs.track == rhs.track &&
+        lhs.artist == rhs.artist &&
+        lhs.albumTitle == rhs.albumTitle &&
+        lhs.artwork == rhs.artwork
+    }
+
+    var body: some View {
+        if let track {
+            Button(action: onOpenNowPlaying) {
+                HStack(spacing: 14) {
+                    PlaybackArtworkView(artworkURL: artwork)
+                        .frame(width: 56, height: 56)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("正在播放")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(SonicTheme.textSecondary)
+                        Text(track)
+                            .font(.headline.weight(.semibold))
+                            .foregroundStyle(SonicTheme.textPrimary)
+                            .lineLimit(1)
+                        Text([artist, albumTitle].compactMap { $0 }.joined(separator: " · "))
+                            .font(.subheadline)
+                            .foregroundStyle(SonicTheme.textSecondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer()
+
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.headline.weight(.semibold))
+                        .foregroundStyle(TrendHeatmapView.levelFour)
+                }
+                .padding(14)
+                .background(
+                    SonicTheme.dynamicColor(
+                        light: .sonicRGBA(0.99, 0.98, 0.95, 0.82),
+                        dark: .sonicWhite(1, alpha: 0.08)
+                    ),
+                    in: RoundedRectangle(cornerRadius: 18)
+                )
+            }
+            .buttonStyle(.plain)
         }
     }
 }

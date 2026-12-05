@@ -13,11 +13,71 @@ import (
 
 	"github.com/vincentchyu/sonic-lens/common"
 	"github.com/vincentchyu/sonic-lens/core/log"
+	"github.com/vincentchyu/sonic-lens/core/telemetry"
 )
+
+const (
+	wsWriteTimeout      = 5 * time.Second
+	wsPingInterval      = 30 * time.Second
+	wsClientSendBufSize = 64
+)
+
+type wsClient struct {
+	conn      *websocket.Conn
+	send      chan []byte
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+func (c *wsClient) close() {
+	if c == nil {
+		return
+	}
+	c.closeOnce.Do(func() {
+		close(c.done)
+		if c.conn != nil {
+			_ = c.conn.Close()
+		}
+	})
+}
+
+func (c *wsClient) writePump(ctx context.Context) {
+	ticker := time.NewTicker(wsPingInterval)
+	defer ticker.Stop()
+	defer RemoveClient(c.conn)
+
+	for {
+		select {
+		case <-c.done:
+			return
+		case data := <-c.send:
+			select {
+			case <-c.done:
+				return
+			default:
+			}
+			_ = c.conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
+			if err := c.conn.WriteMessage(websocket.TextMessage, data); err != nil {
+				if log.Logger != nil {
+					log.Warn(ctx, "WebSocket 写入文本消息失败，移除客户端", zap.Error(err))
+				}
+				return
+			}
+		case <-ticker.C:
+			_ = c.conn.SetWriteDeadline(time.Now().Add(wsWriteTimeout))
+			if err := c.conn.WriteMessage(websocket.PingMessage, nil); err != nil {
+				if log.Logger != nil {
+					log.Debug(ctx, "WebSocket 发送心跳 Ping 失败，移除客户端", zap.Error(err))
+				}
+				return
+			}
+		}
+	}
+}
 
 // WebSocket连接池
 var (
-	clients      = make(map[*websocket.Conn]bool)
+	clients      = make(map[*websocket.Conn]*wsClient)
 	clientsMutex = sync.RWMutex{}
 
 	libraryUpdateBatch = newLibraryUpdateBatcher(2*time.Minute, broadcastLibraryUpdateNow)
@@ -62,6 +122,26 @@ type WsLibraryUpdate struct {
 
 type WsRecentPlaysUpdated struct {
 	Type string `json:"type"`
+}
+
+// WsTrackLyricsUpdate 描述曲目歌词异步抓取完成后的 WebSocket 推送包。
+type WsTrackLyricsUpdate struct {
+	Type string                  `json:"type"`
+	Data WsTrackLyricsUpdateData `json:"data"`
+}
+
+// WsTrackLyricsUpdateData 描述曲目歌词异步状态更新负载。
+type WsTrackLyricsUpdateData struct {
+	Artist      string                        `json:"artist"`
+	Album       string                        `json:"album"`
+	Track       string                        `json:"track"`
+	TrackNumber int8                          `json:"track_number"`
+	DiscNumber  int8                          `json:"disc_number"`
+	Status      common.TrackLyricsFetchStatus `json:"status"`
+	Lyrics      string                        `json:"lyrics,omitempty"`
+	HasLRC      bool                          `json:"has_lrc"`
+	Source      string                        `json:"source,omitempty"`
+	Error       string                        `json:"error,omitempty"`
 }
 
 type WsInsightJobUpdate struct {
@@ -167,6 +247,19 @@ func BroadcastRecentPlaysUpdated(ctx context.Context) {
 	)
 }
 
+// BroadcastTrackLyricsUpdate 向所有在线客户端广播曲目歌词异步获取结果。
+func BroadcastTrackLyricsUpdate(ctx context.Context, data *WsTrackLyricsUpdateData) {
+	if data == nil {
+		return
+	}
+	broadcastJSON(
+		ctx, &WsTrackLyricsUpdate{
+			Type: "track_lyrics_updated",
+			Data: *data,
+		},
+	)
+}
+
 func broadcastLibraryUpdateNow(ctx context.Context, version int64) {
 	broadcastJSON(
 		ctx, &WsLibraryUpdate{
@@ -265,20 +358,44 @@ func (b *libraryUpdateBatcher) pendingKey(entityType string, entityID int64) str
 }
 
 func broadcastJSON(ctx context.Context, message any) {
-	clientsMutex.RLock()
-	defer clientsMutex.RUnlock()
-
-	// 将消息序列化为JSON
+	// 将消息在锁外序列化为JSON，避免持锁序列化
 	data, err := json.Marshal(message)
 	if err != nil {
-		log.Error(ctx, "Failed to marshal message", zap.Error(err))
+		if log.Logger != nil {
+			log.Error(ctx, "WebSocket 序列化广播消息失败", zap.Error(err))
+		}
 		return
 	}
 
-	// 向所有客户端发送消息
-	for conn := range clients {
-		if err := conn.WriteMessage(websocket.TextMessage, data); err != nil {
-			log.Error(ctx, "Failed to send message to client", zap.Error(err))
+	var slowClients []*websocket.Conn
+
+	clientsMutex.RLock()
+	for conn, client := range clients {
+		if client == nil {
+			slowClients = append(slowClients, conn)
+			continue
+		}
+		select {
+		case <-client.done:
+			slowClients = append(slowClients, conn)
+		case client.send <- data:
+		default:
+			// 慢客户端或半开连接缓冲已满，记录后异步隔离剔除，绝不阻塞广播者与其他客户端
+			slowClients = append(slowClients, conn)
+		}
+	}
+	clientsMutex.RUnlock()
+
+	if len(slowClients) > 0 {
+		if log.Logger != nil {
+			log.Warn(
+				ctx,
+				"检测到 WebSocket 慢客户端或已关闭连接，执行异步隔离剔除",
+				zap.Int("evict_count", len(slowClients)),
+			)
+		}
+		for _, conn := range slowClients {
+			RemoveClient(conn)
 		}
 	}
 }
@@ -288,20 +405,48 @@ func UpgradeConnection(w http.ResponseWriter, r *http.Request) (*websocket.Conn,
 	return upgrader.Upgrade(w, r, nil)
 }
 
-// AddClient 添加客户端到连接池
+// AddClient 添加客户端到连接池并启动专属写泵协程
 func AddClient(conn *websocket.Conn) {
-	clientsMutex.Lock()
-	defer clientsMutex.Unlock()
-	clients[conn] = true
-}
-
-// RemoveClient 从连接池中移除客户端
-func RemoveClient(conn *websocket.Conn) {
-	clientsMutex.Lock()
-	defer clientsMutex.Unlock()
-	delete(clients, conn)
-	err := conn.Close()
-	if err != nil {
+	if conn == nil {
 		return
 	}
+
+	clientsMutex.Lock()
+	if _, exists := clients[conn]; exists {
+		clientsMutex.Unlock()
+		return
+	}
+	client := &wsClient{
+		conn: conn,
+		send: make(chan []byte, wsClientSendBufSize),
+		done: make(chan struct{}),
+	}
+	clients[conn] = client
+	clientsMutex.Unlock()
+
+	telemetry.GoOnlySafe(
+		context.Background(), func(ctx context.Context) {
+			client.writePump(ctx)
+		},
+	)
+}
+
+// RemoveClient 从连接池中移除客户端并幂等关闭底层连接与写泵
+func RemoveClient(conn *websocket.Conn) {
+	if conn == nil {
+		return
+	}
+
+	clientsMutex.Lock()
+	client, exists := clients[conn]
+	if exists {
+		delete(clients, conn)
+	}
+	clientsMutex.Unlock()
+
+	if client != nil {
+		client.close()
+		return
+	}
+	_ = conn.Close()
 }

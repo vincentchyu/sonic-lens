@@ -218,7 +218,7 @@ struct GenreCapsuleMap: View {
     }
 }
 
-struct ListeningProfileCard: View {
+struct ListeningProfileCard: View, Equatable {
     enum LayoutStyle {
         case split
         case stacked
@@ -233,6 +233,15 @@ struct ListeningProfileCard: View {
     let layoutStyle: LayoutStyle
     var onSelectGenre: ((HomeHotGenrePresentationItem) -> Void)? = nil
     var onOpenDetailMode: ((ListeningProfileDetailMode) -> Void)? = nil
+
+    static func == (lhs: ListeningProfileCard, rhs: ListeningProfileCard) -> Bool {
+        lhs.summaryText == rhs.summaryText &&
+        lhs.footnoteText == rhs.footnoteText &&
+        lhs.genres == rhs.genres &&
+        lhs.sources == rhs.sources &&
+        lhs.accentKey == rhs.accentKey &&
+        lhs.layoutStyle == rhs.layoutStyle
+    }
 
     var body: some View {
         GlassPanel(cornerRadius: 20, padding: 18) {
@@ -359,8 +368,8 @@ struct ListeningProfileRingPairCard: View {
                 centerBadge: slices.first.map { (rank: $0.rank, accentKey: $0.accentKey) },
                 centerTitle: centerTitle,
                 centerSubtitle: centerSubtitle,
-                chartSize: 104,
-                lineWidth: 12,
+                chartSize: 108,
+                lineWidth: 11,
                 showsCenterContent: true
             )
             .frame(maxWidth: .infinity)
@@ -760,7 +769,6 @@ private struct ListeningProfileGenrePanel: View {
                             centerTitle: items.first?.title ?? "口味流派",
                             centerSubtitle: items.first.map { "\(percentLabel(share(for: $0, in: items))) 偏好占比" } ?? "等待更多数据"
                         )
-                        .frame(width: 130)
                         .onTapGesture {
                             if let first = items.first {
                                 onSelectGenre?(first)
@@ -791,7 +799,7 @@ private struct ListeningProfileGenrePanel: View {
                             centerTitle: items.first?.title ?? "口味流派",
                             centerSubtitle: items.first.map { "\(percentLabel(share(for: $0, in: items))) 偏好占比" } ?? "等待更多数据",
                             chartSize: 96,
-                            lineWidth: 12
+                            lineWidth: 10
                         )
                         .frame(width: 96, height: 96)
                         .onTapGesture {
@@ -874,7 +882,6 @@ private struct ListeningProfileSourcePanel: View {
                             centerTitle: items.first?.title ?? "播放渠道",
                             centerSubtitle: items.first.map { "\(percentLabel($0.share)) 当前主力" } ?? "等待更多数据"
                         )
-                        .frame(width: 130)
 
                         VStack(alignment: .leading, spacing: 8) {
                             ForEach(sourceSlices) { slice in
@@ -895,7 +902,7 @@ private struct ListeningProfileSourcePanel: View {
                             centerTitle: items.first?.title ?? "播放渠道",
                             centerSubtitle: items.first.map { "\(percentLabel($0.share)) 当前主力" } ?? "等待更多数据",
                             chartSize: 96,
-                            lineWidth: 12
+                            lineWidth: 10
                         )
                         .frame(width: 96, height: 96)
 
@@ -994,7 +1001,7 @@ private struct ListeningProfilePanelShell<Content: View>: View {
     }
 }
 
-struct ArtistLadderCard: View {
+struct ArtistLadderCard: View, Equatable {
     static let homeMinimumWidth: CGFloat = 300
 
     let items: [HomeHotArtistPresentationItem]
@@ -1003,6 +1010,14 @@ struct ArtistLadderCard: View {
     var accentKey: HomeHotAccentKey? = nil
     var actionTitle: String? = nil
     var onAction: (() -> Void)? = nil
+
+    static func == (lhs: ArtistLadderCard, rhs: ArtistLadderCard) -> Bool {
+        lhs.items == rhs.items &&
+        lhs.artworkBaseURL == rhs.artworkBaseURL &&
+        lhs.collectionCount == rhs.collectionCount &&
+        lhs.accentKey == rhs.accentKey &&
+        lhs.actionTitle == rhs.actionTitle
+    }
 
     var body: some View {
         GlassPanel(cornerRadius: 20, padding: 18) {
@@ -1052,6 +1067,7 @@ struct ArtistLadderCard: View {
                 size: emphasized ? 44 : 38,
                 monogramSize: emphasized ? 15 : 13
             )
+            .equatable()
             .frame(width: emphasized ? 44 : 38, height: emphasized ? 44 : 38)
 
             VStack(alignment: .leading, spacing: 5) {
@@ -1099,7 +1115,7 @@ struct ArtistLadderCard: View {
     }
 }
 
-private struct ArtistAvatarView: View {
+private struct ArtistAvatarView: View, Equatable {
     let title: String
     let artworkPath: String?
     let artworkBaseURL: URL?
@@ -1107,17 +1123,37 @@ private struct ArtistAvatarView: View {
     let size: CGFloat
     let monogramSize: CGFloat
 
-    private var resolvedArtworkURL: URL? {
-        guard let resolved = ArtworkURLResolver.resolveArtworkPath(artworkPath, artworkBaseURL: artworkBaseURL) else {
+    static func == (lhs: ArtistAvatarView, rhs: ArtistAvatarView) -> Bool {
+        lhs.title == rhs.title &&
+        lhs.artworkPath == rhs.artworkPath &&
+        lhs.artworkBaseURL == rhs.artworkBaseURL &&
+        lhs.accentKey == rhs.accentKey &&
+        lhs.size == rhs.size &&
+        lhs.monogramSize == rhs.monogramSize
+    }
+
+    private var resolvedArtworkRequest: ImageRequest? {
+        guard let resolved = ArtworkURLResolver.resolveArtworkPath(artworkPath, artworkBaseURL: artworkBaseURL),
+              let url = URL(string: resolved) else {
             return nil
         }
-        return URL(string: resolved)
+        return ImageRequest(
+            url: url,
+            processors: [
+                ImageProcessors.Resize(
+                    size: CGSize(width: size, height: size),
+                    unit: .points,
+                    contentMode: .aspectFill,
+                    crop: true
+                )
+            ]
+        )
     }
 
     var body: some View {
         Group {
-            if let resolvedArtworkURL {
-                LazyImage(url: resolvedArtworkURL) { state in
+            if let resolvedArtworkRequest {
+                LazyImage(request: resolvedArtworkRequest) { state in
                     if let image = state.image {
                         image
                             .resizable()
@@ -1126,14 +1162,6 @@ private struct ArtistAvatarView: View {
                         fallbackAvatar
                     }
                 }
-                .processors([
-                    ImageProcessors.Resize(
-                        size: CGSize(width: size, height: size),
-                        unit: .points,
-                        contentMode: .aspectFill,
-                        crop: true
-                    )
-                ])
                 .onDisappear(.cancel)
             } else {
                 fallbackAvatar
@@ -1158,7 +1186,7 @@ private struct ArtistAvatarView: View {
     }
 }
 
-struct AlbumShelfCard: View {
+struct AlbumShelfCard: View, Equatable {
     enum Style {
         case featureGrid
         case rail
@@ -1175,6 +1203,15 @@ struct AlbumShelfCard: View {
     var actionTitle: String? = nil
     var onAction: (() -> Void)? = nil
     let onAlbumTap: (Int64) -> Void
+
+    static func == (lhs: AlbumShelfCard, rhs: AlbumShelfCard) -> Bool {
+        lhs.items == rhs.items &&
+        lhs.artworkBaseURL == rhs.artworkBaseURL &&
+        lhs.style == rhs.style &&
+        lhs.collectionCount == rhs.collectionCount &&
+        lhs.accentKey == rhs.accentKey &&
+        lhs.actionTitle == rhs.actionTitle
+    }
 
     var body: some View {
         GlassPanel(cornerRadius: 20, padding: 18) {
@@ -1250,6 +1287,7 @@ struct AlbumShelfCard: View {
                                     cornerRadius: 18,
                                     style: .vivid
                                 )
+                                .equatable()
                             }
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(item.title)
@@ -1294,6 +1332,7 @@ struct AlbumShelfCard: View {
                                 cornerRadius: 20,
                                 style: .vivid
                             )
+                            .equatable()
                         }
                         Text(item.title)
                             .font(.system(size: 14, weight: item.rank == 1 ? .bold : .semibold))
@@ -1333,6 +1372,7 @@ struct AlbumShelfCard: View {
                         cornerRadius: isHero ? 24 : 16,
                         style: .vivid
                     )
+                    .equatable()
                 }
 
                 VStack(alignment: .leading, spacing: 7) {
@@ -1369,7 +1409,7 @@ struct AlbumShelfCard: View {
     }
 }
 
-struct TrackShelfCard: View {
+struct TrackShelfCard: View, Equatable {
     enum Style {
         case featureGrid
         case rail
@@ -1387,6 +1427,16 @@ struct TrackShelfCard: View {
     var actionTitle: String? = nil
     var onAction: (() -> Void)? = nil
     let onTrackTap: (TopTrack) -> Void
+
+    static func == (lhs: TrackShelfCard, rhs: TrackShelfCard) -> Bool {
+        lhs.items == rhs.items &&
+        lhs.artworkBaseURL == rhs.artworkBaseURL &&
+        lhs.style == rhs.style &&
+        lhs.visibleItemCount == rhs.visibleItemCount &&
+        lhs.totalTracksCount == rhs.totalTracksCount &&
+        lhs.accentKey == rhs.accentKey &&
+        lhs.actionTitle == rhs.actionTitle
+    }
 
     var body: some View {
         GlassPanel(cornerRadius: 20, padding: 18) {
@@ -1465,6 +1515,7 @@ struct TrackShelfCard: View {
                                     cornerRadius: 18,
                                     style: .vivid
                                 )
+                                .equatable()
                             }
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(item.title)
@@ -1509,6 +1560,7 @@ struct TrackShelfCard: View {
                                 cornerRadius: 20,
                                 style: .vivid
                             )
+                            .equatable()
                         }
                         Text(item.title)
                             .font(.system(size: 14, weight: item.rank == 1 ? .bold : .semibold))
@@ -1548,6 +1600,7 @@ struct TrackShelfCard: View {
                         cornerRadius: isHero ? 24 : 16,
                         style: .vivid
                     )
+                    .equatable()
                 }
 
                 VStack(alignment: .leading, spacing: 7) {
@@ -1789,6 +1842,14 @@ private struct ProfileDonutChart: View {
     var lineWidth: CGFloat = 14
     var showsCenterContent: Bool = true
 
+    private var innerDiameter: CGFloat {
+        max(0, chartSize - (lineWidth * 2) - 2)
+    }
+
+    private var isCompact: Bool {
+        innerDiameter < 92
+    }
+
     var body: some View {
         ZStack {
             ZStack {
@@ -1804,28 +1865,31 @@ private struct ProfileDonutChart: View {
                         )
                 }
             }
+            .padding(lineWidth / 2 + 1)
             .rotationEffect(.degrees(-90))
             .drawingGroup()
 
             if showsCenterContent {
-                VStack(spacing: 6) {
+                VStack(spacing: isCompact ? 2.5 : 5) {
                     if let centerBadge {
                         RankBadge(rank: centerBadge.rank, accentKey: centerBadge.accentKey, style: .inline)
                     }
                     Text(centerTitle)
-                        .font(.system(size: 13, weight: .bold))
+                        .font(.system(size: isCompact ? 11.5 : 13, weight: .bold))
                         .foregroundStyle(SonicTheme.textPrimary)
-                        .lineLimit(2)
+                        .lineLimit(isCompact ? 1 : 2)
+                        .minimumScaleFactor(isCompact ? 0.72 : 0.85)
                         .multilineTextAlignment(.center)
                     Text(centerSubtitle)
-                        .font(.system(size: 10, weight: .medium))
+                        .font(.system(size: isCompact ? 9 : 10, weight: .medium))
                         .foregroundStyle(SonicTheme.textSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(isCompact ? 0.72 : 0.85)
                         .multilineTextAlignment(.center)
                 }
-                .padding(.horizontal, max(12, chartSize * 0.14))
+                .frame(maxWidth: innerDiameter * (isCompact ? 0.78 : 0.82))
             }
         }
-        .frame(maxWidth: .infinity)
         .frame(width: chartSize, height: chartSize)
     }
 

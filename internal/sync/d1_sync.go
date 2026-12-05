@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -23,31 +24,74 @@ import (
 
 // D1Client D1 客户端封装
 type D1Client struct {
-	db          *sql.DB
-	cfg         *config.CloudflareConfig
-	syncRunning atomic.Bool
+	db                 *sql.DB
+	cfg                *config.CloudflareConfig
+	syncRunning        atomic.Bool
+	maxIncrementalRows int
 }
 
-const d1MaxParamsPerStatement = 31
-const d1ExecMaxRetries = 5
-const d1TrackUpsertFields = 14
-const d1PlayRecordUpsertFields = 20
-const d1TopAlbumUpsertFields = 8
-const d1DriverName = "cfd1"
+const (
+	// D1 单条语句最多支持 100 个参数，保留余量至 84 以兼容各表字段数并提升批大小。
+	d1MaxParamsPerStatement            = 84
+	d1ExecMaxRetries                   = 5
+	d1TrackUpsertFields                = 14
+	d1PlayRecordUpsertFields           = 21
+	d1TopAlbumUpsertFields             = 8
+	d1DriverName                       = "cfd1"
+	d1DefaultMaxIncrementalRowsPerTable = 2000
+)
+
+var (
+	// ErrD1SyncAlreadyRunning 表示已有 D1 同步任务在执行。
+	ErrD1SyncAlreadyRunning = errors.New("D1 sync already running")
+	// ErrD1DailyLimitExceeded 表示已触达 Cloudflare D1 每日行写入限额。
+	ErrD1DailyLimitExceeded = errors.New("D1 daily row write limit exceeded")
+	// ErrD1SyncWatermarkMissing 表示增量同步缺少有效水位，拒绝降级为全量扫描。
+	ErrD1SyncWatermarkMissing = errors.New("D1 sync watermark missing for incremental sync")
+	// ErrD1IncrementalLimitExceeded 表示单轮单表增量行数超过安全熔断阈值。
+	ErrD1IncrementalLimitExceeded = errors.New("D1 incremental sync row limit exceeded")
+
+	// Worker 实际未消费的冗余死索引清单（清理后可大幅降低写入放大）。
+	d1RedundantTracksIndexes = []string{
+		"idx_tracks_artist",
+		"idx_tracks_album",
+		"idx_tracks_genre",
+		"idx_tracks_source",
+		"idx_tracks_genre_play_count",
+	}
+	d1RedundantPlayRecordIndexes = []string{
+		"idx_play_records_artist",
+		"idx_play_records_source",
+		"idx_play_records_album_id",
+		"idx_play_records_music_brainz_id",
+		"idx_play_records_resolved_track_id",
+		"idx_play_records_resolution_status",
+		"idx_play_records_library_applied",
+	}
+)
 
 func batchSizeByParams(paramsPerRow int) int {
 	if paramsPerRow <= 0 {
 		return 1
 	}
-	size := d1MaxParamsPerStatement / paramsPerRow
-	if size < 1 {
-		return 1
+	return max(1, d1MaxParamsPerStatement/paramsPerRow)
+}
+
+func isD1DailyLimitError(err error) bool {
+	if err == nil {
+		return false
 	}
-	return size
+	if errors.Is(err, ErrD1DailyLimitExceeded) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "exceeded d1's free tier daily") ||
+		strings.Contains(msg, "daily row write limit") ||
+		(strings.Contains(msg, "d1") && strings.Contains(msg, "row write limit"))
 }
 
 func isRetryableD1Error(err error) bool {
-	if err == nil {
+	if err == nil || isD1DailyLimitError(err) {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
@@ -64,12 +108,11 @@ func isRetryableD1Error(err error) bool {
 		"503",
 		"504",
 	}
-	for _, keyword := range retryableKeywords {
-		if strings.Contains(msg, keyword) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(
+		retryableKeywords, func(keyword string) bool {
+			return strings.Contains(msg, keyword)
+		},
+	)
 }
 
 func d1OpenOptions() []otelsql.Option {
@@ -84,12 +127,15 @@ func d1OpenOptions() []otelsql.Option {
 	}
 }
 
-func (c *D1Client) execWithRetry(ctx context.Context, query string, args ...interface{}) (sql.Result, error) {
+func (c *D1Client) execWithRetry(ctx context.Context, query string, args ...any) (sql.Result, error) {
 	var lastErr error
 	for attempt := 1; attempt <= d1ExecMaxRetries; attempt++ {
 		result, err := c.db.ExecContext(ctx, query, args...)
 		if err == nil {
 			return result, nil
+		}
+		if isD1DailyLimitError(err) {
+			return nil, fmt.Errorf("%w: %w", ErrD1DailyLimitExceeded, err)
 		}
 		lastErr = err
 		if !isRetryableD1Error(err) || attempt == d1ExecMaxRetries {
@@ -98,7 +144,7 @@ func (c *D1Client) execWithRetry(ctx context.Context, query string, args ...inte
 
 		backoff := time.Duration(attempt) * time.Second
 		log.Warn(
-			ctx, "D1 exec failed, retrying",
+			ctx, "D1 执行失败，准备重试",
 			zap.Int("attempt", attempt),
 			zap.Int("max_retries", d1ExecMaxRetries),
 			zap.Duration("backoff", backoff),
@@ -114,6 +160,41 @@ func (c *D1Client) execWithRetry(ctx context.Context, query string, args ...inte
 	return nil, lastErr
 }
 
+// queryRowStringWithRetry 执行单列字符串查询并在遇到可重试网络异常时退避重试。
+func (c *D1Client) queryRowStringWithRetry(ctx context.Context, query string, args ...any) (string, error) {
+	var lastErr error
+	for attempt := 1; attempt <= d1ExecMaxRetries; attempt++ {
+		var value sql.NullString
+		err := c.db.QueryRowContext(ctx, query, args...).Scan(&value)
+		if err == nil {
+			return value.String, nil
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", sql.ErrNoRows
+		}
+		lastErr = err
+		if !isRetryableD1Error(err) || attempt == d1ExecMaxRetries {
+			break
+		}
+
+		backoff := time.Duration(attempt) * time.Second
+		log.Warn(
+			ctx, "D1 查询失败，准备重试",
+			zap.Int("attempt", attempt),
+			zap.Int("max_retries", d1ExecMaxRetries),
+			zap.Duration("backoff", backoff),
+			zap.Error(err),
+		)
+
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(backoff):
+		}
+	}
+	return "", lastErr
+}
+
 func (c *D1Client) ensureSchema(ctx context.Context) error {
 	if err := c.ensureSyncMetadataSchema(ctx); err != nil {
 		return err
@@ -124,15 +205,41 @@ func (c *D1Client) ensureSchema(ctx context.Context) error {
 	if err := c.ensureTrackPlayRecordsSchema(ctx); err != nil {
 		return err
 	}
+	if err := c.ensureGenresSchema(ctx); err != nil {
+		return err
+	}
+	if err := c.ensureDashboardOverviewSchema(ctx); err != nil {
+		return err
+	}
+	if err := c.ensurePlaySourceStatSchema(ctx); err != nil {
+		return err
+	}
+	if err := c.ensureTopArtistStatSchema(ctx); err != nil {
+		return err
+	}
 	if err := c.ensureTopAlbumStatSchema(ctx); err != nil {
+		return err
+	}
+	if err := c.ensureTopGenreStatSchema(ctx); err != nil {
+		return err
+	}
+	if err := c.ensurePlayTrendDailyStatSchema(ctx); err != nil {
+		return err
+	}
+	if err := c.ensurePlayTrendHourlyStatSchema(ctx); err != nil {
 		return err
 	}
 	return nil
 }
 
 func (c *D1Client) ensureSyncMetadataSchema(ctx context.Context) error {
-	_, err := c.execWithRetry(
-		ctx, `
+	exists, err := c.tableExists(ctx, "sync_metadata")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if _, err := c.execWithRetry(
+			ctx, `
 		CREATE TABLE IF NOT EXISTS sync_metadata (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			table_name TEXT NOT NULL UNIQUE,
@@ -143,9 +250,9 @@ func (c *D1Client) ensureSyncMetadataSchema(ctx context.Context) error {
 			updated_at TEXT NOT NULL
 		)
 	`,
-	)
-	if err != nil {
-		return fmt.Errorf("failed to ensure sync_metadata schema: %w", err)
+		); err != nil {
+			return fmt.Errorf("failed to ensure sync_metadata schema: %w", err)
+		}
 	}
 	if err := c.seedSyncMetadataBootstrap(ctx); err != nil {
 		return err
@@ -154,11 +261,30 @@ func (c *D1Client) ensureSyncMetadataSchema(ctx context.Context) error {
 }
 
 func (c *D1Client) seedSyncMetadataBootstrap(ctx context.Context) error {
+	// 使用聚合查询确保永远返回 1 行，避免 cfd1 在空结果集下触发越界。
+	existingCSV, err := c.queryRowStringWithRetry(
+		ctx,
+		"SELECT COALESCE(GROUP_CONCAT(table_name, ','), '') FROM sync_metadata",
+	)
+	if err != nil {
+		return fmt.Errorf("failed to query existing sync_metadata: %w", err)
+	}
+	existing := make(map[string]struct{})
+	for name := range strings.SplitSeq(existingCSV, ",") {
+		trimmed := strings.TrimSpace(name)
+		if trimmed != "" {
+			existing[trimmed] = struct{}{}
+		}
+	}
+
 	bootstrapAt := time.Now().Add(-72 * time.Hour).Format(time.RFC3339)
 	now := time.Now().Format(time.RFC3339)
 	tableNames := []string{"tracks", "track_play_records", "genres", "dashboard_stats"}
 
 	for _, tableName := range tableNames {
+		if _, ok := existing[tableName]; ok {
+			continue
+		}
 		_, err := c.execWithRetry(
 			ctx,
 			`
@@ -197,6 +323,47 @@ func (c *D1Client) tableHasColumn(ctx context.Context, tableName, columnName str
 		return false, err
 	}
 	return count > 0, nil
+}
+
+// listTableIndexes 查询指定表上所有显式索引名（聚合查询保证至少返回一行）。
+func (c *D1Client) listTableIndexes(ctx context.Context, tableName string) (map[string]struct{}, error) {
+	csv, err := c.queryRowStringWithRetry(
+		ctx,
+		"SELECT COALESCE(GROUP_CONCAT(name, ','), '') FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND name NOT LIKE 'sqlite_autoindex_%'",
+		tableName,
+	)
+	if err != nil {
+		return nil, err
+	}
+	indexes := make(map[string]struct{})
+	for name := range strings.SplitSeq(csv, ",") {
+		trimmed := strings.TrimSpace(name)
+		if trimmed != "" {
+			indexes[trimmed] = struct{}{}
+		}
+	}
+	return indexes, nil
+}
+
+type d1IndexSpec struct {
+	name      string
+	createSQL string
+}
+
+func (c *D1Client) ensureIndexesIfMissing(ctx context.Context, tableName string, specs []d1IndexSpec) error {
+	existing, err := c.listTableIndexes(ctx, tableName)
+	if err != nil {
+		return fmt.Errorf("failed to inspect indexes for %s: %w", tableName, err)
+	}
+	for _, spec := range specs {
+		if _, ok := existing[spec.name]; ok {
+			continue
+		}
+		if _, err := c.execWithRetry(ctx, spec.createSQL); err != nil {
+			return fmt.Errorf("failed to ensure index %s on %s: %w", spec.name, tableName, err)
+		}
+	}
+	return nil
 }
 
 func (c *D1Client) ensureTracksSchema(ctx context.Context) error {
@@ -252,21 +419,19 @@ func (c *D1Client) createTracksTable(ctx context.Context) error {
 }
 
 func (c *D1Client) ensureTracksIndexes(ctx context.Context) error {
-	statements := []string{
-		"CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist)",
-		"CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album)",
-		"CREATE INDEX IF NOT EXISTS idx_tracks_genre ON tracks(genre)",
-		"CREATE INDEX IF NOT EXISTS idx_tracks_source ON tracks(source)",
-		"CREATE INDEX IF NOT EXISTS idx_tracks_play_count ON tracks(play_count DESC)",
-		"CREATE INDEX IF NOT EXISTS idx_tracks_genre_play_count ON tracks(genre, play_count DESC)",
-		"CREATE INDEX IF NOT EXISTS idx_tracks_artist_track ON tracks(artist, track)",
-	}
-	for _, stmt := range statements {
-		if _, err := c.execWithRetry(ctx, stmt); err != nil {
-			return fmt.Errorf("failed to ensure tracks index: %w", err)
-		}
-	}
-	return nil
+	// 仅保留 Worker 查询真实消费的索引，削减写入放大。
+	return c.ensureIndexesIfMissing(
+		ctx, "tracks", []d1IndexSpec{
+			{
+				name:      "idx_tracks_play_count",
+				createSQL: "CREATE INDEX IF NOT EXISTS idx_tracks_play_count ON tracks(play_count DESC)",
+			},
+			{
+				name:      "idx_tracks_artist_track",
+				createSQL: "CREATE INDEX IF NOT EXISTS idx_tracks_artist_track ON tracks(artist, track)",
+			},
+		},
+	)
 }
 
 func (c *D1Client) migrateTracksTable(ctx context.Context, hasTrackNumber, hasDiscNumber bool) error {
@@ -385,6 +550,13 @@ func (c *D1Client) ensureTrackPlayRecordsSchema(ctx context.Context) error {
 }
 
 func (c *D1Client) createTrackPlayRecordsTable(ctx context.Context) error {
+	if err := c.createTrackPlayRecordsTableWithoutIndexes(ctx); err != nil {
+		return err
+	}
+	return c.ensureTrackPlayRecordsIndexes(ctx)
+}
+
+func (c *D1Client) createTrackPlayRecordsTableWithoutIndexes(ctx context.Context) error {
 	if _, err := c.execWithRetry(
 		ctx, `
 		CREATE TABLE IF NOT EXISTS track_play_records (
@@ -397,43 +569,40 @@ func (c *D1Client) createTrackPlayRecordsTable(ctx context.Context) error {
 			album_id INTEGER DEFAULT 0,
 			duration INTEGER,
 			play_time TEXT NOT NULL,
-				scrobbled INTEGER DEFAULT 0,
-				track_number INTEGER DEFAULT 0,
-				disc_number INTEGER DEFAULT 1,
-				music_brainz_id TEXT,
-				source TEXT,
-				cover_art_path TEXT,
-				resolved_track_id INTEGER DEFAULT 0,
-				resolution_status TEXT NOT NULL DEFAULT 'pending',
-				resolution_confidence INTEGER DEFAULT 0,
-				library_applied INTEGER DEFAULT 0,
-				created_at TEXT NOT NULL,
-				updated_at TEXT NOT NULL
-			)
+			scrobbled INTEGER DEFAULT 0,
+			track_number INTEGER DEFAULT 0,
+			disc_number INTEGER DEFAULT 1,
+			music_brainz_id TEXT,
+			source TEXT,
+			cover_art_path TEXT,
+			resolved_track_id INTEGER DEFAULT 0,
+			resolution_status TEXT NOT NULL DEFAULT 'pending',
+			resolution_confidence INTEGER DEFAULT 0,
+			library_applied INTEGER DEFAULT 0,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		)
 	`,
 	); err != nil {
 		return fmt.Errorf("failed to create track_play_records table: %w", err)
 	}
-	return c.ensureTrackPlayRecordsIndexes(ctx)
+	return nil
 }
 
 func (c *D1Client) ensureTrackPlayRecordsIndexes(ctx context.Context) error {
-	statements := []string{
-		"CREATE INDEX IF NOT EXISTS idx_play_records_play_time ON track_play_records(play_time DESC)",
-		"CREATE INDEX IF NOT EXISTS idx_play_records_artist ON track_play_records(artist)",
-		"CREATE INDEX IF NOT EXISTS idx_play_records_source ON track_play_records(source)",
-		"CREATE INDEX IF NOT EXISTS idx_play_records_album_id ON track_play_records(album_id)",
-		"CREATE INDEX IF NOT EXISTS idx_play_records_music_brainz_id ON track_play_records(music_brainz_id)",
-		"CREATE INDEX IF NOT EXISTS idx_play_records_resolved_track_id ON track_play_records(resolved_track_id)",
-		"CREATE INDEX IF NOT EXISTS idx_play_records_resolution_status ON track_play_records(resolution_status)",
-		"CREATE INDEX IF NOT EXISTS idx_play_records_library_applied ON track_play_records(library_applied)",
-	}
-	for _, stmt := range statements {
-		if _, err := c.execWithRetry(ctx, stmt); err != nil {
-			return fmt.Errorf("failed to ensure track_play_records index: %w", err)
-		}
-	}
-	return nil
+	// 仅保留 Worker 真正使用的查询索引；scrobbled=0 使用局部索引，避免日常已同步记录产生额外索引写入。
+	return c.ensureIndexesIfMissing(
+		ctx, "track_play_records", []d1IndexSpec{
+			{
+				name:      "idx_play_records_play_time",
+				createSQL: "CREATE INDEX IF NOT EXISTS idx_play_records_play_time ON track_play_records(play_time DESC)",
+			},
+			{
+				name:      "idx_play_records_unscrobbled",
+				createSQL: "CREATE INDEX IF NOT EXISTS idx_play_records_unscrobbled ON track_play_records(play_time DESC) WHERE scrobbled = 0",
+			},
+		},
+	)
 }
 
 func (c *D1Client) migrateTrackPlayRecordsTable(
@@ -535,6 +704,124 @@ func (c *D1Client) migrateTrackPlayRecordsTable(
 	return nil
 }
 
+func (c *D1Client) ensureGenresSchema(ctx context.Context) error {
+	exists, err := c.tableExists(ctx, "genres")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if _, err := c.execWithRetry(
+			ctx, `
+		CREATE TABLE IF NOT EXISTS genres (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			name TEXT NOT NULL UNIQUE,
+			name_zh TEXT,
+			play_count INTEGER DEFAULT 0,
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL
+		)
+	`,
+		); err != nil {
+			return fmt.Errorf("failed to create genres table: %w", err)
+		}
+	}
+	return c.ensureIndexesIfMissing(
+		ctx, "genres", []d1IndexSpec{
+			{
+				name:      "idx_genres_play_count",
+				createSQL: "CREATE INDEX IF NOT EXISTS idx_genres_play_count ON genres(play_count DESC)",
+			},
+		},
+	)
+}
+
+func (c *D1Client) ensureDashboardOverviewSchema(ctx context.Context) error {
+	exists, err := c.tableExists(ctx, "dashboard_stat")
+	if err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
+	if _, err := c.execWithRetry(
+		ctx, `
+		CREATE TABLE IF NOT EXISTS dashboard_stat (
+			id INTEGER PRIMARY KEY,
+			total_plays INTEGER DEFAULT 0,
+			total_tracks INTEGER DEFAULT 0,
+			total_artist INTEGER DEFAULT 0,
+			total_albums INTEGER DEFAULT 0,
+			updated_at TEXT NOT NULL
+		)
+	`,
+	); err != nil {
+		return fmt.Errorf("failed to create dashboard_stat table: %w", err)
+	}
+	return nil
+}
+
+func (c *D1Client) ensurePlaySourceStatSchema(ctx context.Context) error {
+	exists, err := c.tableExists(ctx, "play_source_stat")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if _, err := c.execWithRetry(
+			ctx, `
+		CREATE TABLE IF NOT EXISTS play_source_stat (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			source TEXT NOT NULL UNIQUE,
+			count INTEGER DEFAULT 0,
+			updated_at TEXT NOT NULL
+		)
+	`,
+		); err != nil {
+			return fmt.Errorf("failed to create play_source_stat table: %w", err)
+		}
+	}
+	return c.ensureIndexesIfMissing(
+		ctx, "play_source_stat", []d1IndexSpec{
+			{
+				name:      "idx_play_source_stat_count",
+				createSQL: "CREATE INDEX IF NOT EXISTS idx_play_source_stat_count ON play_source_stat(count DESC)",
+			},
+		},
+	)
+}
+
+func (c *D1Client) ensureTopArtistStatSchema(ctx context.Context) error {
+	exists, err := c.tableExists(ctx, "top_artist_stat")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if _, err := c.execWithRetry(
+			ctx, `
+		CREATE TABLE IF NOT EXISTS top_artist_stat (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			period_days INTEGER NOT NULL DEFAULT 0,
+			metric_type TEXT NOT NULL,
+			artist TEXT NOT NULL,
+			metric_value INTEGER DEFAULT 0,
+			rank INTEGER NOT NULL,
+			updated_at TEXT NOT NULL,
+			UNIQUE (period_days, metric_type, artist)
+		)
+	`,
+		); err != nil {
+			return fmt.Errorf("failed to create top_artist_stat table: %w", err)
+		}
+	}
+	return c.ensureIndexesIfMissing(
+		ctx, "top_artist_stat", []d1IndexSpec{
+			{
+				name:      "idx_top_artist_period_metric_rank",
+				createSQL: "CREATE INDEX IF NOT EXISTS idx_top_artist_period_metric_rank ON top_artist_stat(period_days, metric_type, rank)",
+			},
+		},
+	)
+}
+
 func (c *D1Client) ensureTopAlbumStatSchema(ctx context.Context) error {
 	exists, err := c.tableExists(ctx, "top_album_stat")
 	if err != nil {
@@ -580,23 +867,108 @@ func (c *D1Client) ensureTopAlbumStatSchema(ctx context.Context) error {
 		}
 	}
 
-	if _, err := c.execWithRetry(ctx, "CREATE INDEX IF NOT EXISTS idx_top_album_period_rank ON top_album_stat(period_days, rank)"); err != nil {
-		return fmt.Errorf("failed to ensure top_album_stat index: %w", err)
+	return c.ensureIndexesIfMissing(
+		ctx, "top_album_stat", []d1IndexSpec{
+			{
+				name:      "idx_top_album_period_rank",
+				createSQL: "CREATE INDEX IF NOT EXISTS idx_top_album_period_rank ON top_album_stat(period_days, rank)",
+			},
+		},
+	)
+}
+
+func (c *D1Client) ensureTopGenreStatSchema(ctx context.Context) error {
+	exists, err := c.tableExists(ctx, "top_genre_stat")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if _, err := c.execWithRetry(
+			ctx, `
+		CREATE TABLE IF NOT EXISTS top_genre_stat (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			genre_name TEXT NOT NULL UNIQUE,
+			genre_name_zh TEXT DEFAULT '',
+			track_genre_count INTEGER DEFAULT 0,
+			genre_count INTEGER DEFAULT 0,
+			rank INTEGER NOT NULL,
+			updated_at TEXT NOT NULL
+		)
+	`,
+		); err != nil {
+			return fmt.Errorf("failed to create top_genre_stat table: %w", err)
+		}
+	}
+	return c.ensureIndexesIfMissing(
+		ctx, "top_genre_stat", []d1IndexSpec{
+			{
+				name:      "idx_top_genre_rank",
+				createSQL: "CREATE INDEX IF NOT EXISTS idx_top_genre_rank ON top_genre_stat(rank)",
+			},
+		},
+	)
+}
+
+func (c *D1Client) ensurePlayTrendDailyStatSchema(ctx context.Context) error {
+	exists, err := c.tableExists(ctx, "play_trend_daily_stat")
+	if err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
+	if _, err := c.execWithRetry(
+		ctx, `
+		CREATE TABLE IF NOT EXISTS play_trend_daily_stat (
+			stat_date TEXT PRIMARY KEY,
+			play_count INTEGER DEFAULT 0,
+			updated_at TEXT NOT NULL
+		)
+	`,
+	); err != nil {
+		return fmt.Errorf("failed to create play_trend_daily_stat table: %w", err)
 	}
 	return nil
 }
 
-// NewD1Client 创建 D1 客户端
-func NewD1Client(cfg *config.CloudflareConfig) (*D1Client, error) {
+func (c *D1Client) ensurePlayTrendHourlyStatSchema(ctx context.Context) error {
+	exists, err := c.tableExists(ctx, "play_trend_hourly_stat")
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if _, err := c.execWithRetry(
+			ctx, `
+		CREATE TABLE IF NOT EXISTS play_trend_hourly_stat (
+			stat_date TEXT NOT NULL,
+			hour INTEGER NOT NULL,
+			play_count INTEGER DEFAULT 0,
+			updated_at TEXT NOT NULL,
+			PRIMARY KEY (stat_date, hour)
+		)
+	`,
+		); err != nil {
+			return fmt.Errorf("failed to create play_trend_hourly_stat table: %w", err)
+		}
+	}
+	return c.ensureIndexesIfMissing(
+		ctx, "play_trend_hourly_stat", []d1IndexSpec{
+			{
+				name:      "idx_play_trend_hourly_date",
+				createSQL: "CREATE INDEX IF NOT EXISTS idx_play_trend_hourly_date ON play_trend_hourly_stat(stat_date)",
+			},
+		},
+	)
+}
+
+func openD1Connection(cfg *config.CloudflareConfig) (*sql.DB, error) {
 	if cfg == nil {
 		return nil, fmt.Errorf("cloudflare config is nil")
 	}
-	// db, err := sql.Open("cfd1",
-	//    "d1://your-account-id:your-api-token@database-name-or-UUID")
-	dsn := fmt.Sprintf(
-		"d1://%s:%s@%s",
-		cfg.AccountID, cfg.APIToken, cfg.D1DatabaseID,
-	)
+	if cfg.AccountID == "" || cfg.APIToken == "" || cfg.D1DatabaseID == "" {
+		return nil, fmt.Errorf("cloudflare D1 config incomplete")
+	}
+	dsn := fmt.Sprintf("d1://%s:%s@%s", cfg.AccountID, cfg.APIToken, cfg.D1DatabaseID)
 
 	db, err := otelsql.Open(d1DriverName, dsn, d1OpenOptions()...)
 	if err != nil {
@@ -609,16 +981,24 @@ func NewD1Client(cfg *config.CloudflareConfig) (*D1Client, error) {
 		}
 	}
 
-	// 测试连接
-	// D1 API error 7403: The given account is not valid or is not authorized to access this service
-	// listing databases: listing databases (page 1): D1 API error 10000: Authentication error
 	if err := db.Ping(); err != nil {
+		_ = db.Close()
 		return nil, fmt.Errorf("failed to ping D1 database: %w", err)
+	}
+	return db, nil
+}
+
+// NewD1Client 创建 D1 客户端并确保表结构与索引就绪。
+func NewD1Client(cfg *config.CloudflareConfig) (*D1Client, error) {
+	db, err := openD1Connection(cfg)
+	if err != nil {
+		return nil, err
 	}
 
 	client := &D1Client{
-		db:  db,
-		cfg: cfg,
+		db:                 db,
+		cfg:                cfg,
+		maxIncrementalRows: d1DefaultMaxIncrementalRowsPerTable,
 	}
 
 	if err := client.ensureSchema(context.Background()); err != nil {
@@ -629,6 +1009,19 @@ func NewD1Client(cfg *config.CloudflareConfig) (*D1Client, error) {
 	return client, nil
 }
 
+// NewD1ClientReadOnly 创建仅用于只读审计的 D1 客户端（不执行任何 DDL 或引导写入）。
+func NewD1ClientReadOnly(cfg *config.CloudflareConfig) (*D1Client, error) {
+	db, err := openD1Connection(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &D1Client{
+		db:                 db,
+		cfg:                cfg,
+		maxIncrementalRows: d1DefaultMaxIncrementalRowsPerTable,
+	}, nil
+}
+
 // Close 关闭 D1 连接
 func (c *D1Client) Close() error {
 	if c.db != nil {
@@ -637,21 +1030,55 @@ func (c *D1Client) Close() error {
 	return nil
 }
 
+func (c *D1Client) incrementalRowLimit() int {
+	if c.maxIncrementalRows > 0 {
+		return c.maxIncrementalRows
+	}
+	return d1DefaultMaxIncrementalRowsPerTable
+}
+
+// resolveSyncWatermark 解析同步水位；增量模式下严禁因网络异常或缺少水位而降级为全量扫描。
+func (c *D1Client) resolveSyncWatermark(ctx context.Context, tableName string, incremental bool) (time.Time, error) {
+	if !incremental {
+		return time.Time{}, nil
+	}
+
+	lastSyncTime, err := c.getLastSyncTime(ctx, tableName)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("failed to resolve watermark for %s: %w", tableName, err)
+	}
+	if lastSyncTime.IsZero() {
+		return time.Time{}, fmt.Errorf("%w: table=%s", ErrD1SyncWatermarkMissing, tableName)
+	}
+	return lastSyncTime, nil
+}
+
+// checkIncrementalLimit 校验单次增量同步行数，防止异常拉全表打爆 D1 每日限额。
+func (c *D1Client) checkIncrementalLimit(ctx context.Context, tableName string, incremental bool, count int) error {
+	if !incremental {
+		return nil
+	}
+	limit := c.incrementalRowLimit()
+	if count > limit {
+		log.Error(
+			ctx, "D1 单次增量同步行数超过安全熔断阈值，已中止写入",
+			zap.String("table", tableName),
+			zap.Int("count", count),
+			zap.Int("limit", limit),
+		)
+		return fmt.Errorf("%w: table=%s count=%d limit=%d", ErrD1IncrementalLimitExceeded, tableName, count, limit)
+	}
+	return nil
+}
+
 // SyncTracks 同步曲目数据到 D1
 func (c *D1Client) SyncTracks(ctx context.Context, incremental bool) error {
 	log.Info(ctx, "Starting D1 tracks sync", zap.Bool("incremental", incremental))
+	syncStartedAt := time.Now()
 
-	// 获取最后同步时间
-	var lastSyncTime time.Time
-	var err error
-	lastSyncTime, err = c.getLastSyncTime(ctx, "tracks")
+	lastSyncTime, err := c.resolveSyncWatermark(ctx, "tracks", incremental)
 	if err != nil {
-		log.Warn(ctx, "Failed to get last sync time, performing full sync", zap.Error(err))
-		incremental = false
-	}
-	if !lastSyncTime.IsZero() {
-		incremental = true
-		log.Info(ctx, "Starting D1 tracks sync lastSyncTime", zap.Bool("incremental", incremental))
+		return err
 	}
 
 	// 从本地数据库获取曲目数据
@@ -664,6 +1091,9 @@ func (c *D1Client) SyncTracks(ctx context.Context, incremental bool) error {
 		log.Info(ctx, "No tracks to sync")
 		return nil
 	}
+	if err := c.checkIncrementalLimit(ctx, "tracks", incremental, len(tracks)); err != nil {
+		return err
+	}
 
 	log.Info(ctx, "Got tracks from local db", zap.Int("count", len(tracks)))
 
@@ -672,9 +1102,12 @@ func (c *D1Client) SyncTracks(ctx context.Context, incremental bool) error {
 		return fmt.Errorf("failed to batch upsert tracks: %w", err)
 	}
 
-	// 更新同步元数据
-	if err := c.updateSyncMetadata(ctx, "tracks", len(tracks)); err != nil {
+	// 更新同步元数据水位为本轮拉取开始时间，避免同步期间新增记录漏同步
+	if err := c.updateSyncMetadataAt(ctx, "tracks", len(tracks), syncStartedAt); err != nil {
 		log.Warn(ctx, "Failed to update sync metadata", zap.Error(err))
+		if isD1DailyLimitError(err) {
+			return err
+		}
 	}
 
 	log.Info(ctx, "D1 tracks sync completed", zap.Int("synced_count", len(tracks)))
@@ -698,17 +1131,12 @@ func (c *D1Client) getTracksFromLocal(ctx context.Context, incremental bool, las
 
 // batchUpsertTracks 批量插入或更新曲目数据
 func (c *D1Client) batchUpsertTracks(ctx context.Context, tracks []*model.Track) error {
-	// D1 单次事务限制,使用批量处理
-	// 14 params per row -> floor(31/14)=2
+	// 14 params per row -> floor(84/14)=6
 	batchSize := batchSizeByParams(d1TrackUpsertFields)
 	totalBatches := (len(tracks) + batchSize - 1) / batchSize
 
 	for i := 0; i < len(tracks); i += batchSize {
-		end := i + batchSize
-		if end > len(tracks) {
-			end = len(tracks)
-		}
-
+		end := min(i+batchSize, len(tracks))
 		batch := tracks[i:end]
 		currentBatch := (i / batchSize) + 1
 
@@ -733,10 +1161,9 @@ func (c *D1Client) upsertTracksBatch(ctx context.Context, tracks []*model.Track)
 		return nil
 	}
 
-	// 字段数量
 	const numFields = d1TrackUpsertFields
 	placeholders := make([]string, len(tracks))
-	args := make([]interface{}, 0, len(tracks)*numFields)
+	args := make([]any, 0, len(tracks)*numFields)
 
 	for i, track := range tracks {
 		placeholders[i] = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
@@ -761,10 +1188,27 @@ func (c *D1Client) upsertTracksBatch(ctx context.Context, tracks []*model.Track)
 
 	query := fmt.Sprintf(
 		`
-		INSERT OR REPLACE INTO tracks (
+		INSERT INTO tracks (
 			artist, album, track, album_artist, play_count, genre, duration, source, track_number, disc_number,
 			is_apple_music_fav, is_last_fm_fav, created_at, updated_at
 		) VALUES %s
+		ON CONFLICT(artist, album, track, disc_number, track_number) DO UPDATE SET
+			album_artist = excluded.album_artist,
+			play_count = excluded.play_count,
+			genre = excluded.genre,
+			duration = excluded.duration,
+			source = excluded.source,
+			is_apple_music_fav = excluded.is_apple_music_fav,
+			is_last_fm_fav = excluded.is_last_fm_fav,
+			updated_at = excluded.updated_at
+		WHERE tracks.album_artist IS NOT excluded.album_artist
+			OR tracks.play_count IS NOT excluded.play_count
+			OR tracks.genre IS NOT excluded.genre
+			OR tracks.duration IS NOT excluded.duration
+			OR tracks.source IS NOT excluded.source
+			OR tracks.is_apple_music_fav IS NOT excluded.is_apple_music_fav
+			OR tracks.is_last_fm_fav IS NOT excluded.is_last_fm_fav
+			OR tracks.updated_at IS NOT excluded.updated_at
 	`, strings.Join(placeholders, ", "),
 	)
 
@@ -778,18 +1222,11 @@ func (c *D1Client) upsertTracksBatch(ctx context.Context, tracks []*model.Track)
 // SyncPlayRecords 同步播放记录到 D1
 func (c *D1Client) SyncPlayRecords(ctx context.Context, incremental bool) error {
 	log.Info(ctx, "Starting D1 play records sync", zap.Bool("incremental", incremental))
+	syncStartedAt := time.Now()
 
-	// 获取最后同步时间
-	var lastSyncTime time.Time
-	var err error
-	lastSyncTime, err = c.getLastSyncTime(ctx, "track_play_records")
+	lastSyncTime, err := c.resolveSyncWatermark(ctx, "track_play_records", incremental)
 	if err != nil {
-		log.Warn(ctx, "Failed to get last sync time, performing full sync", zap.Error(err))
-		incremental = false
-	}
-	if !lastSyncTime.IsZero() {
-		incremental = true
-		log.Info(ctx, "Starting D1 records sync lastSyncTime", zap.Bool("incremental", incremental))
+		return err
 	}
 
 	records, err := c.getPlayRecordsFromLocal(ctx, incremental, lastSyncTime)
@@ -801,6 +1238,9 @@ func (c *D1Client) SyncPlayRecords(ctx context.Context, incremental bool) error 
 		log.Info(ctx, "No play records to sync")
 		return nil
 	}
+	if err := c.checkIncrementalLimit(ctx, "track_play_records", incremental, len(records)); err != nil {
+		return err
+	}
 
 	log.Info(ctx, "Got play records from local db", zap.Int("count", len(records)))
 
@@ -808,8 +1248,11 @@ func (c *D1Client) SyncPlayRecords(ctx context.Context, incremental bool) error 
 		return fmt.Errorf("failed to batch upsert play records: %w", err)
 	}
 
-	if err := c.updateSyncMetadata(ctx, "track_play_records", len(records)); err != nil {
+	if err := c.updateSyncMetadataAt(ctx, "track_play_records", len(records), syncStartedAt); err != nil {
 		log.Warn(ctx, "Failed to update sync metadata", zap.Error(err))
+		if isD1DailyLimitError(err) {
+			return err
+		}
 	}
 
 	log.Info(ctx, "D1 play records sync completed", zap.Int("synced_count", len(records)))
@@ -828,15 +1271,12 @@ func (c *D1Client) getPlayRecordsFromLocal(ctx context.Context, incremental bool
 }
 
 func (c *D1Client) batchUpsertPlayRecords(ctx context.Context, records []*model.TrackPlayRecord) error {
-	// 18 params per row -> floor(31/18)=1
+	// 21 params per row -> floor(84/21)=4
 	batchSize := batchSizeByParams(d1PlayRecordUpsertFields)
 	totalBatches := (len(records) + batchSize - 1) / batchSize
 
 	for i := 0; i < len(records); i += batchSize {
-		end := i + batchSize
-		if end > len(records) {
-			end = len(records)
-		}
+		end := min(i+batchSize, len(records))
 		batch := records[i:end]
 		currentBatch := (i / batchSize) + 1
 
@@ -861,12 +1301,13 @@ func (c *D1Client) upsertPlayRecordsBatch(ctx context.Context, records []*model.
 
 	const numFields = d1PlayRecordUpsertFields
 	placeholders := make([]string, len(records))
-	args := make([]interface{}, 0, len(records)*numFields)
+	args := make([]any, 0, len(records)*numFields)
 
 	for i, record := range records {
-		placeholders[i] = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+		placeholders[i] = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 		args = append(
 			args,
+			record.ID,
 			record.Artist,
 			record.AlbumArtist,
 			record.Album,
@@ -892,9 +1333,48 @@ func (c *D1Client) upsertPlayRecordsBatch(ctx context.Context, records []*model.
 
 	query := fmt.Sprintf(
 		`
-		INSERT OR REPLACE INTO track_play_records (
-			artist, album_artist, album, album_subtitle, track, album_id, duration, play_time, scrobbled, track_number, disc_number, music_brainz_id, source, cover_art_path, resolved_track_id, resolution_status, resolution_confidence, library_applied, created_at, updated_at
+		INSERT INTO track_play_records (
+			id, artist, album_artist, album, album_subtitle, track, album_id, duration, play_time, scrobbled, track_number, disc_number, music_brainz_id, source, cover_art_path, resolved_track_id, resolution_status, resolution_confidence, library_applied, created_at, updated_at
 		) VALUES %s
+		ON CONFLICT(id) DO UPDATE SET
+			artist = excluded.artist,
+			album_artist = excluded.album_artist,
+			album = excluded.album,
+			album_subtitle = excluded.album_subtitle,
+			track = excluded.track,
+			album_id = excluded.album_id,
+			duration = excluded.duration,
+			play_time = excluded.play_time,
+			scrobbled = excluded.scrobbled,
+			track_number = excluded.track_number,
+			disc_number = excluded.disc_number,
+			music_brainz_id = excluded.music_brainz_id,
+			source = excluded.source,
+			cover_art_path = excluded.cover_art_path,
+			resolved_track_id = excluded.resolved_track_id,
+			resolution_status = excluded.resolution_status,
+			resolution_confidence = excluded.resolution_confidence,
+			library_applied = excluded.library_applied,
+			updated_at = excluded.updated_at
+		WHERE track_play_records.artist IS NOT excluded.artist
+			OR track_play_records.album_artist IS NOT excluded.album_artist
+			OR track_play_records.album IS NOT excluded.album
+			OR track_play_records.album_subtitle IS NOT excluded.album_subtitle
+			OR track_play_records.track IS NOT excluded.track
+			OR track_play_records.album_id IS NOT excluded.album_id
+			OR track_play_records.duration IS NOT excluded.duration
+			OR track_play_records.play_time IS NOT excluded.play_time
+			OR track_play_records.scrobbled IS NOT excluded.scrobbled
+			OR track_play_records.track_number IS NOT excluded.track_number
+			OR track_play_records.disc_number IS NOT excluded.disc_number
+			OR track_play_records.music_brainz_id IS NOT excluded.music_brainz_id
+			OR track_play_records.source IS NOT excluded.source
+			OR track_play_records.cover_art_path IS NOT excluded.cover_art_path
+			OR track_play_records.resolved_track_id IS NOT excluded.resolved_track_id
+			OR track_play_records.resolution_status IS NOT excluded.resolution_status
+			OR track_play_records.resolution_confidence IS NOT excluded.resolution_confidence
+			OR track_play_records.library_applied IS NOT excluded.library_applied
+			OR track_play_records.updated_at IS NOT excluded.updated_at
 	`, strings.Join(placeholders, ", "),
 	)
 
@@ -907,19 +1387,13 @@ func (c *D1Client) upsertPlayRecordsBatch(ctx context.Context, records []*model.
 // SyncGenres 同步流派数据到 D1
 func (c *D1Client) SyncGenres(ctx context.Context, incremental bool) error {
 	log.Info(ctx, "Starting D1 genres sync", zap.Bool("incremental", incremental))
+	syncStartedAt := time.Now()
 
-	// 获取最后同步时间
-	var lastSyncTime time.Time
-	var err error
-	lastSyncTime, err = c.getLastSyncTime(ctx, "genres")
+	lastSyncTime, err := c.resolveSyncWatermark(ctx, "genres", incremental)
 	if err != nil {
-		log.Warn(ctx, "Failed to get last sync time, performing full sync", zap.Error(err))
-		incremental = false
+		return err
 	}
-	if !lastSyncTime.IsZero() {
-		incremental = true
-		log.Info(ctx, "Starting D1 tracks sync lastSyncTime", zap.Bool("incremental", incremental))
-	}
+
 	genres, err := c.getGenresFromLocal(ctx, incremental, lastSyncTime)
 	if err != nil {
 		return fmt.Errorf("failed to get genres from local db: %w", err)
@@ -929,6 +1403,9 @@ func (c *D1Client) SyncGenres(ctx context.Context, incremental bool) error {
 		log.Info(ctx, "No genres to sync")
 		return nil
 	}
+	if err := c.checkIncrementalLimit(ctx, "genres", incremental, len(genres)); err != nil {
+		return err
+	}
 
 	log.Info(ctx, "Got genres from local db", zap.Int("count", len(genres)))
 
@@ -936,8 +1413,11 @@ func (c *D1Client) SyncGenres(ctx context.Context, incremental bool) error {
 		return fmt.Errorf("failed to batch upsert genres: %w", err)
 	}
 
-	if err := c.updateSyncMetadata(ctx, "genres", len(genres)); err != nil {
+	if err := c.updateSyncMetadataAt(ctx, "genres", len(genres), syncStartedAt); err != nil {
 		log.Warn(ctx, "Failed to update sync metadata", zap.Error(err))
+		if isD1DailyLimitError(err) {
+			return err
+		}
 	}
 
 	log.Info(ctx, "D1 genres sync completed", zap.Int("synced_count", len(genres)))
@@ -945,13 +1425,13 @@ func (c *D1Client) SyncGenres(ctx context.Context, incremental bool) error {
 }
 
 // SyncDashboardStats 同步 dashboard 统计表到 D1
-func (c *D1Client) SyncDashboardStats(ctx context.Context) error {
-	log.Info(ctx, "Starting D1 dashboard stats sync")
+func (c *D1Client) SyncDashboardStats(ctx context.Context, incremental bool) error {
+	log.Info(ctx, "Starting D1 dashboard stats sync", zap.Bool("incremental", incremental))
+	syncStartedAt := time.Now()
 
-	lastSyncTime, err := c.getLastSyncTime(ctx, "dashboard_stats")
+	lastSyncTime, err := c.resolveSyncWatermark(ctx, "dashboard_stats", incremental)
 	if err != nil {
-		log.Warn(ctx, "Failed to get dashboard stats last sync time, using full sync fallback", zap.Error(err))
-		lastSyncTime = time.Time{}
+		return err
 	}
 
 	overviewRows, err := model.GetDashboardStatsUpdatedSince(ctx, lastSyncTime)
@@ -988,9 +1468,12 @@ func (c *D1Client) SyncDashboardStats(ctx context.Context) error {
 		log.Info(ctx, "No dashboard stats changes to sync")
 		return nil
 	}
+	if err := c.checkIncrementalLimit(ctx, "dashboard_stats", incremental, totalCount); err != nil {
+		return err
+	}
 
-	// 仅首次同步执行一次全量清理，后续增量同步不再全量 DELETE + 全量 INSERT。
-	if lastSyncTime.IsZero() {
+	// 仅显式全量同步时才重置全部统计表，避免增量异常误删线上一览。
+	if !incremental {
 		if err := c.resetDashboardStatTables(ctx); err != nil {
 			return fmt.Errorf("failed to reset D1 dashboard stat tables: %w", err)
 		}
@@ -1018,15 +1501,40 @@ func (c *D1Client) SyncDashboardStats(ctx context.Context) error {
 		return fmt.Errorf("failed to sync hourly trend stats: %w", err)
 	}
 
-	// 增量同步模式下，清理遗留旧数据（由本地“删后重建”造成）。
-	if !lastSyncTime.IsZero() {
-		if err := c.cleanupStaleDashboardStatRows(ctx, lastSyncTime); err != nil {
+	// 增量同步模式下，仅对本轮实际发生整批刷新的表清理历史遗留旧行，避免空表被误清空。
+	if incremental {
+		var changedTables []string
+		if len(overviewRows) > 0 {
+			changedTables = append(changedTables, "dashboard_stat")
+		}
+		if len(sourceRows) > 0 {
+			changedTables = append(changedTables, "play_source_stat")
+		}
+		if len(artistRows) > 0 {
+			changedTables = append(changedTables, "top_artist_stat")
+		}
+		if len(albumRows) > 0 {
+			changedTables = append(changedTables, "top_album_stat")
+		}
+		if len(genreRows) > 0 {
+			changedTables = append(changedTables, "top_genre_stat")
+		}
+		if len(trendDailyRows) > 0 {
+			changedTables = append(changedTables, "play_trend_daily_stat")
+		}
+		if len(trendHourlyRows) > 0 {
+			changedTables = append(changedTables, "play_trend_hourly_stat")
+		}
+		if err := c.cleanupStaleDashboardStatRows(ctx, lastSyncTime, changedTables); err != nil {
 			return fmt.Errorf("failed to cleanup stale dashboard stats rows: %w", err)
 		}
 	}
 
-	if err := c.updateSyncMetadata(ctx, "dashboard_stats", totalCount); err != nil {
+	if err := c.updateSyncMetadataAt(ctx, "dashboard_stats", totalCount, syncStartedAt); err != nil {
 		log.Warn(ctx, "Failed to update dashboard stats sync metadata", zap.Error(err))
+		if isD1DailyLimitError(err) {
+			return err
+		}
 	}
 
 	log.Info(
@@ -1042,17 +1550,11 @@ func (c *D1Client) SyncDashboardStats(ctx context.Context) error {
 	return nil
 }
 
-func (c *D1Client) cleanupStaleDashboardStatRows(ctx context.Context, lastSyncTime time.Time) error {
-	lastSyncAt := lastSyncTime.Format(time.RFC3339)
-	tables := []string{
-		"dashboard_stat",
-		"play_source_stat",
-		"top_artist_stat",
-		"top_album_stat",
-		"top_genre_stat",
-		"play_trend_daily_stat",
-		"play_trend_hourly_stat",
+func (c *D1Client) cleanupStaleDashboardStatRows(ctx context.Context, lastSyncTime time.Time, tables []string) error {
+	if len(tables) == 0 {
+		return nil
 	}
+	lastSyncAt := lastSyncTime.Format(time.RFC3339)
 
 	for _, table := range tables {
 		query := fmt.Sprintf("DELETE FROM %s WHERE updated_at < ?", table)
@@ -1085,13 +1587,9 @@ func (c *D1Client) batchUpsertDashboardOverview(ctx context.Context, rows []*mod
 	if len(rows) == 0 {
 		return nil
 	}
-	// 6 params per row -> floor(31/6)=5
 	batchSize := batchSizeByParams(6)
 	for i := 0; i < len(rows); i += batchSize {
-		end := i + batchSize
-		if end > len(rows) {
-			end = len(rows)
-		}
+		end := min(i+batchSize, len(rows))
 		if err := c.upsertDashboardOverviewBatch(ctx, rows[i:end]); err != nil {
 			return err
 		}
@@ -1101,13 +1599,19 @@ func (c *D1Client) batchUpsertDashboardOverview(ctx context.Context, rows []*mod
 
 func (c *D1Client) upsertDashboardOverviewBatch(ctx context.Context, rows []*model.DashboardStat) error {
 	placeholders := make([]string, len(rows))
-	args := make([]interface{}, 0, len(rows)*6)
+	args := make([]any, 0, len(rows)*6)
 	for i, row := range rows {
 		placeholders[i] = "(?, ?, ?, ?, ?, ?)"
 		args = append(args, row.ID, row.TotalPlays, row.TotalTracks, row.TotalArtist, row.TotalAlbums, row.UpdatedAt.Format(time.RFC3339))
 	}
 	query := fmt.Sprintf(
-		"INSERT OR REPLACE INTO dashboard_stat (id, total_plays, total_tracks, total_artist, total_albums, updated_at) VALUES %s",
+		`INSERT INTO dashboard_stat (id, total_plays, total_tracks, total_artist, total_albums, updated_at) VALUES %s
+		ON CONFLICT(id) DO UPDATE SET
+			total_plays = excluded.total_plays,
+			total_tracks = excluded.total_tracks,
+			total_artist = excluded.total_artist,
+			total_albums = excluded.total_albums,
+			updated_at = excluded.updated_at`,
 		strings.Join(placeholders, ", "),
 	)
 	_, err := c.execWithRetry(ctx, query, args...)
@@ -1118,13 +1622,9 @@ func (c *D1Client) batchUpsertPlaySourceStats(ctx context.Context, rows []*model
 	if len(rows) == 0 {
 		return nil
 	}
-	// 4 params per row -> floor(31/4)=7
-	batchSize := batchSizeByParams(4)
+	batchSize := batchSizeByParams(3)
 	for i := 0; i < len(rows); i += batchSize {
-		end := i + batchSize
-		if end > len(rows) {
-			end = len(rows)
-		}
+		end := min(i+batchSize, len(rows))
 		if err := c.upsertPlaySourceStatsBatch(ctx, rows[i:end]); err != nil {
 			return err
 		}
@@ -1134,13 +1634,16 @@ func (c *D1Client) batchUpsertPlaySourceStats(ctx context.Context, rows []*model
 
 func (c *D1Client) upsertPlaySourceStatsBatch(ctx context.Context, rows []*model.PlaySourceStat) error {
 	placeholders := make([]string, len(rows))
-	args := make([]interface{}, 0, len(rows)*3)
+	args := make([]any, 0, len(rows)*3)
 	for i, row := range rows {
 		placeholders[i] = "(?, ?, ?)"
 		args = append(args, row.Source, row.Count, row.UpdatedAt.Format(time.RFC3339))
 	}
 	query := fmt.Sprintf(
-		"INSERT OR REPLACE INTO play_source_stat (source, count, updated_at) VALUES %s",
+		`INSERT INTO play_source_stat (source, count, updated_at) VALUES %s
+		ON CONFLICT(source) DO UPDATE SET
+			count = excluded.count,
+			updated_at = excluded.updated_at`,
 		strings.Join(placeholders, ", "),
 	)
 	_, err := c.execWithRetry(ctx, query, args...)
@@ -1151,13 +1654,9 @@ func (c *D1Client) batchUpsertTopArtistStats(ctx context.Context, rows []*model.
 	if len(rows) == 0 {
 		return nil
 	}
-	// 6 params per row -> floor(31/6)=5
 	batchSize := batchSizeByParams(6)
 	for i := 0; i < len(rows); i += batchSize {
-		end := i + batchSize
-		if end > len(rows) {
-			end = len(rows)
-		}
+		end := min(i+batchSize, len(rows))
 		if err := c.upsertTopArtistStatsBatch(ctx, rows[i:end]); err != nil {
 			return err
 		}
@@ -1167,13 +1666,17 @@ func (c *D1Client) batchUpsertTopArtistStats(ctx context.Context, rows []*model.
 
 func (c *D1Client) upsertTopArtistStatsBatch(ctx context.Context, rows []*model.TopArtistStat) error {
 	placeholders := make([]string, len(rows))
-	args := make([]interface{}, 0, len(rows)*6)
+	args := make([]any, 0, len(rows)*6)
 	for i, row := range rows {
 		placeholders[i] = "(?, ?, ?, ?, ?, ?)"
 		args = append(args, row.PeriodDays, row.MetricType, row.Artist, row.MetricValue, row.Rank, row.UpdatedAt.Format(time.RFC3339))
 	}
 	query := fmt.Sprintf(
-		"INSERT OR REPLACE INTO top_artist_stat (period_days, metric_type, artist, metric_value, rank, updated_at) VALUES %s",
+		`INSERT INTO top_artist_stat (period_days, metric_type, artist, metric_value, rank, updated_at) VALUES %s
+		ON CONFLICT(period_days, metric_type, artist) DO UPDATE SET
+			metric_value = excluded.metric_value,
+			rank = excluded.rank,
+			updated_at = excluded.updated_at`,
 		strings.Join(placeholders, ", "),
 	)
 	_, err := c.execWithRetry(ctx, query, args...)
@@ -1184,13 +1687,9 @@ func (c *D1Client) batchUpsertTopAlbumStats(ctx context.Context, rows []*model.T
 	if len(rows) == 0 {
 		return nil
 	}
-	// 7 params per row -> floor(31/7)=4
 	batchSize := batchSizeByParams(d1TopAlbumUpsertFields)
 	for i := 0; i < len(rows); i += batchSize {
-		end := i + batchSize
-		if end > len(rows) {
-			end = len(rows)
-		}
+		end := min(i+batchSize, len(rows))
 		if err := c.upsertTopAlbumStatsBatch(ctx, rows[i:end]); err != nil {
 			return err
 		}
@@ -1200,13 +1699,19 @@ func (c *D1Client) batchUpsertTopAlbumStats(ctx context.Context, rows []*model.T
 
 func (c *D1Client) upsertTopAlbumStatsBatch(ctx context.Context, rows []*model.TopAlbumStat) error {
 	placeholders := make([]string, len(rows))
-	args := make([]interface{}, 0, len(rows)*d1TopAlbumUpsertFields)
+	args := make([]any, 0, len(rows)*d1TopAlbumUpsertFields)
 	for i, row := range rows {
 		placeholders[i] = "(?, ?, ?, ?, ?, ?, ?, ?)"
 		args = append(args, row.PeriodDays, row.AlbumID, row.Album, row.AlbumSubtitle, row.Artist, row.PlayCount, row.Rank, row.UpdatedAt.Format(time.RFC3339))
 	}
 	query := fmt.Sprintf(
-		"INSERT OR REPLACE INTO top_album_stat (period_days, album_id, album, album_subtitle, artist, play_count, rank, updated_at) VALUES %s",
+		`INSERT INTO top_album_stat (period_days, album_id, album, album_subtitle, artist, play_count, rank, updated_at) VALUES %s
+		ON CONFLICT(period_days, album, artist) DO UPDATE SET
+			album_id = excluded.album_id,
+			album_subtitle = excluded.album_subtitle,
+			play_count = excluded.play_count,
+			rank = excluded.rank,
+			updated_at = excluded.updated_at`,
 		strings.Join(placeholders, ", "),
 	)
 	_, err := c.execWithRetry(ctx, query, args...)
@@ -1217,13 +1722,9 @@ func (c *D1Client) batchUpsertTopGenreStats(ctx context.Context, rows []*model.T
 	if len(rows) == 0 {
 		return nil
 	}
-	// 6 params per row -> floor(31/6)=5
 	batchSize := batchSizeByParams(6)
 	for i := 0; i < len(rows); i += batchSize {
-		end := i + batchSize
-		if end > len(rows) {
-			end = len(rows)
-		}
+		end := min(i+batchSize, len(rows))
 		if err := c.upsertTopGenreStatsBatch(ctx, rows[i:end]); err != nil {
 			return err
 		}
@@ -1233,13 +1734,19 @@ func (c *D1Client) batchUpsertTopGenreStats(ctx context.Context, rows []*model.T
 
 func (c *D1Client) upsertTopGenreStatsBatch(ctx context.Context, rows []*model.TopGenreStat) error {
 	placeholders := make([]string, len(rows))
-	args := make([]interface{}, 0, len(rows)*6)
+	args := make([]any, 0, len(rows)*6)
 	for i, row := range rows {
 		placeholders[i] = "(?, ?, ?, ?, ?, ?)"
 		args = append(args, row.GenreName, row.GenreNameZh, row.TrackGenreCount, row.GenreCount, row.Rank, row.UpdatedAt.Format(time.RFC3339))
 	}
 	query := fmt.Sprintf(
-		"INSERT OR REPLACE INTO top_genre_stat (genre_name, genre_name_zh, track_genre_count, genre_count, rank, updated_at) VALUES %s",
+		`INSERT INTO top_genre_stat (genre_name, genre_name_zh, track_genre_count, genre_count, rank, updated_at) VALUES %s
+		ON CONFLICT(genre_name) DO UPDATE SET
+			genre_name_zh = excluded.genre_name_zh,
+			track_genre_count = excluded.track_genre_count,
+			genre_count = excluded.genre_count,
+			rank = excluded.rank,
+			updated_at = excluded.updated_at`,
 		strings.Join(placeholders, ", "),
 	)
 	_, err := c.execWithRetry(ctx, query, args...)
@@ -1250,13 +1757,9 @@ func (c *D1Client) batchUpsertPlayTrendDailyStats(ctx context.Context, rows []*m
 	if len(rows) == 0 {
 		return nil
 	}
-	// 3 params per row -> floor(31/3)=10
 	batchSize := batchSizeByParams(3)
 	for i := 0; i < len(rows); i += batchSize {
-		end := i + batchSize
-		if end > len(rows) {
-			end = len(rows)
-		}
+		end := min(i+batchSize, len(rows))
 		if err := c.upsertPlayTrendDailyStatsBatch(ctx, rows[i:end]); err != nil {
 			return err
 		}
@@ -1266,13 +1769,16 @@ func (c *D1Client) batchUpsertPlayTrendDailyStats(ctx context.Context, rows []*m
 
 func (c *D1Client) upsertPlayTrendDailyStatsBatch(ctx context.Context, rows []*model.PlayTrendDailyStat) error {
 	placeholders := make([]string, len(rows))
-	args := make([]interface{}, 0, len(rows)*3)
+	args := make([]any, 0, len(rows)*3)
 	for i, row := range rows {
 		placeholders[i] = "(?, ?, ?)"
 		args = append(args, row.StatDate.Format("2006-01-02"), row.PlayCount, row.UpdatedAt.Format(time.RFC3339))
 	}
 	query := fmt.Sprintf(
-		"INSERT OR REPLACE INTO play_trend_daily_stat (stat_date, play_count, updated_at) VALUES %s",
+		`INSERT INTO play_trend_daily_stat (stat_date, play_count, updated_at) VALUES %s
+		ON CONFLICT(stat_date) DO UPDATE SET
+			play_count = excluded.play_count,
+			updated_at = excluded.updated_at`,
 		strings.Join(placeholders, ", "),
 	)
 	_, err := c.execWithRetry(ctx, query, args...)
@@ -1283,13 +1789,9 @@ func (c *D1Client) batchUpsertPlayTrendHourlyStats(ctx context.Context, rows []*
 	if len(rows) == 0 {
 		return nil
 	}
-	// 4 params per row -> floor(31/4)=7
 	batchSize := batchSizeByParams(4)
 	for i := 0; i < len(rows); i += batchSize {
-		end := i + batchSize
-		if end > len(rows) {
-			end = len(rows)
-		}
+		end := min(i+batchSize, len(rows))
 		if err := c.upsertPlayTrendHourlyStatsBatch(ctx, rows[i:end]); err != nil {
 			return err
 		}
@@ -1299,13 +1801,16 @@ func (c *D1Client) batchUpsertPlayTrendHourlyStats(ctx context.Context, rows []*
 
 func (c *D1Client) upsertPlayTrendHourlyStatsBatch(ctx context.Context, rows []*model.PlayTrendHourlyStat) error {
 	placeholders := make([]string, len(rows))
-	args := make([]interface{}, 0, len(rows)*4)
+	args := make([]any, 0, len(rows)*4)
 	for i, row := range rows {
 		placeholders[i] = "(?, ?, ?, ?)"
 		args = append(args, row.StatDate.Format("2006-01-02"), row.Hour, row.PlayCount, row.UpdatedAt.Format(time.RFC3339))
 	}
 	query := fmt.Sprintf(
-		"INSERT OR REPLACE INTO play_trend_hourly_stat (stat_date, hour, play_count, updated_at) VALUES %s",
+		`INSERT INTO play_trend_hourly_stat (stat_date, hour, play_count, updated_at) VALUES %s
+		ON CONFLICT(stat_date, hour) DO UPDATE SET
+			play_count = excluded.play_count,
+			updated_at = excluded.updated_at`,
 		strings.Join(placeholders, ", "),
 	)
 	_, err := c.execWithRetry(ctx, query, args...)
@@ -1324,15 +1829,11 @@ func (c *D1Client) getGenresFromLocal(ctx context.Context, incremental bool, las
 }
 
 func (c *D1Client) batchUpsertGenres(ctx context.Context, genres []*model.Genre) error {
-	// 5 params per row -> floor(31/5)=6
 	batchSize := batchSizeByParams(5)
 	totalBatches := (len(genres) + batchSize - 1) / batchSize
 
 	for i := 0; i < len(genres); i += batchSize {
-		end := i + batchSize
-		if end > len(genres) {
-			end = len(genres)
-		}
+		end := min(i+batchSize, len(genres))
 		batch := genres[i:end]
 		currentBatch := (i / batchSize) + 1
 
@@ -1357,7 +1858,7 @@ func (c *D1Client) upsertGenresBatch(ctx context.Context, genres []*model.Genre)
 
 	const numFields = 5
 	placeholders := make([]string, len(genres))
-	args := make([]interface{}, 0, len(genres)*numFields)
+	args := make([]any, 0, len(genres)*numFields)
 
 	for i, genre := range genres {
 		placeholders[i] = "(?, ?, ?, ?, ?)"
@@ -1373,9 +1874,16 @@ func (c *D1Client) upsertGenresBatch(ctx context.Context, genres []*model.Genre)
 
 	query := fmt.Sprintf(
 		`
-		INSERT OR REPLACE INTO genres (
+		INSERT INTO genres (
 			name, name_zh, play_count, created_at, updated_at
 		) VALUES %s
+		ON CONFLICT(name) DO UPDATE SET
+			name_zh = excluded.name_zh,
+			play_count = excluded.play_count,
+			updated_at = excluded.updated_at
+		WHERE genres.name_zh IS NOT excluded.name_zh
+			OR genres.play_count IS NOT excluded.play_count
+			OR genres.updated_at IS NOT excluded.updated_at
 	`, strings.Join(placeholders, ", "),
 	)
 
@@ -1385,36 +1893,52 @@ func (c *D1Client) upsertGenresBatch(ctx context.Context, genres []*model.Genre)
 	return nil
 }
 
-// getLastSyncTime 获取最后同步时间
+// getLastSyncTime 获取最后同步时间；网络/驱动查询错误严禁被空字符串吞没。
 func (c *D1Client) getLastSyncTime(ctx context.Context, tableName string) (time.Time, error) {
-	var lastSyncTimeStr string
-	err := c.db.QueryRowContext(
+	lastSyncTimeStr, err := c.queryRowStringWithRetry(
 		ctx,
 		"SELECT COALESCE(MAX(last_sync_time), '') FROM sync_metadata WHERE table_name = ?",
 		tableName,
-	).Scan(&lastSyncTimeStr)
-
-	if errors.Is(err, sql.ErrNoRows) || lastSyncTimeStr == "" {
-		// 首次同步,返回零时间
+	)
+	if errors.Is(err, sql.ErrNoRows) {
 		return time.Time{}, nil
 	}
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, fmt.Errorf("failed to query last_sync_time for %s: %w", tableName, err)
 	}
 
-	return time.Parse(time.RFC3339, lastSyncTimeStr)
+	lastSyncTimeStr = strings.TrimSpace(lastSyncTimeStr)
+	if lastSyncTimeStr == "" {
+		return time.Time{}, nil
+	}
+
+	parsed, err := time.Parse(time.RFC3339, lastSyncTimeStr)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("failed to parse last_sync_time %q for %s: %w", lastSyncTimeStr, tableName, err)
+	}
+	return parsed, nil
 }
 
-// updateSyncMetadata 更新同步元数据
+// updateSyncMetadata 更新同步元数据（以当前时间推进水位）。
 func (c *D1Client) updateSyncMetadata(ctx context.Context, tableName string, syncCount int) error {
-	now := time.Now()
+	return c.updateSyncMetadataAt(ctx, tableName, syncCount, time.Now())
+}
+
+// updateSyncMetadataAt 更新同步元数据至指定水位时间。
+func (c *D1Client) updateSyncMetadataAt(ctx context.Context, tableName string, syncCount int, syncAt time.Time) error {
+	nowStr := time.Now().Format(time.RFC3339)
+	syncAtStr := syncAt.Format(time.RFC3339)
 
 	_, err := c.execWithRetry(
 		ctx, `
-		INSERT OR REPLACE INTO sync_metadata (
+		INSERT INTO sync_metadata (
 			table_name, last_sync_time, sync_count, created_at, updated_at
 		) VALUES (?, ?, ?, ?, ?)
-	`, tableName, now.Format(time.RFC3339), syncCount, now.Format(time.RFC3339), now.Format(time.RFC3339),
+		ON CONFLICT(table_name) DO UPDATE SET
+			last_sync_time = excluded.last_sync_time,
+			sync_count = excluded.sync_count,
+			updated_at = excluded.updated_at
+	`, tableName, syncAtStr, syncCount, nowStr, nowStr,
 	)
 
 	return err
@@ -1464,12 +1988,14 @@ func (c *D1Client) SyncAll(ctx context.Context, incremental bool) error {
 	}
 
 	// 同步 dashboard 统计数据
-	if err := c.SyncDashboardStats(ctx); err != nil {
+	if err := c.SyncDashboardStats(ctx, incremental); err != nil {
+		if isD1DailyLimitError(err) {
+			log.Error(ctx, "Failed to sync dashboard stats due to D1 daily limit", zap.Error(err))
+			return err
+		}
 		log.Warn(ctx, "Failed to sync dashboard stats, skipping", zap.Error(err))
 	}
 
 	log.Info(ctx, "D1 sync completed successfully", zap.Bool("incremental", incremental))
 	return nil
 }
-
-var ErrD1SyncAlreadyRunning = fmt.Errorf("D1 sync already running")
