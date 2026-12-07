@@ -41,4 +41,6 @@ enum UIAccessibilityID {
     static let insightJobProgressCard = "insightJob.progressCard"
     static let insightJobProgressBar = "insightJob.progressBar"
     static let insightJobStepList = "insightJob.stepList"
+    static let albumNeoDBIntroCard = "album.neodb.introCard"
+    static let albumNeoDBCommentsCard = "album.neodb.commentsCard"
 }

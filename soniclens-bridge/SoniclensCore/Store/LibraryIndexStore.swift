@@ -4,7 +4,7 @@ import SQLite3
 private let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
 actor LibraryIndexStore {
-    static let syncSchemaVersion = 9
+    static let syncSchemaVersion = 10
     private static let databaseFileName = "soniclens-library-index.sqlite"
     private static let appSupportDirectoryName = "SonicLens"
     private static let dataDirectoryName = "data"
@@ -94,6 +94,7 @@ actor LibraryIndexStore {
                 is_apple_music_fav INTEGER NOT NULL DEFAULT 0,
                 is_last_fm_fav INTEGER NOT NULL DEFAULT 0,
                 is_favorited_effective INTEGER NOT NULL DEFAULT 0,
+                has_insight INTEGER NOT NULL DEFAULT 0,
                 is_reported INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT,
                 updated_at TEXT
@@ -363,7 +364,7 @@ actor LibraryIndexStore {
         if hasPosition {
             sql = """
             SELECT id, artist, album, track, play_count, track_number, disc_number, duration,
-                   is_apple_music_fav, is_last_fm_fav, created_at, updated_at
+                   is_apple_music_fav, is_last_fm_fav, has_insight, created_at, updated_at
             FROM track_index
             WHERE artist = ? AND album = ? AND track = ?
               AND track_number = COALESCE(?, track_number)
@@ -373,7 +374,7 @@ actor LibraryIndexStore {
         } else {
             sql = """
             SELECT id, artist, album, track, play_count, track_number, disc_number, duration,
-                   is_apple_music_fav, is_last_fm_fav, created_at, updated_at
+                   is_apple_music_fav, is_last_fm_fav, has_insight, created_at, updated_at
             FROM track_index
             WHERE artist = ? AND album = ? AND track = ?
             LIMIT 1;
@@ -405,8 +406,9 @@ actor LibraryIndexStore {
                 genre: nil,
                 isAppleMusicFav: sqlite3_column_int(statement, 8) != 0,
                 isLastFmFav: sqlite3_column_int(statement, 9) != 0,
-                createdAt: optionalString(at: 10, in: statement),
-                updatedAt: optionalString(at: 11, in: statement)
+                hasInsight: sqlite3_column_int(statement, 10) != 0,
+                createdAt: optionalString(at: 11, in: statement),
+                updatedAt: optionalString(at: 12, in: statement)
             )
         }
         return nil
@@ -483,9 +485,9 @@ actor LibraryIndexStore {
         let sql = """
         INSERT INTO track_index(
             id, artist, album, track, play_count, track_number, disc_number, duration,
-            is_apple_music_fav, is_last_fm_fav, is_favorited_effective, created_at, updated_at
+            is_apple_music_fav, is_last_fm_fav, is_favorited_effective, has_insight, created_at, updated_at
         )
-        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
             artist = excluded.artist,
             album = excluded.album,
@@ -497,6 +499,7 @@ actor LibraryIndexStore {
             is_apple_music_fav = excluded.is_apple_music_fav,
             is_last_fm_fav = excluded.is_last_fm_fav,
             is_favorited_effective = excluded.is_favorited_effective,
+            has_insight = excluded.has_insight,
             created_at = excluded.created_at,
             updated_at = excluded.updated_at;
         """
@@ -522,8 +525,9 @@ actor LibraryIndexStore {
                 appleMusic: track.isAppleMusicFav ?? false,
                 lastFm: track.isLastFmFav ?? false
             ))
-            bindOptionalText(track.createdAt, to: 12, in: statement)
-            bindOptionalText(track.updatedAt, to: 13, in: statement)
+            sqlite3_bind_int(statement, 12, track.hasInsight ? 1 : 0)
+            bindOptionalText(track.createdAt, to: 13, in: statement)
+            bindOptionalText(track.updatedAt, to: 14, in: statement)
             if sqlite3_step(statement) != SQLITE_DONE {
                 throw StoreError.executeStatement(sql)
             }
@@ -779,7 +783,7 @@ actor LibraryIndexStore {
         let whereClause = clauses.sql.isEmpty ? "" : "WHERE \(clauses.sql)"
         let sql = """
         SELECT id, artist, album, track, play_count, track_number, disc_number, duration,
-               is_apple_music_fav, is_last_fm_fav, created_at, updated_at
+               is_apple_music_fav, is_last_fm_fav, has_insight, created_at, updated_at
         FROM track_index
         \(whereClause)
         ORDER BY \(trackOrder(sort))
@@ -812,8 +816,9 @@ actor LibraryIndexStore {
                     duration: optionalInt64(at: 7, in: statement),
                     isAppleMusicFav: sqlite3_column_int(statement, 8) != 0,
                     isLastFmFav: sqlite3_column_int(statement, 9) != 0,
-                    createdAt: optionalString(at: 10, in: statement),
-                    updatedAt: optionalString(at: 11, in: statement)
+                    hasInsight: sqlite3_column_int(statement, 10) != 0,
+                    createdAt: optionalString(at: 11, in: statement),
+                    updatedAt: optionalString(at: 12, in: statement)
                 )
             )
         }
@@ -898,6 +903,7 @@ actor LibraryIndexStore {
             ("is_apple_music_fav", "INTEGER NOT NULL DEFAULT 0"),
             ("is_last_fm_fav", "INTEGER NOT NULL DEFAULT 0"),
             ("is_favorited_effective", "INTEGER NOT NULL DEFAULT 0"),
+            ("has_insight", "INTEGER NOT NULL DEFAULT 0"),
             ("is_reported", "INTEGER NOT NULL DEFAULT 1"),
             ("created_at", "TEXT"),
             ("updated_at", "TEXT")

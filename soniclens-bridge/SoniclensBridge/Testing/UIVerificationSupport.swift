@@ -378,7 +378,8 @@ enum UIVerificationFixtures {
                 duration: duration,
                 genre: genre,
                 isAppleMusicFav: idx.isMultiple(of: 3),
-                isLastFmFav: idx.isMultiple(of: 4)
+                isLastFmFav: idx.isMultiple(of: 4),
+                hasInsight: idx.isMultiple(of: 2) || idx <= 3
             )
         }
     }

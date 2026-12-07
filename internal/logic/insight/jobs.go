@@ -29,10 +29,11 @@ type CreateInsightJobRequest struct {
 	TrackNumber     int8
 	DiscNumber      int8
 	AlbumID         int64
-	Provider        string
-	Model           string
-	LegacyModelType string
-	ClientPlatform  string
+	Provider               string
+	Model                  string
+	LegacyModelType        string
+	ClientPlatform         string
+	ExternalContextOptions *AlbumExternalContextOptions
 }
 
 // CreateInsightJob 创建异步分析任务并在后台执行，便于客户端通过 WS/轮询恢复状态。
@@ -191,9 +192,10 @@ func (s *serviceImpl) RetryInsightJob(ctx context.Context, jobID string) (*model
 			TrackNumber:    job.TrackNumber,
 			DiscNumber:     job.DiscNumber,
 			AlbumID:        job.AlbumID,
-			Provider:       job.Provider,
-			Model:          job.Model,
-			ClientPlatform: job.ClientPlatform,
+			Provider:               job.Provider,
+			Model:                  job.Model,
+			ClientPlatform:         job.ClientPlatform,
+			ExternalContextOptions: unmarshalAlbumExternalContextOptions(job.ExternalContextJSON),
 		},
 	)
 }
@@ -228,6 +230,7 @@ func (s *serviceImpl) buildInsightJob(
 		ProviderDisplayName: providerDisplayName,
 		ModelDisplayName:    modelDisplayName,
 		ClientPlatform:      strings.TrimSpace(req.ClientPlatform),
+		ExternalContextJSON: marshalAlbumExternalContextOptions(req.ExternalContextOptions),
 		CurrentStep:         "等待任务调度",
 		TotalSteps:          len(initialSteps),
 		Progress:            0,
@@ -311,7 +314,10 @@ func (s *serviceImpl) processInsightJob(ctx context.Context, job *model.InsightJ
 	switch job.AnalysisTargetType {
 	case common.AnalysisTargetTypeAlbum:
 		var insights []*model.AlbumInsight
-		insights, _, runErr = s.GetOrCreateAlbumInsight(ctx, job.AlbumID, true, job.Provider, job.Model, "")
+		extOpts := unmarshalAlbumExternalContextOptions(job.ExternalContextJSON)
+		insights, _, runErr = s.getOrCreateAlbumInsightWithOptions(
+			ctx, job.AlbumID, true, job.Provider, job.Model, "", extOpts,
+		)
 		resultAvailable = len(insights) > 0
 		if len(insights) > 0 {
 			resultInsightID = &insights[0].ID

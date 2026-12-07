@@ -294,6 +294,7 @@
         <div class="modal-body album-detail-modal-body" id="albumDetailBody">
             <div class="album-detail-tabs">
                 <div id="albumDetailTabBtnInfo" class="album-detail-tab active" onclick="switchAlbumDetailTab('info')">专辑详情</div>
+                <div id="albumDetailTabBtnNeoDB" class="album-detail-tab" onclick="switchAlbumDetailTab('neodb')">NeoDB 资料</div>
                 <div id="albumDetailTabBtnInsight" class="album-detail-tab" onclick="switchAlbumDetailTab('insight')">音眸专辑</div>
             </div>
 
@@ -362,9 +363,26 @@
                 </div>
             </div>
 
+            <div id="albumDetailTabNeoDB" class="album-detail-tab-panel">
+                <div class="album-detail-pane album-insight-pane" style="flex: 1;">
+                    <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 14px;">
+                        <div>
+                            <h4 class="album-pane-heading">NeoDB 中文资料与社区口碑</h4>
+                            <p class="album-pane-subtitle">管理专辑与 NeoDB 条目的关联关系，浏览中文背景介绍、厂牌、星级分布及听众评价。</p>
+                        </div>
+                    </div>
+                    <div id="albumNeoDBTabContent" class="album-detail-scroll">
+                        <div class="album-insight-status">
+                            <strong>准备加载 NeoDB 资料</strong>
+                            <div>将自动读取已绑定条目或检索高匹配候选。</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
             <div id="albumDetailTabInsight" class="album-detail-tab-panel">
                 <div class="album-detail-pane album-insight-pane" style="flex: 1;">
-                    <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 16px;">
+                    <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 12px;">
                         <div>
                             <h4 class="album-pane-heading">音眸专辑分析</h4>
                             <p class="album-pane-subtitle">按曲序聚合已有曲目音眸，完整返回整张专辑的结构化分析与来源信息。</p>
@@ -374,6 +392,7 @@
                             <button id="albumInsightAnalyzeBtn" class="time-filter" style="font-size: 0.75em; padding: 6px 14px; border-radius: 8px; background: var(--primary-color); color: #fff;" onclick="showAlbumInsightModelPicker()">开始分析</button>
                         </div>
                     </div>
+                    <div id="albumInsightNeoDBBar" class="album-insight-neodb-bar"></div>
                     <div id="albumInsightContent" class="album-detail-scroll">
                         <div class="album-insight-status">
                             <strong>正在准备专辑音眸</strong>

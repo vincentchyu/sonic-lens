@@ -104,3 +104,10 @@ lyrics:
   lrcApi:
     baseUrl: "http://127.0.0.1:28883/api/v1/lyrics/single"
     token: "todo"
+
+neodb:
+  baseUrl: "https://neodb.social/api"   # 默认值，可省略
+  apiToken: ""                          # 可选，或通过环境变量 NEODB_API_TOKEN 注入
+  timeoutSeconds: 8                     # 默认 8 秒
+  excludeHandles:
+    - "vincentchyu@neodb.social"

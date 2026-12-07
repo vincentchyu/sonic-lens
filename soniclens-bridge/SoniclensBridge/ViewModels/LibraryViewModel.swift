@@ -862,8 +862,10 @@ final class LibraryViewModel: ObservableObject {
                 trackNumber: track.trackNumber,
                 discNumber: track.discNumber,
                 duration: track.duration,
+                genre: track.genre,
                 isAppleMusicFav: change.appleMusic,
                 isLastFmFav: change.lastfm,
+                hasInsight: track.hasInsight,
                 createdAt: track.createdAt,
                 updatedAt: track.updatedAt
             )

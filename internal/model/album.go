@@ -430,6 +430,9 @@ func GetAlbumWithTracks(ctx context.Context, albumID int64) (*AlbumDetail, error
 	if err != nil {
 		return nil, err
 	}
+	if err := PopulateTracksHasInsight(ctx, tracks); err != nil {
+		return nil, err
+	}
 	// 加载曲目关联详情 (TrackAlbum 冗余数据)
 	trackAlbums, _ := GetTrackAlbumsByAlbum(ctx, albumID)
 

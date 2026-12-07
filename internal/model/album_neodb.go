@@ -1,0 +1,75 @@
+package model
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"gorm.io/gorm"
+)
+
+// AlbumNeoDB 存储专辑与 NeoDB 作品条目的持久化绑定及详情快照。
+type AlbumNeoDB struct {
+	ID                     int64     `gorm:"column:id;type:bigint;primaryKey;autoIncrement" json:"id"`
+	AlbumID                int64     `gorm:"column:album_id;type:bigint;not null;uniqueIndex:uidx_album_neodb_album_id" json:"album_id"`
+	NeoDBUUID              string    `gorm:"column:neodb_uuid;type:varchar(64);not null;index:idx_album_neodb_uuid" json:"neodb_uuid"`
+	NeoDBURL               string    `gorm:"column:neodb_url;type:varchar(255)" json:"neodb_url"`
+	Confirmed              bool      `gorm:"column:confirmed;type:tinyint(1);default:0" json:"confirmed"`
+	Title                  string    `gorm:"column:title;type:varchar(255)" json:"title"`
+	Description            string    `gorm:"column:description;type:longtext" json:"description"`
+	Company                string    `gorm:"column:company;type:varchar(255)" json:"company"`
+	ReleaseDate            string    `gorm:"column:release_date;type:varchar(50)" json:"release_date"`
+	Rating                 float64   `gorm:"column:rating;type:double;default:0" json:"rating"`
+	RatingCount            int       `gorm:"column:rating_count;type:int;default:0" json:"rating_count"`
+	RatingDistributionJSON string    `gorm:"column:rating_distribution_json;type:text" json:"rating_distribution_json"`
+	TagsJSON               string    `gorm:"column:tags_json;type:text" json:"tags_json"`
+	ExternalResourcesJSON  string    `gorm:"column:external_resources_json;type:text" json:"external_resources_json"`
+	TrackList              string    `gorm:"column:track_list;type:longtext" json:"track_list"`
+	RawJSON                string    `gorm:"column:raw_json;type:longtext" json:"raw_json"`
+	FetchedAt              time.Time `gorm:"column:fetched_at;type:timestamp;default:CURRENT_TIMESTAMP" json:"fetched_at"`
+	CreatedAt              time.Time `gorm:"column:created_at;type:timestamp;default:CURRENT_TIMESTAMP" json:"created_at"`
+	UpdatedAt              time.Time `gorm:"column:updated_at;type:timestamp;default:CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP" json:"updated_at"`
+}
+
+// TableName 指定 AlbumNeoDB 对应的底层表名。
+func (AlbumNeoDB) TableName() string {
+	return "album_neodb"
+}
+
+// GetAlbumNeoDBByAlbumID 按专辑 ID 获取已绑定的 NeoDB 快照记录。
+func GetAlbumNeoDBByAlbumID(ctx context.Context, albumID int64) (*AlbumNeoDB, error) {
+	var record AlbumNeoDB
+	err := GetDB().WithContext(ctx).Where("album_id = ?", albumID).First(&record).Error
+	if err != nil {
+		return nil, err
+	}
+	return &record, nil
+}
+
+// UpsertAlbumNeoDB 按 album_id 插入或更新 NeoDB 绑定快照，保留既有的主键和创建时间。
+func UpsertAlbumNeoDB(ctx context.Context, record *AlbumNeoDB) error {
+	if record == nil {
+		return errors.New("album neodb record is nil")
+	}
+	if record.AlbumID <= 0 {
+		return errors.New("album_id must be positive")
+	}
+
+	db := GetDB().WithContext(ctx)
+	var existing AlbumNeoDB
+	err := db.Where("album_id = ?", record.AlbumID).First(&existing).Error
+	if err == nil {
+		record.ID = existing.ID
+		record.CreatedAt = existing.CreatedAt
+		return db.Save(record).Error
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
+	}
+	return db.Create(record).Error
+}
+
+// DeleteAlbumNeoDBByAlbumID 解除并删除指定专辑的 NeoDB 绑定快照。
+func DeleteAlbumNeoDBByAlbumID(ctx context.Context, albumID int64) error {
+	return GetDB().WithContext(ctx).Where("album_id = ?", albumID).Delete(&AlbumNeoDB{}).Error
+}

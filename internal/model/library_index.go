@@ -35,6 +35,7 @@ type TrackIndexRow struct {
 	Duration        int64     `json:"duration"`
 	IsAppleMusicFav bool      `json:"is_apple_music_fav"`
 	IsLastFmFav     bool      `json:"is_last_fm_fav"`
+	HasInsight      bool      `json:"has_insight"`
 	CreatedAt       time.Time `json:"created_at"`
 	UpdatedAt       time.Time `json:"updated_at"`
 }
@@ -112,12 +113,24 @@ a.created_at, a.updated_at`,
 func GetTrackIndexRows(ctx context.Context, since time.Time) ([]*TrackIndexRow, error) {
 	var rows []*TrackIndexRow
 
-	query := GetDB().WithContext(ctx).Model(&Track{})
+	query := GetDB().WithContext(ctx).
+		Table("track AS t").
+		Select(
+			`t.id, t.artist, t.album, t.album_subtitle, t.track, t.play_count, t.track_number, t.disc_number, t.duration,
+t.is_apple_music_fav, t.is_last_fm_fav,
+EXISTS(
+    SELECT 1
+    FROM track_insight AS ti
+    WHERE ti.is_disabled = false
+      AND (ti.track_id = t.id OR ((ti.track_id = 0 OR ti.track_id IS NULL) AND ti.artist = t.artist AND ti.album = t.album AND ti.track = t.track))
+) AS has_insight,
+t.created_at, t.updated_at`,
+		)
 	if !since.IsZero() {
-		query = query.Where("updated_at >= ?", since)
+		query = query.Where("t.updated_at >= ?", since)
 	}
 
-	err := query.Order("id ASC").Find(&rows).Error
+	err := query.Order("t.id ASC").Scan(&rows).Error
 	if err != nil {
 		return nil, err
 	}
@@ -132,10 +145,21 @@ func GetTrackIndexRowsByIDs(ctx context.Context, ids []int64) ([]*TrackIndexRow,
 	}
 
 	err := GetDB().WithContext(ctx).
-		Model(&Track{}).
-		Where("id IN ?", ids).
-		Order("id ASC").
-		Find(&rows).Error
+		Table("track AS t").
+		Select(
+			`t.id, t.artist, t.album, t.album_subtitle, t.track, t.play_count, t.track_number, t.disc_number, t.duration,
+t.is_apple_music_fav, t.is_last_fm_fav,
+EXISTS(
+    SELECT 1
+    FROM track_insight AS ti
+    WHERE ti.is_disabled = false
+      AND (ti.track_id = t.id OR ((ti.track_id = 0 OR ti.track_id IS NULL) AND ti.artist = t.artist AND ti.album = t.album AND ti.track = t.track))
+) AS has_insight,
+t.created_at, t.updated_at`,
+		).
+		Where("t.id IN ?", ids).
+		Order("t.id ASC").
+		Scan(&rows).Error
 	if err != nil {
 		return nil, err
 	}

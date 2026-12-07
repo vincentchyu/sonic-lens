@@ -3738,6 +3738,266 @@
             flex-shrink: 0;
         }
 
+        /* NeoDB 专辑独立 Tab 与音眸轻条 */
+        .album-insight-neodb-bar {
+            margin-bottom: 12px;
+            padding: 10px 14px;
+            border-radius: 10px;
+            border: 1px solid var(--border-color);
+            background: var(--background-color);
+            font-size: 0.84rem;
+        }
+
+        .album-neodb-bar-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+            flex-wrap: wrap;
+        }
+
+        .album-neodb-bar-summary,
+        .album-neodb-bar-controls {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 10px;
+        }
+
+        .album-neodb-card {
+            padding: 16px;
+            margin-bottom: 14px;
+            border-radius: 12px;
+            border: 1px solid var(--border-color);
+            background: var(--background-color);
+            font-size: 0.88rem;
+        }
+
+        .album-neodb-tags {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+            margin: 8px 0 12px 0;
+        }
+
+        .album-neodb-tag {
+            padding: 2px 9px;
+            border-radius: 999px;
+            background: rgba(148, 163, 184, 0.14);
+            color: var(--text-secondary);
+            font-size: 0.76rem;
+        }
+
+        .album-neodb-tab-grid {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) 220px;
+            gap: 18px;
+            align-items: start;
+        }
+
+        .album-neodb-desc-full {
+            line-height: 1.7;
+            color: var(--text-primary);
+            font-size: 0.88rem;
+        }
+
+        .album-neodb-dist {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+            padding: 10px 12px;
+            border-radius: 10px;
+            border: 1px solid var(--border-color);
+            background: var(--card-bg);
+            font-size: 0.76rem;
+            color: var(--text-secondary);
+        }
+
+        .album-neodb-dist-row {
+            display: grid;
+            grid-template-columns: 26px 1fr 34px;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .album-neodb-dist-track {
+            height: 6px;
+            border-radius: 999px;
+            background: rgba(148, 163, 184, 0.2);
+            overflow: hidden;
+        }
+
+        .album-neodb-dist-fill {
+            height: 100%;
+            border-radius: 999px;
+            background: var(--primary-color);
+        }
+
+        .album-neodb-reviews-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 14px;
+        }
+
+        .album-neodb-post-card {
+            padding: 10px 12px;
+            border-radius: 8px;
+            border: 1px solid var(--border-color);
+            background: var(--card-bg);
+        }
+
+        @media (max-width: 960px) {
+            .album-neodb-tab-grid,
+            .album-neodb-reviews-grid {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        .album-neodb-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+            flex-wrap: wrap;
+            margin-bottom: 10px;
+        }
+
+        .album-neodb-hint,
+        .album-neodb-candidate-reasons,
+        .album-neodb-empty,
+        .album-neodb-loading {
+            color: var(--text-secondary);
+            font-size: 0.82rem;
+        }
+
+        .album-neodb-alert {
+            padding: 8px 12px;
+            margin-bottom: 10px;
+            border-radius: 8px;
+            background: rgba(239, 68, 68, 0.12);
+            color: #dc2626;
+            font-size: 0.82rem;
+        }
+
+        .album-neodb-actions-row {
+            display: flex;
+            gap: 8px;
+            margin-bottom: 8px;
+        }
+
+        .album-neodb-input {
+            flex: 1;
+            min-width: 180px;
+            padding: 6px 10px;
+            border-radius: 8px;
+            border: 1px solid var(--border-color);
+            background: var(--card-bg);
+            color: var(--text-primary);
+            font-size: 0.82rem;
+        }
+
+        .album-neodb-candidates,
+        .album-neodb-post-list {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            max-height: 220px;
+            overflow-y: auto;
+            margin-top: 8px;
+        }
+
+        .album-neodb-candidate,
+        .album-neodb-post-item {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 10px;
+            padding: 8px 10px;
+            border-radius: 8px;
+            border: 1px solid var(--border-color);
+            background: var(--card-bg);
+        }
+
+        .album-neodb-post-item {
+            justify-content: flex-start;
+            cursor: pointer;
+        }
+
+        .album-neodb-chip {
+            display: inline-block;
+            margin-left: 6px;
+            padding: 1px 7px;
+            border-radius: 999px;
+            background: rgba(99, 102, 241, 0.12);
+            color: var(--primary-color);
+            font-size: 0.75rem;
+            font-weight: 500;
+        }
+
+        .album-neodb-desc {
+            margin: 6px 0 10px 0;
+            line-height: 1.55;
+            color: var(--text-secondary);
+        }
+
+        .album-neodb-mode-bar {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 14px;
+            padding-top: 8px;
+            border-top: 1px dashed var(--border-color);
+            font-size: 0.82rem;
+        }
+
+        .album-neodb-custom-box {
+            margin-top: 10px;
+            padding-top: 10px;
+            border-top: 1px solid var(--border-color);
+        }
+
+        .album-neodb-toggle-group {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 14px;
+            margin-bottom: 8px;
+            font-size: 0.82rem;
+        }
+
+        .album-neodb-subhead {
+            margin-top: 8px;
+            font-weight: 600;
+            font-size: 0.8rem;
+            color: var(--text-primary);
+        }
+
+        .album-neodb-post-meta {
+            display: flex;
+            gap: 8px;
+            font-size: 0.78rem;
+            color: var(--text-secondary);
+            margin-bottom: 3px;
+        }
+
+        .album-neodb-post-text {
+            line-height: 1.5;
+            font-size: 0.82rem;
+        }
+
+        .album-neodb-source-badge {
+            display: inline-block;
+            margin-top: 6px;
+            padding: 3px 10px;
+            border-radius: 999px;
+            background: rgba(16, 185, 129, 0.12);
+            color: #059669;
+            font-size: 0.78rem;
+        }
+
+        .dark-mode .album-neodb-source-badge {
+            color: #34d399;
+        }
+
         #trackDetailsModal .modal-tabs {
             flex-shrink: 0;
             position: relative;

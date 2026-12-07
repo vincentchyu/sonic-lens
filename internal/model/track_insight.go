@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -80,12 +82,26 @@ func (j JSONText) Value() (driver.Value, error) {
 	return strings.TrimSpace(buf.String()), err
 }
 
-func (j *JSONText) Scan(value interface{}) error {
-	b, ok := value.([]byte)
-	if !ok {
+func (j *JSONText) Scan(value any) error {
+	switch v := value.(type) {
+	case nil:
+		*j = nil
+		return nil
+	case []byte:
+		if len(v) == 0 {
+			*j = nil
+			return nil
+		}
+		return json.Unmarshal(v, j)
+	case string:
+		if v == "" {
+			*j = nil
+			return nil
+		}
+		return json.Unmarshal([]byte(v), j)
+	default:
 		return fmt.Errorf("invalid scan")
 	}
-	return json.Unmarshal(b, j)
 }
 
 // TableName 自定义表名
@@ -122,8 +138,19 @@ type TrackInsightFeedback struct {
 	CreatedAt time.Time `gorm:"column:created_at;type:timestamp;not null;default:CURRENT_TIMESTAMP" json:"created_at"`
 }
 
+// CreateTrackInsight 创建曲目音眸记录，并在关联曲目有效时同步写入资料库变更日志。
 func CreateTrackInsight(ctx context.Context, insight *TrackInsight) error {
-	return GetDB().WithContext(ctx).Create(insight).Error
+	return InTx(
+		ctx, func(tx *gorm.DB) error {
+			if err := tx.Create(insight).Error; err != nil {
+				return err
+			}
+			if insight.TrackID > 0 {
+				return appendLibraryChangeTx(tx, LibraryEntityTrack, insight.TrackID, LibraryOpUpsert)
+			}
+			return nil
+		},
+	)
 }
 
 func GetTrackInsightByLookup(ctx context.Context, lookup TrackInsightLookup) (*TrackInsight, error) {
@@ -168,6 +195,139 @@ func UpdateTrackInsight(ctx context.Context, insight *TrackInsight) error {
 // BackfillTrackInsightTrackIDTx 将历史未绑定曲目（track_id = 0）的音眸记录回填到新入库的 track.id。
 func BackfillTrackInsightTrackIDTx(tx *gorm.DB, track *Track) (int64, error) {
 	return backfillTrackIDByTripleTx(tx, &TrackInsight{}, track)
+}
+
+// UpdateTrackInsightDisabled 更新曲目解析的禁用状态，并同步刷新曲目资料库索引。
+func UpdateTrackInsightDisabled(ctx context.Context, id int64, disabled bool) (*TrackInsight, error) {
+	var updated TrackInsight
+	err := InTx(
+		ctx, func(tx *gorm.DB) error {
+			if err := tx.First(&updated, id).Error; err != nil {
+				return err
+			}
+			if updated.IsDisabled == disabled {
+				return nil
+			}
+			updated.IsDisabled = disabled
+			if err := tx.Save(&updated).Error; err != nil {
+				return err
+			}
+			if updated.TrackID > 0 {
+				return appendLibraryChangeTx(tx, LibraryEntityTrack, updated.TrackID, LibraryOpUpsert)
+			}
+			return nil
+		},
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &updated, nil
+}
+
+type trackInsightTripleKey struct {
+	Artist string
+	Album  string
+	Track  string
+}
+
+// PopulateTracksHasInsight 批量标记曲目是否已存在有效（未禁用）的音眸解析记录。
+func PopulateTracksHasInsight(ctx context.Context, tracks []*Track) error {
+	if len(tracks) == 0 {
+		return nil
+	}
+
+	trackIDSet := make(map[int64]struct{}, len(tracks))
+	artistSet := make(map[string]struct{}, len(tracks))
+	albumSet := make(map[string]struct{}, len(tracks))
+	titleSet := make(map[string]struct{}, len(tracks))
+	for _, track := range tracks {
+		if track == nil {
+			continue
+		}
+		track.HasInsight = false
+		if track.ID > 0 {
+			trackIDSet[track.ID] = struct{}{}
+		}
+		if track.Artist != "" && track.Album != "" && track.Track != "" {
+			artistSet[track.Artist] = struct{}{}
+			albumSet[track.Album] = struct{}{}
+			titleSet[track.Track] = struct{}{}
+		}
+	}
+
+	trackIDs := slices.Collect(maps.Keys(trackIDSet))
+	artists := slices.Collect(maps.Keys(artistSet))
+	albums := slices.Collect(maps.Keys(albumSet))
+	titles := slices.Collect(maps.Keys(titleSet))
+
+	if len(trackIDs) == 0 && (len(artists) == 0 || len(albums) == 0 || len(titles) == 0) {
+		return nil
+	}
+
+	type insightPresenceRow struct {
+		TrackID int64  `gorm:"column:track_id"`
+		Artist  string `gorm:"column:artist"`
+		Album   string `gorm:"column:album"`
+		Track   string `gorm:"column:track"`
+	}
+
+	query := GetDB().WithContext(ctx).
+		Table("track_insight").
+		Select("track_id, artist, album, track").
+		Where("is_disabled = ?", false)
+
+	switch {
+	case len(trackIDs) > 0 && len(artists) > 0 && len(albums) > 0 && len(titles) > 0:
+		query = query.Where(
+			"track_id IN ? OR ((track_id = 0 OR track_id IS NULL) AND artist IN ? AND album IN ? AND track IN ?)",
+			trackIDs, artists, albums, titles,
+		)
+	case len(trackIDs) > 0:
+		query = query.Where("track_id IN ?", trackIDs)
+	default:
+		query = query.Where(
+			"(track_id = 0 OR track_id IS NULL) AND artist IN ? AND album IN ? AND track IN ?",
+			artists, albums, titles,
+		)
+	}
+
+	var rows []insightPresenceRow
+	if err := query.Scan(&rows).Error; err != nil {
+		return err
+	}
+
+	matchedByID := make(map[int64]struct{}, len(rows))
+	matchedByTriple := make(map[trackInsightTripleKey]struct{}, len(rows))
+	for _, row := range rows {
+		if row.TrackID > 0 {
+			matchedByID[row.TrackID] = struct{}{}
+			continue
+		}
+		matchedByTriple[trackInsightTripleKey{
+			Artist: row.Artist,
+			Album:  row.Album,
+			Track:  row.Track,
+		}] = struct{}{}
+	}
+
+	for _, track := range tracks {
+		if track == nil {
+			continue
+		}
+		if _, ok := matchedByID[track.ID]; ok {
+			track.HasInsight = true
+			continue
+		}
+		if _, ok := matchedByTriple[trackInsightTripleKey{
+			Artist: track.Artist,
+			Album:  track.Album,
+			Track:  track.Track,
+		}]; ok {
+			track.HasInsight = true
+		}
+	}
+
+	return nil
 }
 
 func GetTrackInsightsByLookup(ctx context.Context, lookup TrackInsightLookup) ([]*TrackInsight, error) {
@@ -235,7 +395,13 @@ func DeleteTrackInsight(ctx context.Context, id uint64) error {
 				return err
 			}
 
-			return tx.Delete(&insight).Error
+			if err := tx.Delete(&insight).Error; err != nil {
+				return err
+			}
+			if insight.TrackID > 0 {
+				return appendLibraryChangeTx(tx, LibraryEntityTrack, insight.TrackID, LibraryOpUpsert)
+			}
+			return nil
 		},
 	)
 }

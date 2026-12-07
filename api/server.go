@@ -33,6 +33,7 @@ import (
 	"github.com/vincentchyu/sonic-lens/internal/logic/genre"
 	"github.com/vincentchyu/sonic-lens/internal/logic/insight"
 	musicbrainzlogic "github.com/vincentchyu/sonic-lens/internal/logic/musicbrainz"
+	neodblogic "github.com/vincentchyu/sonic-lens/internal/logic/neodb"
 	pendingalbumlogic "github.com/vincentchyu/sonic-lens/internal/logic/pendingalbum"
 	"github.com/vincentchyu/sonic-lens/internal/logic/track"
 	"github.com/vincentchyu/sonic-lens/internal/model"
@@ -191,6 +192,7 @@ func setupRouter(name string) *gin.Engine {
 	trackService := track.NewTrackService()
 	genreService := genre.NewGenreService()
 	musicbrainzService := musicbrainzlogic.NewService()
+	neodbService := neodblogic.NewService()
 	pendingAlbumService := pendingalbumlogic.NewService()
 	// AI 歌词解析服务
 	insightService, insightErr := insight.NewService()
@@ -199,6 +201,7 @@ func setupRouter(name string) *gin.Engine {
 		log.Warn(context.Background(), "初始化歌词解析服务失败，将暂时无法使用 AI 歌词解析功能", zap.Error(insightErr))
 	}
 	registerInsightFeedbackRoutes(r, insightService)
+	registerAlbumNeoDBRoutes(r, neodbService)
 	r.GET(
 		"/api/track-play-counts", func(c *gin.Context) {
 			limit, _ := strconv.Atoi(c.DefaultQuery("limit", "10"))
@@ -2533,9 +2536,10 @@ func registerAIRoutes(r gin.IRoutes, insightService aiRouteService) {
 				DiscNumber     int8   `json:"disc_number"`
 				AlbumID        int64  `json:"album_id"`
 				Provider       string `json:"provider"`
-				Model          string `json:"model"`
-				ModelType      string `json:"modelType"`
-				ClientPlatform string `json:"client_platform"`
+				Model                  string                              `json:"model"`
+				ModelType              string                              `json:"modelType"`
+				ClientPlatform         string                              `json:"client_platform"`
+				ExternalContextOptions *insight.AlbumExternalContextOptions `json:"external_context_options"`
 			}
 			if err := c.ShouldBindJSON(&req); err != nil {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数错误"})
@@ -2554,8 +2558,9 @@ func registerAIRoutes(r gin.IRoutes, insightService aiRouteService) {
 					AlbumID:         req.AlbumID,
 					Provider:        req.Provider,
 					Model:           req.Model,
-					LegacyModelType: req.ModelType,
-					ClientPlatform:  req.ClientPlatform,
+					LegacyModelType:        req.ModelType,
+					ClientPlatform:         req.ClientPlatform,
+					ExternalContextOptions: req.ExternalContextOptions,
 				},
 			)
 			if err != nil {

@@ -188,7 +188,8 @@ final class InsightAnalysisCoordinator: ObservableObject {
         eventDate: Date?,
         shouldQueueRoute: Bool
     ) {
-        let resolvedJob = job.merged(withPrevious: activeJob)
+        let previousJob = activeJob
+        let resolvedJob = job.merged(withPrevious: previousJob)
         activeJob = resolvedJob
         if let eventDate {
             lastInsightJobEventAt = eventDate
@@ -199,6 +200,12 @@ final class InsightAnalysisCoordinator: ObservableObject {
             "更新音眸任务状态 id=\(resolvedJob.id, privacy: .public) phase=\(resolvedJob.phase.rawValue, privacy: .public) progress=\(resolvedJob.progressSummary.percent, privacy: .public)% step=\(resolvedJob.progressSummary.currentStepLabel, privacy: .public) 封面=\(self.describeArtworkURL((route ?? self.currentRoute)?.artworkDescriptor?.remoteURL), privacy: .public)"
         )
         persist(routeOverride: route)
+
+        let didTransitionToCompleted = resolvedJob.phase == .completed
+            && (previousJob?.id != resolvedJob.id || previousJob?.phase != .completed)
+        if didTransitionToCompleted {
+            NotificationCenter.default.post(name: .librarySyncDidUpdate, object: resolvedJob)
+        }
     }
 
     private func registerLiveActivityToken(jobID: String, token: String, using server: ServerConfig) async {

@@ -40,7 +40,7 @@
 | 曲目身份查询 | GET | `/api/track` | `artist`, `album`, `trackName`, `trackNumber`, `discNumber` | 曲目详情 + `album_id` | Redis 1m | `trackService.GetTrackByIdentity` + `GetTrackAlbumByTrackID` |
 | 最近播放记录 | GET | `/api/recent-plays` | `limit` | 播放流水列表，新增 `cover_art_path` 便于客户端直接渲染封面 | 无 | `trackService.GetRecentPlayRecords` |
 | 周/月维度统计 | GET | `/api/track-play-counts/period` | `limit`, `offset`, `period`, `keyword` | 曲目统计列表 | 无 | `trackService.GetTrackPlayCountsByPeriod` |
-| 专辑详情（含曲目） | GET | `/api/albums/:id` | `:id` | `AlbumDetail` | Redis 2m | `trackService.GetAlbumDetail` -> `model.GetAlbumWithTracks` |
+| 专辑详情（含曲目） | GET | `/api/albums/:id` | `:id` | `AlbumDetail`（含 `tracks[].has_insight`） | Redis 2m | `trackService.GetAlbumDetail` -> `model.GetAlbumWithTracks` |
 | 专辑列表 | GET | `/api/albums` | `limit`, `offset`, `keyword`, `genre` | `albums`, `total` | 无 | `trackService.GetAlbums` / `genreService.GetAlbumsByGenre` |
 | 流派关联专辑 | GET | `/api/genres/:name/albums` | `:name` (英文流派名), `limit`, `offset`, `sort` | `genre`, `genre_zh`, `albums`, `total` | Redis 5m | `genreService.GetAlbumsByGenre` + `GetAlbumsByGenreCount` |
 | 流派权威列表（分页/检索） | GET | `/api/genres` | `limit`, `offset`, `keyword`, `sort` | `genres[]`, `total`, `limit`, `offset` | 无 | `genreService.GetAllGenresWithFilter` |
@@ -49,7 +49,7 @@
 | 删除流派 | DELETE | `/api/genres/:id` | `:id` | `status`, `message` | 无 | `genreService.DeleteGenre` + `GenreCache.RefreshFromDB` |
 | 全量流派对账与重算 | POST | `/api/genres/reconcile` | 无 | `status`, `message` | 无 | `model.ReconcileGenrePlayCounts` + `GenreCache.RefreshFromDB` |
 | 流派归因沙盒测试 | POST | `/api/genres/resolve-test` | `raw_genre` | `segment`, `canonical_eng`, `canonical_zh`, `is_matched`, `normalized` | 无 | `genreService.ResolveGenreTest` |
-| 资料库增量同步 | GET | `/api/library/sync` | `since_version` | `sync_version`, `albums[].has_insight`, `albums[].original_release_date`, `tracks`, `deleted_*_ids` | 无 | `trackService.GetLibrarySyncDelta` -> `model.GetLibrarySyncDelta` |
+| 资料库增量同步 | GET | `/api/library/sync` | `since_version` | `sync_version`, `albums[].has_insight`, `albums[].original_release_date`, `tracks[].has_insight`, `deleted_*_ids` | 无 | `trackService.GetLibrarySyncDelta` -> `model.GetLibrarySyncDelta` |
 | 人工解除专辑关联 | POST | `/api/track-album/unlink` | `track_id`, `album_id` | `status` | 无 | `trackService.DeleteTrackAlbumLink` |
 
 ## 2.4 Dashboard 统计分析
@@ -74,7 +74,7 @@
 |---|---|---|---|---|---|---|
 | 可用平台列表 | GET | `/api/ai-models` | 无 | `platforms` | Redis 默认 5m | `insightService.GetAvailableAIPlatforms` |
 | 平台模型列表 | GET | `/api/ai-models/:platform/models` | `:platform` | `models` | 无 | `insightService.GetPlatformModels` |
-| 创建音眸异步任务 | POST | `/api/insight-jobs` | `target_type(track/album)`, 曲目身份或 `album_id`, `provider`, `model`, `client_platform` | `job`, `existing`；`job` 含 `progress`、`current_step`、`current_step_index`、`total_steps`、`steps[]` 等多轮进度字段，终态会携带 `result_insight_id` | 无 | `insightService.CreateInsightJob` -> `model.CreateInsightJob` + 后台 `GetOrCreateTrackInsight/GetOrCreateAlbumInsight` |
+| 创建音眸异步任务 | POST | `/api/insight-jobs` | `target_type(track/album)`, 曲目身份或 `album_id`, `provider`, `model`, `client_platform`, 可选 `external_context_options`（`mode: auto\|custom\|disabled`, `include_description`, `include_meta`, `selected_comment_ids[]`, `selected_review_ids[]`） | `job`, `existing`；`job` 含 `progress`、`current_step`、`current_step_index`、`total_steps`、`steps[]` 等多轮进度字段，终态会携带 `result_insight_id` | 无 | `insightService.CreateInsightJob` -> `model.CreateInsightJob` + 后台 `GetOrCreateTrackInsight/GetOrCreateAlbumInsight` |
 | 查询音眸任务列表 | GET | `/api/insight-jobs` | `limit`, `offset`, `keyword`, `status`, `analysis_target_type` | `jobs`（每项含 `progress`、`current_step`、`current_step_index`、`total_steps`、`steps[]`）, `total` | 无 | `insightService.ListInsightJobs` -> `model.ListInsightJobs` |
 | 查询音眸任务状态 | GET | `/api/insight-jobs/:id` | `:id` | `job`（含结构化多轮步骤进度 `steps[]`）, `call_logs`；终态优先通过 `result_insight_id` 闭环读取正文，并返回关联调用流水 | 无 | `insightService.GetInsightJob` + `insightService.GetInsightJobCallLogs` |
 | 取消音眸任务 | POST | `/api/insight-jobs/:id/cancel` | `:id` | `job` | 无 | `insightService.CancelInsightJob` -> `model.CancelInsightJob` |
@@ -126,6 +126,17 @@
 | 正式专辑精选预审 | GET | `/api/albums/:id/musicbrainz/preview` | `:id`, `release_mb_id`, `mbid`, `force_refresh` | `preview`（含侧边栏对比） | 无 | `pendingAlbumService.PreviewAlbumMBMaintenance` |
 | 正式专辑应用精选维护 | POST | `/api/albums/:id/musicbrainz/apply-maintenance` | `:id`, `manual_album`, `manual_tracks[]` | `status` | 无 | `pendingAlbumService.ApplyAlbumMBMaintenance` -> 同步更新 track 与 track_album（含 mb_recording_id 写回） |
 | 正式专辑精选微调草稿保存 | POST | `/api/albums/:id/musicbrainz/draft` | `:id`, `draft_payload` | `status` | 无 | `pendingAlbumService.SaveAlbumStagingDraft` -> 持久化至 `pending_album_work_item.staging_draft_json` |
+
+### 2.7.1 NeoDB 中文资料与社区上下文（专辑级）
+
+| 功能 | 方法 | 路径 | 核心参数 | 返回 | 缓存 | 后端关联 |
+|---|---|---|---|---|---|---|
+| 读取已绑定 NeoDB 资料 | GET | `/api/albums/:id/neodb` | `:id` | `bound`, `data`（含中文简介、厂牌、评分、分布、标签） | 无 | `neodbService.GetAlbumNeoDB` -> `model.GetAlbumNeoDBByAlbumID` |
+| 搜索并消歧排序候选 | GET | `/api/albums/:id/neodb/candidates` | `:id`, `q`(可选) | `candidates[]`（含评分、匹配分 `score` 与理由） | 无 | `neodbService.SearchCandidates` -> `neodb-go.Search` |
+| 绑定 NeoDB 专辑条目 | POST | `/api/albums/:id/neodb/bind` | `:id`, `neodb_uuid` 或 `neodb_url` | `bound`, `data` | 无 | `neodbService.BindAlbum` -> `neodb-go.GetAlbum` + `model.UpsertAlbumNeoDB` |
+| 刷新 NeoDB 资料快照 | POST | `/api/albums/:id/neodb/refresh` | `:id` | `bound`, `data` | 无 | `neodbService.RefreshAlbum` -> `neodb-go.GetAlbum` + `model.UpsertAlbumNeoDB` |
+| 解除 NeoDB 绑定 | DELETE | `/api/albums/:id/neodb` | `:id` | `status` | 无 | `neodbService.UnbindAlbum` -> `model.DeleteAlbumNeoDBByAlbumID` |
+| 获取社区评价预审上下文 | GET | `/api/albums/:id/neodb/context-preview` | `:id`, `comment_limit`, `review_limit` | `bound`, `album`, `comments[]`, `reviews[]`, `filtered_self_count` | 无 | `neodbService.BuildContextPreview` -> `neodb-go.ListItemPosts` + 自引用过滤 |
 
 ## 2.8 Last.fm 同步与收藏
 

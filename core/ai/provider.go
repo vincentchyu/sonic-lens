@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.uber.org/zap"
 
@@ -18,17 +19,30 @@ import (
 	"github.com/vincentchyu/sonic-lens/core/log"
 )
 
+// TrackAlbumContext 表示单曲分析时复用的所属专辑轻量客观背景（仅源自本地持久化快照）。
+type TrackAlbumContext struct {
+	Source      string   `json:"source,omitempty"`
+	AlbumID     int64    `json:"album_id,omitzero"`
+	NeoDBUUID   string   `json:"neodb_uuid,omitempty"`
+	AlbumTitle  string   `json:"album_title,omitempty"`
+	ReleaseDate string   `json:"release_date,omitempty"`
+	Company     string   `json:"company,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
+	Description string   `json:"description,omitempty"`
+}
+
 // TrackAnalysisRequest 表示发送给大模型的歌曲分析请求
 type TrackAnalysisRequest struct {
-	Title             string `json:"title"`
-	Artist            string `json:"artist"`
-	Album             string `json:"album"`
-	Lyrics            string `json:"lyrics"`
-	LangSource        string `json:"lang_source"`
-	LangTarget        string `json:"lang_target"`
-	FeedbackContext   string `json:"feedback_context"`
-	RequestedProvider string `json:"-"`
-	RequestedModel    string `json:"-"`
+	Title             string             `json:"title"`
+	Artist            string             `json:"artist"`
+	Album             string             `json:"album"`
+	Lyrics            string             `json:"lyrics"`
+	LangSource        string             `json:"lang_source"`
+	LangTarget        string             `json:"lang_target"`
+	AlbumContext      *TrackAlbumContext `json:"album_context,omitempty"`
+	FeedbackContext   string             `json:"feedback_context"`
+	RequestedProvider string             `json:"-"`
+	RequestedModel    string             `json:"-"`
 }
 
 // AlbumTrackContext 表示专辑分析时每首曲目的聚合上下文。
@@ -45,19 +59,46 @@ type AlbumTrackContext struct {
 	AnalysisSections map[string]string `json:"analysis_sections"`
 }
 
+// AlbumExternalComment 表示来自外部社区（如 NeoDB）的精选短评或长评摘录。
+type AlbumExternalComment struct {
+	Kind            string `json:"kind"`
+	Author          string `json:"author,omitempty"`
+	Rating          int    `json:"rating,omitzero"`
+	FavouritesCount int    `json:"favourites_count,omitzero"`
+	Content         string `json:"content"`
+}
+
+// AlbumExternalContext 表示发送给大模型的专辑外部中文资料与社区共识参考上下文。
+type AlbumExternalContext struct {
+	Source             string                 `json:"source"`
+	SourceUUID         string                 `json:"source_uuid,omitempty"`
+	SourceURL          string                 `json:"source_url,omitempty"`
+	Title              string                 `json:"title,omitempty"`
+	Company            string                 `json:"company,omitempty"`
+	ReleaseDate        string                 `json:"release_date,omitempty"`
+	Rating             float64                `json:"rating,omitzero"`
+	RatingCount        int                    `json:"rating_count,omitzero"`
+	RatingDistribution []int                  `json:"rating_distribution,omitempty"`
+	Tags               []string               `json:"tags,omitempty"`
+	Description        string                 `json:"description,omitempty"`
+	Comments           []AlbumExternalComment `json:"comments,omitempty"`
+	Reviews            []AlbumExternalComment `json:"reviews,omitempty"`
+}
+
 // AlbumAnalysisRequest 表示发送给大模型的专辑分析请求。
 type AlbumAnalysisRequest struct {
-	AlbumID           int64               `json:"album_id"`
-	Artist            string              `json:"artist"`
-	Album             string              `json:"album"`
-	ReleaseDate       string              `json:"release_date"`
-	Genre             string              `json:"genre"`
-	TrackCount        int                 `json:"track_count"`
-	AnalyzedTracks    int                 `json:"analyzed_tracks"`
-	TrackContexts     []AlbumTrackContext `json:"track_contexts"`
-	FeedbackContext   string              `json:"feedback_context"`
-	RequestedProvider string              `json:"-"`
-	RequestedModel    string              `json:"-"`
+	AlbumID           int64                 `json:"album_id"`
+	Artist            string                `json:"artist"`
+	Album             string                `json:"album"`
+	ReleaseDate       string                `json:"release_date"`
+	Genre             string                `json:"genre"`
+	TrackCount        int                   `json:"track_count"`
+	AnalyzedTracks    int                   `json:"analyzed_tracks"`
+	TrackContexts     []AlbumTrackContext   `json:"track_contexts"`
+	ExternalContext   *AlbumExternalContext `json:"external_context,omitempty"`
+	FeedbackContext   string                `json:"feedback_context"`
+	RequestedProvider string                `json:"-"`
+	RequestedModel    string                `json:"-"`
 }
 
 // TrackAnalysisResult 表示大模型返回的结构化分析结果
@@ -69,6 +110,113 @@ type TrackAnalysisResult struct {
 	EraContext        string            `json:"era_context"`
 	Metadata          map[string]any    `json:"metadata"`
 	LLMProvider       string            `json:"llm_provider"`
+}
+
+// UnmarshalJSON 兼容大模型偶发将 metadata 对象或数组误放入 analysis_by_section 内，或提前闭合 analysis_by_section 导致分节字段逸出到顶层的场景。
+func (r *TrackAnalysisResult) UnmarshalJSON(data []byte) error {
+	type trackAnalysisResultAlias struct {
+		LyricsTranslation  string                     `json:"lyrics_translation"`
+		AnalysisSummary    string                     `json:"analysis_summary"`
+		AnalysisBySection  map[string]json.RawMessage `json:"analysis_by_section"`
+		LiteraryAnalysis   string                     `json:"literary_analysis"`
+		MusicalAnalysis    string                     `json:"musical_analysis"`
+		CulturalContext    string                     `json:"cultural_context"`
+		TranslationNotes   string                     `json:"translation_notes"`
+		BackgroundInfo     string                     `json:"background_info"`
+		EraContext         string                     `json:"era_context"`
+		Metadata           map[string]any             `json:"metadata"`
+		LLMProvider        string                     `json:"llm_provider"`
+	}
+
+	var aux trackAnalysisResultAlias
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+
+	r.LyricsTranslation = aux.LyricsTranslation
+	r.AnalysisSummary = aux.AnalysisSummary
+	r.BackgroundInfo = aux.BackgroundInfo
+	r.EraContext = aux.EraContext
+	r.Metadata = aux.Metadata
+	r.LLMProvider = aux.LLMProvider
+
+	sections, liftedMeta := normalizeAnalysisSectionRawMap(aux.AnalysisBySection)
+	for key, topVal := range map[string]string{
+		"literary_analysis": aux.LiteraryAnalysis,
+		"musical_analysis":  aux.MusicalAnalysis,
+		"cultural_context":  aux.CulturalContext,
+		"translation_notes": aux.TranslationNotes,
+	} {
+		if strings.TrimSpace(sections[key]) == "" && strings.TrimSpace(topVal) != "" {
+			sections[key] = topVal
+		}
+	}
+	if strings.TrimSpace(r.BackgroundInfo) == "" && strings.TrimSpace(sections["background_info"]) != "" {
+		r.BackgroundInfo = sections["background_info"]
+		delete(sections, "background_info")
+	}
+	if strings.TrimSpace(r.EraContext) == "" && strings.TrimSpace(sections["era_context"]) != "" {
+		r.EraContext = sections["era_context"]
+		delete(sections, "era_context")
+	}
+	r.AnalysisBySection = sections
+	if len(r.Metadata) == 0 && len(liftedMeta) > 0 {
+		r.Metadata = liftedMeta
+	}
+	return nil
+}
+
+// Validate 确保 Step 3 深度解析包含有效总结或分节内容。
+func (r *TrackAnalysisResult) Validate() error {
+	if !isPlaceholderInsightText(r.AnalysisSummary) {
+		return nil
+	}
+	for _, value := range r.AnalysisBySection {
+		if !isPlaceholderInsightText(value) {
+			return nil
+		}
+	}
+	return errors.New("Step 3 分析结果为空或仅包含占位符")
+}
+
+func normalizeAnalysisSectionRawMap(rawMap map[string]json.RawMessage) (map[string]string, map[string]any) {
+	if len(rawMap) == 0 {
+		return map[string]string{}, nil
+	}
+
+	sections := make(map[string]string, len(rawMap))
+	var liftedMeta map[string]any
+
+	for key, rawVal := range rawMap {
+		trimmed := strings.TrimSpace(string(rawVal))
+		if trimmed == "" || trimmed == "null" {
+			continue
+		}
+
+		var strVal string
+		if err := json.Unmarshal(rawVal, &strVal); err == nil {
+			sections[key] = strVal
+			continue
+		}
+
+		if key == "metadata" {
+			var metaObj map[string]any
+			if err := json.Unmarshal(rawVal, &metaObj); err == nil {
+				liftedMeta = metaObj
+				continue
+			}
+		}
+
+		var strSlice []string
+		if err := json.Unmarshal(rawVal, &strSlice); err == nil {
+			sections[key] = strings.Join(strSlice, " / ")
+			continue
+		}
+
+		sections[key] = trimmed
+	}
+
+	return sections, liftedMeta
 }
 
 // AlbumAnalysisResult 表示大模型返回的专辑结构化分析结果。
@@ -119,6 +267,93 @@ func mapRawStepToProgressCode(step string) common.InsightJobStepCode {
 	}
 }
 
+type stepValidator interface {
+	Validate() error
+}
+
+type trackInsightAppreciateSegment struct {
+	Original    string `json:"original"`
+	Translation string `json:"translation"`
+	Explain     string `json:"explain"`
+}
+
+type trackInsightStep2Response struct {
+	Segments           []trackInsightAppreciateSegment `json:"segments"`
+	AppreciateAnalysis string                          `json:"appreciate_analysis"`
+}
+
+func (r trackInsightStep2Response) Render() (string, error) {
+	if len(r.Segments) > 0 {
+		return formatTrackInsightAppreciateSegments(r.Segments)
+	}
+
+	fallback := strings.TrimSpace(r.AppreciateAnalysis)
+	if fallback == "" || isPlaceholderInsightText(fallback) {
+		return "", errors.New("Step 2 未返回有效的 segments 或分段赏析内容")
+	}
+	if !strings.Contains(fallback, "<explain>") || utf8.RuneCountInString(fallback) < 20 {
+		return "", errors.New("Step 2 回退分段赏析缺少有效 <explain> 解读内容")
+	}
+	return fallback, nil
+}
+
+func (r trackInsightStep2Response) Validate() error {
+	_, err := r.Render()
+	return err
+}
+
+func isPlaceholderInsightText(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return true
+	}
+	lower := strings.ToLower(trimmed)
+	switch lower {
+	case "...", "…", "invalid", "n/a", "na", "null", "none", "tbd", "todo":
+		return true
+	}
+	return strings.Trim(trimmed, ".…。·-—_") == ""
+}
+
+func formatTrackInsightAppreciateSegments(segments []trackInsightAppreciateSegment) (string, error) {
+	if len(segments) == 0 {
+		return "", errors.New("Step 2 segments 为空")
+	}
+
+	rendered := make([]string, 0, len(segments))
+	totalExplainRunes := 0
+
+	for _, seg := range segments {
+		orig := strings.TrimSpace(seg.Original)
+		trans := strings.TrimSpace(seg.Translation)
+		explain := strings.TrimSpace(seg.Explain)
+
+		if orig == "" && trans == "" && explain == "" {
+			continue
+		}
+		if isPlaceholderInsightText(explain) {
+			return "", errors.New("Step 2 segment 包含空或占位符 explain")
+		}
+		if isPlaceholderInsightText(orig) {
+			return "", errors.New("Step 2 segment 包含空或占位符 original")
+		}
+
+		totalExplainRunes += utf8.RuneCountInString(explain)
+		block := fmt.Sprintf(
+			"<original>%s</original>\n<translation>%s</translation>\n<explain>%s</explain>",
+			orig,
+			trans,
+			explain,
+		)
+		rendered = append(rendered, block)
+	}
+
+	if len(rendered) == 0 || totalExplainRunes < 12 {
+		return "", errors.New("Step 2 有效分段赏析内容过短")
+	}
+	return strings.Join(rendered, "\n\n"), nil
+}
+
 // executeStepWithRetry 封装单步 LLM 请求与 JSON 解析，带有退避重试机制（最多重试 maxRetries 次）
 func executeStepWithRetry(
 	ctx context.Context, client RawChatClient, req TrackAnalysisRequest,
@@ -158,6 +393,13 @@ func executeStepWithRetry(
 		if err := parseJSONStep(ctx, respStr, v); err != nil {
 			lastErr = err
 			continue
+		}
+
+		if validator, ok := v.(stepValidator); ok {
+			if err := validator.Validate(); err != nil {
+				lastErr = err
+				continue
+			}
 		}
 
 		return nil
@@ -258,9 +500,7 @@ func multiStepAnalyzeTrack(ctx context.Context, client RawChatClient, req TrackA
 		sys2 := buildTrackInsightStep2SystemPrompt(req, lyricsTranslation)
 		schema2 := GetTrackInsightStep2Schema()
 		usr2 := buildTrackInsightUserPrompt(req)
-		var res2 struct {
-			AppreciateAnalysis string `json:"appreciate_analysis"`
-		}
+		var res2 trackInsightStep2Response
 		if err := executeStepWithRetry(ctx, client, req, sys2, usr2, schema2, "sync_step2", &res2); err != nil {
 			log.Warn(ctx, "Step 2 分段解读多次重试后仍失败，触发优雅降级", zap.Error(err))
 			appreciateAnalysis = "[分段解读暂时缺失]"
@@ -272,7 +512,12 @@ func multiStepAnalyzeTrack(ctx context.Context, client RawChatClient, req TrackA
 				},
 			)
 		} else {
-			appreciateAnalysis = res2.AppreciateAnalysis
+			rendered, renderErr := res2.Render()
+			if renderErr != nil {
+				appreciateAnalysis = "[分段解读暂时缺失]"
+			} else {
+				appreciateAnalysis = rendered
+			}
 			common.ReportInsightJobProgress(
 				ctx, common.InsightJobProgressEvent{
 					StepCode: common.InsightJobStepAppreciateLyrics,
@@ -342,22 +587,22 @@ func multiStepAnalyzeTrack(ctx context.Context, client RawChatClient, req TrackA
 	return finalResult, nil
 }
 
-// parseJSONStep 解析单步返回的 JSON，并在失败时提取并记录日志
+// parseJSONStep 解析单步返回的 JSON，并在失败时尝试提取与修复顶层提前闭合
 func parseJSONStep(ctx context.Context, raw string, v any) error {
-	raw = TrimCodeFence(raw)
-	err := json.Unmarshal([]byte(raw), v)
+	normalized := repairPrematureTopLevelObjectClosure(TrimCodeFence(raw))
+	err := json.Unmarshal([]byte(normalized), v)
 	if err == nil {
 		return nil
 	}
-	extracted := extractJSON(raw)
-	if extracted != "" {
-		if err2 := json.Unmarshal([]byte(extracted), v); err2 == nil {
+	if extracted := extractJSON(normalized); extracted != "" {
+		repaired := repairPrematureTopLevelObjectClosure(extracted)
+		if err2 := json.Unmarshal([]byte(repaired), v); err2 == nil {
 			return nil
 		}
 	}
 	log.Error(
-		ctx, "JSON parsing failed in step", zap.Error(err), zap.Int("raw_len", len(raw)),
-		zap.String("raw_tail", tailString(raw, 200)),
+		ctx, "JSON parsing failed in step", zap.Error(err), zap.Int("raw_len", len(normalized)),
+		zap.String("raw_tail", tailString(normalized, 200)),
 	)
 	return err
 }
@@ -475,13 +720,15 @@ func repairPrematureTopLevelObjectClosure(s string) string {
 			depth++
 			builder.WriteByte(ch)
 		case '}':
+			if depth == 0 {
+				changed = true
+				continue
+			}
 			if depth == 1 && nextNonSpaceByte(s, i+1) == ',' {
 				changed = true
 				continue
 			}
-			if depth > 0 {
-				depth--
-			}
+			depth--
 			builder.WriteByte(ch)
 		default:
 			builder.WriteByte(ch)

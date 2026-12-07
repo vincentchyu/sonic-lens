@@ -41,6 +41,7 @@ type InsightJob struct {
 	Progress              int                       `gorm:"column:progress;type:int;not null;default:0" json:"progress"`
 	StepsJSON             string                    `gorm:"column:steps_json;type:longtext" json:"-"`
 	Steps                 []common.InsightJobStep   `gorm:"-" json:"steps,omitempty"`
+	ExternalContextJSON   string                    `gorm:"column:external_context_json;type:longtext" json:"-"`
 	ErrorMessage          string                    `gorm:"column:error_message;type:text" json:"error_message"`
 	StartedAt             *time.Time                `gorm:"column:started_at;type:timestamp null" json:"started_at"`
 	FinishedAt            *time.Time                `gorm:"column:finished_at;type:timestamp null" json:"finished_at"`

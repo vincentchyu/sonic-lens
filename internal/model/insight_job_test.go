@@ -44,6 +44,7 @@ func newInsightJobTestDB(t *testing.T, name string) *gorm.DB {
 			total_steps INTEGER NOT NULL DEFAULT 0,
 			progress INTEGER NOT NULL DEFAULT 0,
 			steps_json TEXT,
+			external_context_json TEXT,
 			error_message TEXT,
 			started_at DATETIME,
 			finished_at DATETIME,

@@ -1,0 +1,168 @@
+package api
+
+import (
+	"cmp"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+
+	neodblogic "github.com/vincentchyu/sonic-lens/internal/logic/neodb"
+)
+
+func registerAlbumNeoDBRoutes(r *gin.Engine, neodbService neodblogic.Service) {
+	// 获取专辑当前已绑定的 NeoDB 中文资料与评分快照
+	r.GET(
+		"/api/albums/:id/neodb", func(c *gin.Context) {
+			albumID, ok := parseAlbumIDParam(c)
+			if !ok {
+				return
+			}
+			view, err := neodbService.GetAlbumNeoDB(c.Request.Context(), albumID)
+			if err != nil {
+				respondAlbumNeoDBError(c, err)
+				return
+			}
+			c.JSON(
+				http.StatusOK, gin.H{
+					"bound": view != nil,
+					"data":  view,
+				},
+			)
+		},
+	)
+
+	// 搜索并消歧排序 NeoDB 候选专辑
+	r.GET(
+		"/api/albums/:id/neodb/candidates", func(c *gin.Context) {
+			albumID, ok := parseAlbumIDParam(c)
+			if !ok {
+				return
+			}
+			candidates, err := neodbService.SearchCandidates(c.Request.Context(), albumID, c.Query("q"))
+			if err != nil {
+				respondAlbumNeoDBError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"candidates": candidates})
+		},
+	)
+
+	// 手动确认并绑定专辑对应的 NeoDB 条目
+	r.POST(
+		"/api/albums/:id/neodb/bind", func(c *gin.Context) {
+			albumID, ok := parseAlbumIDParam(c)
+			if !ok {
+				return
+			}
+			var req struct {
+				NeoDBUUID string `json:"neodb_uuid"`
+				NeoDBURL  string `json:"neodb_url"`
+			}
+			if err := c.ShouldBindJSON(&req); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request payload"})
+				return
+			}
+			target := cmp.Or(req.NeoDBUUID, req.NeoDBURL)
+			view, err := neodbService.BindAlbum(c.Request.Context(), albumID, target, true)
+			if err != nil {
+				respondAlbumNeoDBError(c, err)
+				return
+			}
+			c.JSON(
+				http.StatusOK, gin.H{
+					"bound": true,
+					"data":  view,
+				},
+			)
+		},
+	)
+
+	// 刷新已绑定专辑的 NeoDB 元数据快照
+	r.POST(
+		"/api/albums/:id/neodb/refresh", func(c *gin.Context) {
+			albumID, ok := parseAlbumIDParam(c)
+			if !ok {
+				return
+			}
+			view, err := neodbService.RefreshAlbum(c.Request.Context(), albumID)
+			if err != nil {
+				respondAlbumNeoDBError(c, err)
+				return
+			}
+			c.JSON(
+				http.StatusOK, gin.H{
+					"bound": true,
+					"data":  view,
+				},
+			)
+		},
+	)
+
+	// 解除专辑与 NeoDB 条目的绑定关系
+	r.DELETE(
+		"/api/albums/:id/neodb", func(c *gin.Context) {
+			albumID, ok := parseAlbumIDParam(c)
+			if !ok {
+				return
+			}
+			if err := neodbService.UnbindAlbum(c.Request.Context(), albumID); err != nil {
+				respondAlbumNeoDBError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"status": "ok"})
+		},
+	)
+
+	// 获取用于人工预审的 NeoDB 详情及过滤自引用后的精选短评/长评
+	r.GET(
+		"/api/albums/:id/neodb/context-preview", func(c *gin.Context) {
+			albumID, ok := parseAlbumIDParam(c)
+			if !ok {
+				return
+			}
+			commentLimit := parseOptionalLimitQuery(c, "comment_limit")
+			reviewLimit := parseOptionalLimitQuery(c, "review_limit")
+			preview, err := neodbService.BuildContextPreview(c.Request.Context(), albumID, commentLimit, reviewLimit)
+			if err != nil {
+				respondAlbumNeoDBError(c, err)
+				return
+			}
+			c.JSON(http.StatusOK, preview)
+		},
+	)
+}
+
+func parseOptionalLimitQuery(c *gin.Context, key string) int {
+	raw := strings.TrimSpace(c.Query(key))
+	if raw == "" {
+		return -1
+	}
+	parsed, err := strconv.Atoi(raw)
+	if err != nil || parsed < 0 {
+		return -1
+	}
+	return parsed
+}
+
+func parseAlbumIDParam(c *gin.Context) (int64, bool) {
+	albumID, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || albumID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid album_id"})
+		return 0, false
+	}
+	return albumID, true
+}
+
+func respondAlbumNeoDBError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, neodblogic.ErrInvalidAlbumID), errors.Is(err, neodblogic.ErrInvalidNeoDBTarget):
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	case errors.Is(err, neodblogic.ErrAlbumNotFound), errors.Is(err, neodblogic.ErrAlbumNotBound):
+		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+	default:
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+	}
+}

@@ -19,6 +19,7 @@ import (
 	"github.com/vincentchyu/sonic-lens/core/log"
 	"github.com/vincentchyu/sonic-lens/core/lyrics"
 	"github.com/vincentchyu/sonic-lens/core/telemetry"
+	neodblogic "github.com/vincentchyu/sonic-lens/internal/logic/neodb"
 	"github.com/vincentchyu/sonic-lens/internal/model"
 )
 
@@ -120,6 +121,7 @@ type serviceImpl struct {
 	llmCache          map[string]ai.LLMProvider
 	providers         []lyrics.Provider
 	lyricsCoordinator *lyricsFetchCoordinator
+	neodbService      neodblogic.Service
 }
 
 type InsightWithScore struct {
@@ -166,6 +168,7 @@ func NewService() (Service, error) {
 			lyrics.NewMxmProvider(),
 		},
 		lyricsCoordinator: newLyricsFetchCoordinator(),
+		neodbService:      neodblogic.NewService(),
 	}, nil
 }
 
@@ -280,6 +283,18 @@ func (s *serviceImpl) GetAlbumInsightOnly(ctx context.Context, albumID int64) ([
 func (s *serviceImpl) GetOrCreateAlbumInsight(
 	ctx context.Context, albumID int64, force bool, provider, modelName, legacyModelType string,
 ) ([]*model.AlbumInsight, bool, error) {
+	return s.getOrCreateAlbumInsightWithOptions(ctx, albumID, force, provider, modelName, legacyModelType, nil)
+}
+
+func (s *serviceImpl) getOrCreateAlbumInsightWithOptions(
+	ctx context.Context,
+	albumID int64,
+	force bool,
+	provider string,
+	modelName string,
+	legacyModelType string,
+	extOpts *AlbumExternalContextOptions,
+) ([]*model.AlbumInsight, bool, error) {
 	selection, err := ai.ResolveProviderSelection(
 		ai.ProviderSelectionInput{
 			Provider:        provider,
@@ -375,6 +390,8 @@ func (s *serviceImpl) GetOrCreateAlbumInsight(
 		}
 	}
 
+	extCtx, extAuditMeta := resolveAlbumExternalContext(ctx, s.neodbService, detail.ID, extOpts)
+
 	llmReq := ai.AlbumAnalysisRequest{
 		AlbumID:           detail.ID,
 		Artist:            detail.Artist,
@@ -384,6 +401,7 @@ func (s *serviceImpl) GetOrCreateAlbumInsight(
 		TrackCount:        totalTracks,
 		AnalyzedTracks:    len(trackContexts),
 		TrackContexts:     trackContexts,
+		ExternalContext:   extCtx,
 		FeedbackContext:   feedbackCtx,
 		RequestedProvider: selection.RequestedProvider,
 		RequestedModel:    selection.RequestedModel,
@@ -460,6 +478,9 @@ func (s *serviceImpl) GetOrCreateAlbumInsight(
 	metadata["total_tracks"] = totalTracks
 	metadata["analyzed_tracks"] = len(trackContexts)
 	metadata["selected_track_insight_ids"] = selectedInsightIDs
+	if extAuditMeta != nil {
+		metadata["external_context"] = extAuditMeta
+	}
 	if serialized, serErr := json.Marshal(metadata); serErr == nil {
 		newInsight.Metadata = string(serialized)
 	}
@@ -617,6 +638,8 @@ func (s *serviceImpl) GetOrCreateTrackInsight(
 		},
 	)
 
+	trackAlbumCtx, trackAlbumAudit := resolveTrackAlbumContext(ctx, trackObj, artist, album)
+
 	// 调用大模型进行翻译与解析
 	llmReq := ai.TrackAnalysisRequest{
 		Title:             track,
@@ -625,6 +648,7 @@ func (s *serviceImpl) GetOrCreateTrackInsight(
 		Lyrics:            ai.CleanLyrics(lyrics),
 		LangSource:        "auto",
 		LangTarget:        "zh-CN",
+		AlbumContext:      trackAlbumCtx,
 		FeedbackContext:   feedbackCtx,
 		RequestedProvider: selection.RequestedProvider,
 		RequestedModel:    selection.RequestedModel,
@@ -702,8 +726,15 @@ func (s *serviceImpl) GetOrCreateTrackInsight(
 		AnalysisBySection: llmResp.AnalysisBySection,
 		LastUsedAt:        time.Now(),
 	}
-	if llmResp.Metadata != nil {
-		if serialized, serErr := json.Marshal(llmResp.Metadata); serErr == nil {
+	trackMetadata := llmResp.Metadata
+	if trackAlbumAudit != nil {
+		if trackMetadata == nil {
+			trackMetadata = make(map[string]any)
+		}
+		trackMetadata["album_context"] = trackAlbumAudit
+	}
+	if trackMetadata != nil {
+		if serialized, serErr := json.Marshal(trackMetadata); serErr == nil {
 			newInsight.Metadata = string(serialized)
 		}
 	}
@@ -1212,8 +1243,8 @@ func (s *serviceImpl) ToggleInsightStatus(
 		if err != nil {
 			return err
 		}
-		insight.IsDisabled = !insight.IsDisabled
-		return model.UpdateTrackInsight(ctx, insight)
+		_, err = model.UpdateTrackInsightDisabled(ctx, id, !insight.IsDisabled)
+		return err
 	}
 }
 

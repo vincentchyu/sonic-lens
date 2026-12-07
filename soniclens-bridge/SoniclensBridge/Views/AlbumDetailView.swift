@@ -46,6 +46,7 @@ struct AlbumDetailView: View {
                     favoriteTrackIDs: viewModel.favoriteTrackIDs,
                     trackPresentation: viewModel.trackPresentation,
                     albumInsights: viewModel.albumInsights,
+                    neodbContext: viewModel.neodbContext,
                     albumInsightGenerationState: viewModel.albumInsightGenerationState,
                     generationStatusMessage: viewModel.generationStatusMessage,
                     activeInsightJob: viewModel.activeInsightJob,
@@ -90,6 +91,12 @@ struct AlbumDetailView: View {
         .task(id: insightJobTaskToken) {
             guard let server = store.currentServer else { return }
             await viewModel.syncInsightJob(matchingInsightJob, using: server, albumID: albumID)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .librarySyncDidUpdate)) { _ in
+            guard let server = store.currentServer, viewModel.detail != nil else { return }
+            Task {
+                await viewModel.refreshTracks(using: server, albumID: albumID, favoriteKeys: favoriteStore.favoriteKeys)
+            }
         }
         .onChange(of: viewModel.selectedAIPlatform) { _, newValue in
             guard viewModel.isModelPickerPresented, let server = store.currentServer, !newValue.isEmpty else { return }
@@ -266,6 +273,7 @@ private struct AlbumDetailPlatformContainer: View {
     let favoriteTrackIDs: Set<Int64>
     let trackPresentation: AlbumTrackPresentation
     let albumInsights: [AlbumInsight]
+    var neodbContext: AlbumNeoDBContextPreview? = nil
     let albumInsightGenerationState: InsightGenerationState
     let generationStatusMessage: String?
     var activeInsightJob: InsightAnalysisJob? = nil
@@ -289,6 +297,7 @@ private struct AlbumDetailPlatformContainer: View {
                 favoriteTrackIDs: favoriteTrackIDs,
                 trackPresentation: trackPresentation,
                 albumInsights: albumInsights,
+                neodbContext: neodbContext,
                 albumInsightGenerationState: albumInsightGenerationState,
                 generationStatusMessage: generationStatusMessage,
                 activeInsightJob: activeInsightJob,
@@ -310,6 +319,7 @@ private struct AlbumDetailPlatformContainer: View {
                 favoriteTrackIDs: favoriteTrackIDs,
                 trackPresentation: trackPresentation,
                 albumInsights: albumInsights,
+                neodbContext: neodbContext,
                 albumInsightGenerationState: albumInsightGenerationState,
                 generationStatusMessage: generationStatusMessage,
                 activeInsightJob: activeInsightJob,
@@ -332,6 +342,7 @@ private struct AlbumDetailPlatformContainer: View {
             favoriteTrackIDs: favoriteTrackIDs,
             trackPresentation: trackPresentation,
             albumInsights: albumInsights,
+            neodbContext: neodbContext,
             albumInsightGenerationState: albumInsightGenerationState,
             generationStatusMessage: generationStatusMessage,
             selectedTab: $selectedTab,
@@ -355,6 +366,7 @@ private struct RegularAlbumDetailView: View {
     let favoriteTrackIDs: Set<Int64>
     let trackPresentation: AlbumTrackPresentation
     let albumInsights: [AlbumInsight]
+    var neodbContext: AlbumNeoDBContextPreview? = nil
     let albumInsightGenerationState: InsightGenerationState
     let generationStatusMessage: String?
     var activeInsightJob: InsightAnalysisJob? = nil
@@ -376,7 +388,8 @@ private struct RegularAlbumDetailView: View {
                     layout: .regular,
                     favoriteTrackCount: favoriteTrackIDs.count,
                     trackCountOverride: trackPresentation.trackCount,
-                    totalDurationOverride: trackPresentation.totalDuration
+                    totalDurationOverride: trackPresentation.totalDuration,
+                    neodbInfo: neodbContext?.album
                 )
 
                 AlbumDetailTabContainer(
@@ -386,6 +399,7 @@ private struct RegularAlbumDetailView: View {
                     favoriteTrackIDs: favoriteTrackIDs,
                     trackPresentation: trackPresentation,
                     albumInsights: albumInsights,
+                    neodbContext: neodbContext,
                     albumInsightGenerationState: albumInsightGenerationState,
                     generationStatusMessage: generationStatusMessage,
                     activeInsightJob: activeInsightJob,
@@ -415,6 +429,7 @@ private struct PhoneAlbumDetailView: View {
     let favoriteTrackIDs: Set<Int64>
     let trackPresentation: AlbumTrackPresentation
     let albumInsights: [AlbumInsight]
+    var neodbContext: AlbumNeoDBContextPreview? = nil
     let albumInsightGenerationState: InsightGenerationState
     let generationStatusMessage: String?
     var activeInsightJob: InsightAnalysisJob? = nil
@@ -436,7 +451,8 @@ private struct PhoneAlbumDetailView: View {
                     layout: .phone,
                     favoriteTrackCount: favoriteTrackIDs.count,
                     trackCountOverride: trackPresentation.trackCount,
-                    totalDurationOverride: trackPresentation.totalDuration
+                    totalDurationOverride: trackPresentation.totalDuration,
+                    neodbInfo: neodbContext?.album
                 )
 
                 AlbumDetailTabContainer(
@@ -446,6 +462,7 @@ private struct PhoneAlbumDetailView: View {
                     favoriteTrackIDs: favoriteTrackIDs,
                     trackPresentation: trackPresentation,
                     albumInsights: albumInsights,
+                    neodbContext: neodbContext,
                     albumInsightGenerationState: albumInsightGenerationState,
                     generationStatusMessage: generationStatusMessage,
                     activeInsightJob: activeInsightJob,
@@ -474,6 +491,7 @@ private struct AlbumDetailTabContainer: View {
     let favoriteTrackIDs: Set<Int64>
     let trackPresentation: AlbumTrackPresentation
     let albumInsights: [AlbumInsight]
+    var neodbContext: AlbumNeoDBContextPreview? = nil
     let albumInsightGenerationState: InsightGenerationState
     let generationStatusMessage: String?
     var activeInsightJob: InsightAnalysisJob? = nil
@@ -504,6 +522,7 @@ private struct AlbumDetailTabContainer: View {
                     candidates: candidates,
                     favoriteTrackIDs: favoriteTrackIDs,
                     trackPresentation: trackPresentation,
+                    neodbContext: neodbContext,
                     isCurationExpanded: $isCurationExpanded,
                     isSearchingCandidates: isSearchingCandidates,
                     heroLayout: heroLayout,
@@ -558,6 +577,7 @@ private struct AlbumDetailContentView: View {
     let candidates: [ReleaseCandidate]
     let favoriteTrackIDs: Set<Int64>
     let trackPresentation: AlbumTrackPresentation
+    var neodbContext: AlbumNeoDBContextPreview? = nil
     @Binding var isCurationExpanded: Bool
     let isSearchingCandidates: Bool
     let heroLayout: AlbumHeroLayout
@@ -566,11 +586,27 @@ private struct AlbumDetailContentView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: heroLayout.sectionSpacing) {
+            if let neodbContext, neodbContext.bound, let neodbAlbum = neodbContext.album,
+               neodbAlbum.trimmedDescription != nil || !neodbAlbum.normalizedTags.isEmpty {
+                AlbumNeoDBIntroCard(
+                    info: neodbAlbum,
+                    compact: heroLayout == .phone
+                )
+            }
+
             AlbumTrackListSection(
                 presentation: trackPresentation,
                 isCompact: heroLayout == .phone,
                 favoriteTrackIDs: favoriteTrackIDs
             )
+
+            if let neodbContext, neodbContext.bound, !neodbContext.comments.isEmpty {
+                AlbumNeoDBCommentsCard(
+                    comments: neodbContext.comments,
+                    webURL: neodbContext.album?.webURL,
+                    compact: heroLayout == .phone
+                )
+            }
 
             AlbumCurationSection(
                 albumID: albumID,
@@ -635,6 +671,19 @@ private struct AlbumInsightRichContentView: View {
                 Text(providerLine)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+
+            if let extSummary = insight.metadata?.externalContextSummary {
+                HStack(spacing: 6) {
+                    Image(systemName: "text.book.closed")
+                        .font(.caption2)
+                    Text(extSummary)
+                        .font(.caption)
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Color.primary.opacity(0.05), in: Capsule())
             }
 
             if let summary = trimmed(insight.analysisSummary) {
@@ -928,6 +977,7 @@ struct AlbumTrackListSection: View {
             VStack(alignment: .leading, spacing: 12) {
                 AlbumTracksSummary(
                     trackCount: presentation.trackCount,
+                    analyzedTrackCount: presentation.analyzedTrackCount,
                     totalDuration: presentation.totalDuration,
                     compact: isCompact
                 )
@@ -1005,6 +1055,7 @@ struct DetailSectionCard<Content: View>: View {
 
 struct AlbumTracksSummary: View {
     let trackCount: Int
+    var analyzedTrackCount: Int = 0
     let totalDuration: Int64
     var compact: Bool = false
 
@@ -1012,6 +1063,12 @@ struct AlbumTracksSummary: View {
         HStack(spacing: compact ? 8 : 10) {
             SummaryChip(title: "曲目数", value: "\(trackCount)", compact: compact)
             SummaryChip(title: "总时长", value: formatDuration(totalDuration), compact: compact)
+            SummaryChip(
+                title: "已分析",
+                value: "\(analyzedTrackCount)/\(trackCount)",
+                compact: compact,
+                showsInsightDot: analyzedTrackCount > 0
+            )
             Spacer()
         }
     }
@@ -1033,14 +1090,20 @@ struct SummaryChip: View {
     let title: String
     let value: String
     var compact: Bool = false
+    var showsInsightDot: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
                 .font(.caption2)
                 .foregroundStyle(.secondary)
-            Text(value)
-                .font(compact ? .caption : .caption)
+            HStack(spacing: 5) {
+                if showsInsightDot {
+                    TrackInsightIndicatorDot(compact: compact)
+                }
+                Text(value)
+                    .font(.caption)
+            }
         }
         .padding(.horizontal, compact ? 8 : 10)
         .padding(.vertical, compact ? 5 : 6)
@@ -1194,6 +1257,7 @@ private struct AlbumHeroSection: View {
     let favoriteTrackCount: Int
     var trackCountOverride: Int? = nil
     var totalDurationOverride: Int64? = nil
+    var neodbInfo: AlbumNeoDBInfo? = nil
 
     var body: some View {
         Group {
@@ -1273,6 +1337,12 @@ private struct AlbumHeroSection: View {
             if favoriteTrackCount > 0 {
                 AlbumMetaChip(title: "收藏", value: "\(favoriteTrackCount) 首")
             }
+            if let company = neodbInfo?.trimmedCompany {
+                AlbumMetaChip(title: "厂牌", value: company)
+            }
+            if let neodbRating = neodbInfo?.formattedRating {
+                AlbumMetaChip(title: "NeoDB", value: neodbRating)
+            }
         }
     }
 
@@ -1301,13 +1371,227 @@ private struct FlexibleChipWrap<Content: View>: View {
     }
 
     var body: some View {
-        ViewThatFits(in: .vertical) {
-            HStack(spacing: spacing) {
-                content
-                Spacer(minLength: 0)
+        WrappingChipLayout(spacing: spacing, lineSpacing: lineSpacing) {
+            content
+        }
+    }
+}
+
+private struct WrappingChipLayout: Layout {
+    let spacing: CGFloat
+    let lineSpacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var currentX: CGFloat = 0
+        var currentY: CGFloat = 0
+        var lineHeight: CGFloat = 0
+        var usedWidth: CGFloat = 0
+
+        for subview in subviews {
+            let subSize = subview.sizeThatFits(
+                ProposedViewSize(width: maxWidth.isFinite ? maxWidth : nil, height: nil)
+            )
+            if currentX > 0, currentX + subSize.width > maxWidth {
+                currentX = 0
+                currentY += lineHeight + lineSpacing
+                lineHeight = 0
             }
-            VStack(alignment: .leading, spacing: lineSpacing) {
-                content
+            usedWidth = max(usedWidth, currentX + subSize.width)
+            currentX += subSize.width + spacing
+            lineHeight = max(lineHeight, subSize.height)
+        }
+
+        let finalWidth = maxWidth.isFinite ? maxWidth : usedWidth
+        return CGSize(width: finalWidth, height: currentY + lineHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let maxWidth = bounds.width
+        var currentX = bounds.minX
+        var currentY = bounds.minY
+        var lineHeight: CGFloat = 0
+
+        for subview in subviews {
+            let subSize = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+            let clampedWidth = min(subSize.width, maxWidth)
+            if currentX > bounds.minX, currentX + clampedWidth > bounds.maxX {
+                currentX = bounds.minX
+                currentY += lineHeight + lineSpacing
+                lineHeight = 0
+            }
+            subview.place(
+                at: CGPoint(x: currentX, y: currentY),
+                proposal: ProposedViewSize(width: clampedWidth, height: subSize.height)
+            )
+            currentX += clampedWidth + spacing
+            lineHeight = max(lineHeight, subSize.height)
+        }
+    }
+}
+
+/// 专辑详情页自然融合的 NeoDB 中文简介与标签卡片
+struct AlbumNeoDBIntroCard: View {
+    let info: AlbumNeoDBInfo
+    let compact: Bool
+    @State private var isExpanded: Bool
+
+    init(info: AlbumNeoDBInfo, compact: Bool, initiallyExpanded: Bool = false) {
+        self.info = info
+        self.compact = compact
+        _isExpanded = State(initialValue: initiallyExpanded)
+    }
+
+    private var collapsedLineLimit: Int {
+        compact ? 4 : 5
+    }
+
+    private var shouldAllowExpand: Bool {
+        guard let description = info.trimmedDescription else { return false }
+        return description.count > 110 || description.contains("\n")
+    }
+
+    private var displayTags: [String] {
+        Array(info.normalizedTags.prefix(6))
+    }
+
+    var body: some View {
+        DetailSectionCard(title: "专辑简介", compact: compact) {
+            VStack(alignment: .leading, spacing: compact ? 10 : 12) {
+                if let description = info.trimmedDescription {
+                    Text(description)
+                        .font(compact ? .subheadline : .body)
+                        .foregroundStyle(.primary)
+                        .lineSpacing(compact ? 5 : 6)
+                        .lineLimit(isExpanded ? nil : collapsedLineLimit)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+
+                    if shouldAllowExpand {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                isExpanded.toggle()
+                            }
+                        } label: {
+                            Text(isExpanded ? "收起简介" : "展开全文")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(SonicTheme.primary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                if !displayTags.isEmpty {
+                    WrappingChipLayout(spacing: 6, lineSpacing: 6) {
+                        ForEach(displayTags, id: \.self) { tag in
+                            Text(tag)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(Color.primary.opacity(0.06), in: Capsule())
+                        }
+                    }
+                }
+
+                NeoDBSourceFooter(label: "资料来源 · NeoDB", url: info.webURL)
+            }
+        }
+        .accessibilityIdentifier(UIAccessibilityID.albumNeoDBIntroCard)
+    }
+}
+
+/// 专辑详情页自然融合的 NeoDB 精选乐迷短评卡片
+struct AlbumNeoDBCommentsCard: View {
+    let comments: [AlbumNeoDBPost]
+    let webURL: URL?
+    let compact: Bool
+
+    private var visibleComments: [AlbumNeoDBPost] {
+        Array(comments.prefix(5))
+    }
+
+    var body: some View {
+        DetailSectionCard(title: "乐迷短评", compact: compact) {
+            VStack(alignment: .leading, spacing: compact ? 10 : 12) {
+                ForEach(visibleComments) { post in
+                    if let text = post.trimmedContent {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                Text(post.trimmedAuthor)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+
+                                if let ratingText = post.formattedRating {
+                                    Text(ratingText)
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(SonicTheme.primary)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(SonicTheme.primary.opacity(0.12), in: Capsule())
+                                }
+
+                                Spacer(minLength: 0)
+
+                                if post.favouritesCount > 0 {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "hand.thumbsup")
+                                            .font(.caption2)
+                                        Text("\(post.favouritesCount)")
+                                            .font(.caption2)
+                                    }
+                                    .foregroundStyle(.secondary)
+                                }
+                            }
+
+                            Text(text)
+                                .font(compact ? .footnote : .subheadline)
+                                .foregroundStyle(.primary.opacity(0.9))
+                                .lineSpacing(4)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .textSelection(.enabled)
+                        }
+                        .padding(compact ? 10 : 12)
+                        .background(
+                            Color.primary.opacity(0.04),
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(SonicTheme.glassBorder.opacity(0.45), lineWidth: 1)
+                        )
+                    }
+                }
+
+                NeoDBSourceFooter(label: "精选自 NeoDB 社区", url: webURL)
+            }
+        }
+        .accessibilityIdentifier(UIAccessibilityID.albumNeoDBCommentsCard)
+    }
+}
+
+private struct NeoDBSourceFooter: View {
+    let label: String
+    let url: URL?
+
+    var body: some View {
+        HStack {
+            Spacer(minLength: 0)
+            if let url {
+                Link(destination: url) {
+                    HStack(spacing: 4) {
+                        Text(label)
+                        Image(systemName: "arrow.up.right")
+                    }
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Text(label)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -1445,9 +1729,14 @@ struct AlbumTrackRow: View {
                 .frame(width: compact ? 24 : 28, alignment: .leading)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(track.track)
-                    .font(compact ? .subheadline : .body)
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(track.track)
+                        .font(compact ? .subheadline : .body)
+                        .lineLimit(1)
+                    if track.hasInsight {
+                        TrackInsightIndicatorDot(compact: compact)
+                    }
+                }
                 Text(track.artist)
                     .font(.caption)
                     .foregroundStyle(.secondary)

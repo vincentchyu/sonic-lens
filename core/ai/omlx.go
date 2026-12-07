@@ -173,9 +173,12 @@ type omlxChatMessage struct {
 type omlxChatRequest struct {
 	Model       string            `json:"model"`
 	Messages    []omlxChatMessage `json:"messages"`
+	MaxTokens   int               `json:"max_tokens,omitempty"`
 	Stream      bool              `json:"stream"`
 	Temperature float32           `json:"temperature"`
 }
+
+const defaultOMLXChatMaxTokens = 16384
 
 type omlxChatResponse struct {
 	Id      string `json:"id"`
@@ -242,6 +245,7 @@ func (p *OMLXProvider) buildAlbumRequest(ctx context.Context, req AlbumAnalysisR
 			{Role: "user", Content: buildAlbumInsightUserPrompt(req)},
 		},
 		Stream:      false,
+		MaxTokens:   defaultOMLXChatMaxTokens,
 		Temperature: DefaultInsightTemperature,
 	}
 
@@ -273,6 +277,7 @@ func (p *OMLXProvider) SendChatRequest(
 			{Role: "user", Content: userPrompt},
 		},
 		Stream:      false,
+		MaxTokens:   defaultOMLXChatMaxTokens,
 		Temperature: DefaultInsightTemperature,
 	}
 

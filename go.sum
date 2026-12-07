@@ -312,6 +312,8 @@ github.com/twitchyliquid64/golang-asm v0.15.1 h1:SU5vSMR7hnwNxj24w34ZyCi/FmDZTkS
 github.com/twitchyliquid64/golang-asm v0.15.1/go.mod h1:a1lVb/DtPvCB8fslRZhAngC2+aY1QWCk3Cedj/Gdt08=
 github.com/ugorji/go/codec v1.3.0 h1:Qd2W2sQawAfG8XSvzwhBeoGq71zXOC/Q1E9y/wUcsUA=
 github.com/ugorji/go/codec v1.3.0/go.mod h1:pRBVtBSKl77K30Bv8R2P+cLSGaTtex6fsA2Wjqmfxj4=
+github.com/vincentchyu/neodb-go v0.1.0 h1:97huwI3lkF31LiHu/q94xw7Jut6c8u7ueU8mY6YGzjY=
+github.com/vincentchyu/neodb-go v0.1.0/go.mod h1:WI/ToKck33kaKfGOEeK6qr8eFPQHTvZTzX96UvlytUM=
 github.com/vincenty1ung/yeung-go-study v0.0.0-20250117063908-c9da12e79293 h1:tYccY+daEgwCzd1PkmZ3bGqEPwtMy0DWY7j8acobRxA=
 github.com/vincenty1ung/yeung-go-study v0.0.0-20250117063908-c9da12e79293/go.mod h1:akuhLKJR6zcqRk8edNNlyy0bX7PLiQ0JzxTi6wzMc1M=
 github.com/volcengine/volc-sdk-golang v1.0.23 h1:anOslb2Qp6ywnsbyq9jqR0ljuO63kg9PY+4OehIk5R8=

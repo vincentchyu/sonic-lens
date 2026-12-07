@@ -309,6 +309,166 @@ enum AlbumInsightMetadata: Codable, Hashable {
             return string.trimmedNonEmpty
         }
     }
+
+    /// 提取专辑音眸 metadata.external_context 中的 NeoDB 溯源摘要。
+    var externalContextSummary: String? {
+        guard case let .json(.object(root)) = self,
+              case let .object(ext)? = root["external_context"],
+              case let .string(source)? = ext["source"],
+              source == "neodb" else {
+            return nil
+        }
+        let commentCount: Int = {
+            if case let .number(value)? = ext["comment_count"] { return Int(value) }
+            return 0
+        }()
+        let reviewCount: Int = {
+            if case let .number(value)? = ext["review_count"] { return Int(value) }
+            return 0
+        }()
+        if commentCount > 0 || reviewCount > 0 {
+            return "参考了 NeoDB 中文资料 · \(commentCount) 条短评 / \(reviewCount) 篇长评"
+        }
+        return "参考了 NeoDB 中文资料"
+    }
+}
+
+/// 专辑关联的 NeoDB 中文条目快照信息。
+struct AlbumNeoDBInfo: Codable, Hashable {
+    let albumID: Int64
+    let neodbUUID: String
+    let neodbURL: String?
+    let confirmed: Bool
+    let title: String?
+    let description: String?
+    let company: String?
+    let releaseDate: String?
+    let rating: Double?
+    let ratingCount: Int?
+    let ratingDistribution: [Int]?
+    let tags: [String]?
+    let externalResources: [String]?
+    let trackList: String?
+
+    enum CodingKeys: String, CodingKey {
+        case albumID = "album_id"
+        case neodbUUID = "neodb_uuid"
+        case neodbURL = "neodb_url"
+        case confirmed
+        case title
+        case description
+        case company
+        case releaseDate = "release_date"
+        case rating
+        case ratingCount = "rating_count"
+        case ratingDistribution = "rating_distribution"
+        case tags
+        case externalResources = "external_resources"
+        case trackList = "track_list"
+    }
+
+    var trimmedDescription: String? {
+        description?.trimmedNonEmpty
+    }
+
+    var trimmedCompany: String? {
+        company?.trimmedNonEmpty
+    }
+
+    var normalizedTags: [String] {
+        (tags ?? []).compactMap(\.trimmedNonEmpty)
+    }
+
+    var formattedRating: String? {
+        guard let rating, rating > 0 else { return nil }
+        let formattedScore = String(format: "%.1f", rating)
+        if let ratingCount, ratingCount > 0 {
+            return "★ \(formattedScore) · \(ratingCount)人"
+        }
+        return "★ \(formattedScore)"
+    }
+
+    var webURL: URL? {
+        guard let raw = neodbURL?.trimmedNonEmpty else { return nil }
+        return URL(string: raw)
+    }
+}
+
+/// 专辑 NeoDB 社区短评或长评条目。
+struct AlbumNeoDBPost: Codable, Identifiable, Hashable {
+    let postID: String
+    let kind: String
+    let author: String
+    let authorAcct: String?
+    let content: String
+    let rating: Int?
+    let hasRating: Bool
+    let favouritesCount: Int
+    let reblogsCount: Int
+    let repliesCount: Int
+
+    var id: String { postID }
+
+    enum CodingKeys: String, CodingKey {
+        case postID = "post_id"
+        case kind
+        case author
+        case authorAcct = "author_acct"
+        case content
+        case rating
+        case hasRating = "has_rating"
+        case favouritesCount = "favourites_count"
+        case reblogsCount = "reblogs_count"
+        case repliesCount = "replies_count"
+    }
+
+    var trimmedAuthor: String {
+        author.trimmedNonEmpty ?? "匿名听众"
+    }
+
+    var trimmedContent: String? {
+        content.trimmedNonEmpty
+    }
+
+    var formattedRating: String? {
+        guard hasRating, let rating, rating > 0 else { return nil }
+        return "\(rating)/10"
+    }
+}
+
+/// 专辑 NeoDB 中文资料与社区评价聚合响应。
+struct AlbumNeoDBContextPreview: Codable, Hashable {
+    let albumID: Int64
+    let bound: Bool
+    let album: AlbumNeoDBInfo?
+    let comments: [AlbumNeoDBPost]
+    let reviews: [AlbumNeoDBPost]
+    let filteredSelfCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case albumID = "album_id"
+        case bound
+        case album
+        case comments
+        case reviews
+        case filteredSelfCount = "filtered_self_count"
+    }
+
+    init(
+        albumID: Int64,
+        bound: Bool,
+        album: AlbumNeoDBInfo?,
+        comments: [AlbumNeoDBPost] = [],
+        reviews: [AlbumNeoDBPost] = [],
+        filteredSelfCount: Int = 0
+    ) {
+        self.albumID = albumID
+        self.bound = bound
+        self.album = album
+        self.comments = comments
+        self.reviews = reviews
+        self.filteredSelfCount = filteredSelfCount
+    }
 }
 
 private extension String {

@@ -159,3 +159,47 @@ func TestIsChineseLyricsBridge(t *testing.T) {
 	englishLyrics := "On a dark desert highway"
 	require.False(t, IsChineseLyrics(englishLyrics))
 }
+
+func TestTrackInsightPromptAlbumContextInjection(t *testing.T) {
+	t.Parallel()
+
+	baseReq := TrackAnalysisRequest{
+		Title:      "Die in 1977",
+		Artist:     "Re-TROS",
+		Album:      "Cut Off!",
+		Lyrics:     "Some english lyrics",
+		LangSource: "en",
+		LangTarget: "zh-CN",
+	}
+
+	require.NotContains(t, buildTrackInsightSystemPromptWithSchema(baseReq), "【所属专辑客观背景参考】")
+	require.NotContains(t, buildTrackInsightStep3SystemPrompt(baseReq, "translated", "appreciate"), "【所属专辑客观背景参考】")
+
+	withCtxReq := baseReq
+	withCtxReq.AlbumContext = &TrackAlbumContext{
+		Source:      "neodb",
+		AlbumID:     273,
+		NeoDBUUID:   "5mPJQuIs9SO8eTMoerVX9q",
+		AlbumTitle:  "CUT OFF！",
+		ReleaseDate: "2005-11-25",
+		Company:     "摩登天空",
+		Tags:        []string{"后朋克", "中国摇滚"},
+		Description: "重塑雕像的权利成立于2003年3月，2005年签约摩登天空BADHEAD并发行首张EP。",
+	}
+
+	// Step 1 与 Step 2 严禁注入专辑背景，避免干扰逐行直译与文本细读
+	require.NotContains(t, buildTrackInsightStep1SystemPrompt(withCtxReq), "【所属专辑客观背景参考】")
+	require.NotContains(t, buildTrackInsightStep2SystemPrompt(withCtxReq, "translated"), "【所属专辑客观背景参考】")
+
+	// Step 3 与单步模式应正确注入所属专辑背景与防同质化约束
+	step3Sys := buildTrackInsightStep3SystemPrompt(withCtxReq, "translated", "appreciate")
+	singleNoSchema := buildTrackInsightSystemPromptWithoutSchema(withCtxReq)
+	singleWithSchema := buildTrackInsightSystemPromptWithSchema(withCtxReq)
+
+	for _, prompt := range []string{step3Sys, singleNoSchema, singleWithSchema} {
+		require.Contains(t, prompt, "【所属专辑客观背景参考】")
+		require.Contains(t, prompt, "2005-11-25")
+		require.Contains(t, prompt, "摩登天空")
+		require.Contains(t, prompt, "切勿写成整张专辑的综述")
+	}
+}

@@ -198,6 +198,8 @@ func (p *GeminiProvider) SendChatRequest(
 ) (string, error) {
 	startTime := time.Now()
 
+	thinkingLevel, thinkingLevelLabel := resolveGeminiThinkingLevel(step)
+
 	requestPayload := map[string]any{
 		"model":                p.model,
 		"contents":             []string{userPrompt},
@@ -206,7 +208,7 @@ func (p *GeminiProvider) SendChatRequest(
 		"response_json_schema": schema,
 		"thinking_config": map[string]any{
 			"include_thoughts": true,
-			"thinking_level":   "medium",
+			"thinking_level":   thinkingLevelLabel,
 		},
 	}
 	requestBytes, _ := json.Marshal(requestPayload)
@@ -220,7 +222,7 @@ func (p *GeminiProvider) SendChatRequest(
 			Temperature: genai.Ptr(float32(DefaultInsightTemperature)),
 			ThinkingConfig: &genai.ThinkingConfig{
 				IncludeThoughts: true,
-				ThinkingLevel:   genai.ThinkingLevelMedium,
+				ThinkingLevel:   thinkingLevel,
 			},
 			SystemInstruction:  genai.NewContentFromText(systemPrompt, genai.RoleUser),
 			ResponseMIMEType:   "application/json",
@@ -339,4 +341,14 @@ func (p *GeminiProvider) AnalyzeAlbum(
 // AnalyzeTrackStream 实现流式输出
 func (p *GeminiProvider) AnalyzeTrackStream(ctx context.Context, req TrackAnalysisRequest) (<-chan string, error) {
 	return nil, errors.New("流式接口已废弃")
+}
+
+// resolveGeminiThinkingLevel 按分析步骤动态分配思考深度：翻译与逐段赏析使用低思考预算以防止草稿截断，综合分析保持中等深度。
+func resolveGeminiThinkingLevel(step string) (genai.ThinkingLevel, string) {
+	switch step {
+	case "sync_step1", "sync_step2":
+		return genai.ThinkingLevelLow, "low"
+	default:
+		return genai.ThinkingLevelMedium, "medium"
+	}
 }

@@ -53,6 +53,9 @@ case "$1" in
 
     # 2. 优雅退出正在运行的客户端
     echo "==> 正在检查并退出已有客户端进程..."
+    osascript -e 'tell application "Soniclens Bridge" to quit' 2>/dev/null || true
+    sleep 1
+    pkill -x "SoniclensBridgeMac" 2>/dev/null || true
     pkill -x "Soniclens Bridge" 2>/dev/null || true
     pkill -x "Soniclens" 2>/dev/null || true
     sleep 1

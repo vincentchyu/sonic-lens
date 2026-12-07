@@ -1,0 +1,144 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+
+	neodblogic "github.com/vincentchyu/sonic-lens/internal/logic/neodb"
+)
+
+type stubNeoDBService struct {
+	getFn        func(ctx context.Context, albumID int64) (*neodblogic.AlbumNeoDBView, error)
+	candidatesFn func(ctx context.Context, albumID int64, customQuery string) ([]neodblogic.CandidateView, error)
+	bindFn       func(ctx context.Context, albumID int64, uuidOrURL string, confirmed bool) (*neodblogic.AlbumNeoDBView, error)
+	refreshFn    func(ctx context.Context, albumID int64) (*neodblogic.AlbumNeoDBView, error)
+	unbindFn     func(ctx context.Context, albumID int64) error
+	previewFn    func(ctx context.Context, albumID int64, commentLimit, reviewLimit int) (*neodblogic.ContextPreview, error)
+}
+
+func (s *stubNeoDBService) GetAlbumNeoDB(ctx context.Context, albumID int64) (*neodblogic.AlbumNeoDBView, error) {
+	return s.getFn(ctx, albumID)
+}
+
+func (s *stubNeoDBService) SearchCandidates(ctx context.Context, albumID int64, customQuery string) ([]neodblogic.CandidateView, error) {
+	return s.candidatesFn(ctx, albumID, customQuery)
+}
+
+func (s *stubNeoDBService) BindAlbum(ctx context.Context, albumID int64, uuidOrURL string, confirmed bool) (*neodblogic.AlbumNeoDBView, error) {
+	return s.bindFn(ctx, albumID, uuidOrURL, confirmed)
+}
+
+func (s *stubNeoDBService) RefreshAlbum(ctx context.Context, albumID int64) (*neodblogic.AlbumNeoDBView, error) {
+	return s.refreshFn(ctx, albumID)
+}
+
+func (s *stubNeoDBService) UnbindAlbum(ctx context.Context, albumID int64) error {
+	return s.unbindFn(ctx, albumID)
+}
+
+func (s *stubNeoDBService) BuildContextPreview(ctx context.Context, albumID int64, commentLimit, reviewLimit int) (*neodblogic.ContextPreview, error) {
+	return s.previewFn(ctx, albumID, commentLimit, reviewLimit)
+}
+
+func TestAlbumNeoDBRoutes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+
+	stub := &stubNeoDBService{
+		getFn: func(ctx context.Context, albumID int64) (*neodblogic.AlbumNeoDBView, error) {
+			if albumID == 999 {
+				return nil, nil
+			}
+			return &neodblogic.AlbumNeoDBView{AlbumID: albumID, NeoDBUUID: "7VVMknuzuiYJnk9bunjO4A", Title: "如意里"}, nil
+		},
+		candidatesFn: func(ctx context.Context, albumID int64, customQuery string) ([]neodblogic.CandidateView, error) {
+			require.Equal(t, "白象", customQuery)
+			return []neodblogic.CandidateView{{UUID: "7VVMknuzuiYJnk9bunjO4A", Title: "如意里"}}, nil
+		},
+		bindFn: func(ctx context.Context, albumID int64, uuidOrURL string, confirmed bool) (*neodblogic.AlbumNeoDBView, error) {
+			require.True(t, confirmed)
+			if uuidOrURL == "bad" {
+				return nil, neodblogic.ErrInvalidNeoDBTarget
+			}
+			return &neodblogic.AlbumNeoDBView{AlbumID: albumID, NeoDBUUID: "7VVMknuzuiYJnk9bunjO4A", Confirmed: true}, nil
+		},
+		refreshFn: func(ctx context.Context, albumID int64) (*neodblogic.AlbumNeoDBView, error) {
+			return nil, neodblogic.ErrAlbumNotBound
+		},
+		unbindFn: func(ctx context.Context, albumID int64) error {
+			return nil
+		},
+		previewFn: func(ctx context.Context, albumID int64, commentLimit, reviewLimit int) (*neodblogic.ContextPreview, error) {
+			return &neodblogic.ContextPreview{
+				AlbumID:  albumID,
+				Bound:    true,
+				Comments: []neodblogic.PostContextItem{{PostID: "c1", Kind: "comment", Content: "好听"}},
+				Reviews:  []neodblogic.PostContextItem{},
+			}, nil
+		},
+	}
+	registerAlbumNeoDBRoutes(r, stub)
+
+	// 1. GET 已绑定
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/albums/1/neodb", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	var getResp map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &getResp))
+	require.Equal(t, true, getResp["bound"])
+
+	// 2. GET 未绑定
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/albums/999/neodb", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &getResp))
+	require.Equal(t, false, getResp["bound"])
+
+	// 3. GET 候选搜索
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/albums/1/neodb/candidates?q=%E7%99%BD%E8%B1%A1", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	// 4. POST 绑定校验错误 -> 400
+	rec = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/albums/1/neodb/bind", strings.NewReader(`{"neodb_url":"bad"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusBadRequest, rec.Code)
+
+	// 5. POST 刷新未绑定 -> 404
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/albums/1/neodb/refresh", nil))
+	require.Equal(t, http.StatusNotFound, rec.Code)
+
+	// 6. GET context-preview（含显式 0 与缺省 -1）
+	var gotCommentLimit, gotReviewLimit int
+	stub.previewFn = func(ctx context.Context, albumID int64, commentLimit, reviewLimit int) (*neodblogic.ContextPreview, error) {
+		gotCommentLimit = commentLimit
+		gotReviewLimit = reviewLimit
+		return &neodblogic.ContextPreview{AlbumID: albumID, Bound: true}, nil
+	}
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/albums/1/neodb/context-preview?comment_limit=5&review_limit=0", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, 5, gotCommentLimit)
+	require.Equal(t, 0, gotReviewLimit)
+
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/albums/1/neodb/context-preview", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, -1, gotCommentLimit)
+	require.Equal(t, -1, gotReviewLimit)
+
+	// 7. DELETE 解绑
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/albums/1/neodb", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+}

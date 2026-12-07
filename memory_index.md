@@ -1,5 +1,14 @@
 # 记忆索引
 
+## 2026-12-07
+
+- **日期**: 2026-12-07
+    - **聚合摘要**: NeoDB 独立 Go SDK (`neodb-go@v0.1.0`) 抽离、专辑中文资料持久化与音眸上下文预审注入全链路落地：
+        1. 新建零外部依赖 SDK `github.com/vincentchyu/neodb-go`（覆盖免 Token 公开查询/评论提纯与个人 Shelf 同步），并完成博客仓库 `vincentchyu.github.io` 迁移复用；
+        2. SonicLens 新增 `core/neodb`、`album_neodb` 持久化表、`internal/logic/neodb`（双路消歧评分 + 自引用过滤）及 6 个 `/api/albums/:id/neodb*` 接口；
+        3. 专辑音眸与 `POST /api/insight-jobs` 接入 `auto`/`custom`/`disabled` 三模式 NeoDB 上下文注入与 `metadata.external_context` 溯源，Web 后台新增「NeoDB 上下文」绑定与人工预审勾选面板。
+    - **特性清单**: [feature_manifest.md](./memory/2026-12-07/feature_manifest.md)
+
 ## 2026-12-06
 
 - **日期**: 2026-12-06

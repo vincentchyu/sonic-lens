@@ -84,7 +84,7 @@ func TestGetAlbumIndexRowsByIDsIncludesCoverFields(t *testing.T) {
 			),
 		)
 
-	rows, err := GetAlbumIndexRowsByIDs(context.Background(), []int64{77})
+	rows, err := GetAlbumIndexRowsByIDs(t.Context(), []int64{77})
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, "/api/artwork/v1/originals/radiohead-in-rainbows.webp", rows[0].CoverArtURL)
@@ -92,5 +92,78 @@ func TestGetAlbumIndexRowsByIDsIncludesCoverFields(t *testing.T) {
 	require.Equal(t, "v1/originals/radiohead-in-rainbows.webp", rows[0].CoverArtObjectKey)
 	require.False(t, rows[0].HasInsight)
 	require.Equal(t, "2007-10-10", rows[0].OriginalReleaseDate)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestGetTrackIndexRowsIncludesHasInsight(t *testing.T) {
+	_, mock := newModelTestDB(t)
+
+	mock.ExpectQuery(
+		regexp.QuoteMeta(
+			"SELECT t.id, t.artist, t.album, t.album_subtitle, t.track, t.play_count, t.track_number, t.disc_number, t.duration,\n" +
+				"t.is_apple_music_fav, t.is_last_fm_fav,\n" +
+				"EXISTS(\n" +
+				"    SELECT 1\n" +
+				"    FROM track_insight AS ti\n" +
+				"    WHERE ti.is_disabled = false\n" +
+				"      AND (ti.track_id = t.id OR ((ti.track_id = 0 OR ti.track_id IS NULL) AND ti.artist = t.artist AND ti.album = t.album AND ti.track = t.track))\n" +
+				") AS has_insight,\n" +
+				"t.created_at, t.updated_at FROM track AS t ORDER BY t.id ASC",
+		),
+	).
+		WillReturnRows(
+			sqlmock.NewRows(
+				[]string{
+					"id", "artist", "album", "album_subtitle", "track", "play_count", "track_number", "disc_number",
+					"duration", "is_apple_music_fav", "is_last_fm_fav", "has_insight", "created_at", "updated_at",
+				},
+			).AddRow(
+				int64(201), "Pink Floyd", "Wish You Were Here", "", "Wish You Were Here", 18, 4, 1,
+				338, true, false, true, modelTestNow, modelTestNow,
+			),
+		)
+
+	rows, err := GetTrackIndexRows(t.Context(), time.Time{})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, int64(201), rows[0].ID)
+	require.True(t, rows[0].HasInsight)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestGetTrackIndexRowsByIDsIncludesHasInsight(t *testing.T) {
+	_, mock := newModelTestDB(t)
+
+	mock.ExpectQuery(
+		regexp.QuoteMeta(
+			"SELECT t.id, t.artist, t.album, t.album_subtitle, t.track, t.play_count, t.track_number, t.disc_number, t.duration,\n" +
+				"t.is_apple_music_fav, t.is_last_fm_fav,\n" +
+				"EXISTS(\n" +
+				"    SELECT 1\n" +
+				"    FROM track_insight AS ti\n" +
+				"    WHERE ti.is_disabled = false\n" +
+				"      AND (ti.track_id = t.id OR ((ti.track_id = 0 OR ti.track_id IS NULL) AND ti.artist = t.artist AND ti.album = t.album AND ti.track = t.track))\n" +
+				") AS has_insight,\n" +
+				"t.created_at, t.updated_at FROM track AS t WHERE t.id IN (?) ORDER BY t.id ASC",
+		),
+	).
+		WithArgs(int64(202)).
+		WillReturnRows(
+			sqlmock.NewRows(
+				[]string{
+					"id", "artist", "album", "album_subtitle", "track", "play_count", "track_number", "disc_number",
+					"duration", "is_apple_music_fav", "is_last_fm_fav", "has_insight", "created_at", "updated_at",
+				},
+			).AddRow(
+				int64(202), "Pink Floyd", "Wish You Were Here", "", "Have a Cigar", 10, 3, 1,
+				307, false, false, false, modelTestNow, modelTestNow,
+			),
+		)
+
+	rows, err := GetTrackIndexRowsByIDs(t.Context(), []int64{202})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, int64(202), rows[0].ID)
+	require.False(t, rows[0].HasInsight)
 	require.NoError(t, mock.ExpectationsWereMet())
 }

@@ -57,6 +57,7 @@ type Track struct {
 	Source          string    `gorm:"column:source;type:varchar(255);index:idx_track_source" json:"source"`
 	BundleID        string    `gorm:"column:bundle_id;type:varchar(255)" json:"bundle_id"`
 	UniqueID        string    `gorm:"column:unique_id;type:varchar(255);index:idx_track_unique_id" json:"unique_id"`
+	HasInsight      bool      `gorm:"-" json:"has_insight"`
 	CreatedAt       time.Time `gorm:"column:created_at;type:timestamp;default:CURRENT_TIMESTAMP" json:"created_at"`
 	UpdatedAt       time.Time `gorm:"column:updated_at;type:timestamp;default:CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP" json:"updated_at"`
 }

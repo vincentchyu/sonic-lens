@@ -42,7 +42,7 @@ func TestMultiStepAnalyzeTrackReportsChineseSkipAndRetryEvents(t *testing.T) {
 				if attempt == 1 {
 					return "", errors.New("temporary error")
 				}
-				return `{"appreciate_analysis":"分段解读正文"}`, nil
+				return `{"segments":[{"original":"风吹过老街巷\n灯火微微亮","translation":"","explain":"开篇以风与微弱灯火勾勒出夜色下寂静沧桑的城市边缘图景。"}]}`, nil
 			case "sync_step3":
 				return `{"analysis_summary":"总结","analysis_by_section":{"literary_analysis":"文学"},"background_info":"背景","era_context":"时代"}`, nil
 			default:
@@ -133,4 +133,95 @@ func TestMultiStepAnalyzeTrackReportsInstrumentalSkips(t *testing.T) {
 	require.Equal(t, common.InsightJobStepStatusRunning, events[2].Status)
 	require.Equal(t, common.InsightJobStepDeepAnalysis, events[3].StepCode)
 	require.Equal(t, common.InsightJobStepStatusCompleted, events[3].Status)
+}
+
+func TestMultiStepAnalyzeTrackStep2RejectsPlaceholderAndFormatsSegments(t *testing.T) {
+	client := &stubRawChatClient{
+		respond: func(step string, attempt int) (string, error) {
+			switch step {
+			case "sync_step1":
+				return `{"lyrics_translation":"<original>Remember when you were young</original>\n<translation>还记得你年少时</translation>"}`, nil
+			case "sync_step2":
+				switch attempt {
+				case 1:
+					return `{"appreciate_analysis":"..."}`, nil
+				case 2:
+					return `{"segments":[{"original":"Remember when you were young","translation":"还记得你年少时","explain":"Invalid"}]}`, nil
+				default:
+					return `{"segments":[{"original":"Remember when you were young","translation":"还记得你年少时","explain":"以阳光般绚烂的回忆开篇，反衬后文命运骤变下的陨落感。"}]}`, nil
+				}
+			case "sync_step3":
+				return `{"analysis_summary":"总结","analysis_by_section":{"literary_analysis":"文学分析"},"background_info":"背景","era_context":"时代"}`, nil
+			default:
+				return `{}`, nil
+			}
+		},
+	}
+
+	res, err := multiStepAnalyzeTrack(
+		t.Context(),
+		client,
+		TrackAnalysisRequest{
+			Title:  "Shine On You Crazy Diamond, Parts I–V",
+			Artist: "Pink Floyd",
+			Album:  "Wish You Were Here",
+			Lyrics: "Remember when you were young",
+		},
+	)
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	require.Equal(t, 3, client.calls["sync_step2"])
+	expected := "<original>Remember when you were young</original>\n" +
+		"<translation>还记得你年少时</translation>\n" +
+		"<explain>以阳光般绚烂的回忆开篇，反衬后文命运骤变下的陨落感。</explain>"
+	require.Equal(t, expected, res.AnalysisBySection["appreciate_analysis"])
+}
+
+func TestParseJSONStepRepairsPrematureTopLevelClosure(t *testing.T) {
+	raw := `{"analysis_summary":"整体评价","analysis_by_section":{"literary_analysis":"文学分析"}},"metadata":{"title":"Song"}}`
+	var res TrackAnalysisResult
+	err := parseJSONStep(t.Context(), raw, &res)
+	require.NoError(t, err)
+	require.Equal(t, "整体评价", res.AnalysisSummary)
+	require.Equal(t, "文学分析", res.AnalysisBySection["literary_analysis"])
+	require.Equal(t, "Song", res.Metadata["title"])
+}
+
+func TestParseJSONStepLiftsNestedMetadataInAnalysisBySection(t *testing.T) {
+	raw := `{"analysis_summary":"整体评价","analysis_by_section":{"literary_analysis":"文学分析","metadata":{"title":"Song","genres":["Art Rock"]}},"background_info":"背景"}`
+	var res TrackAnalysisResult
+	err := parseJSONStep(t.Context(), raw, &res)
+	require.NoError(t, err)
+	require.NoError(t, res.Validate())
+	require.Equal(t, "整体评价", res.AnalysisSummary)
+	require.Equal(t, "文学分析", res.AnalysisBySection["literary_analysis"])
+	require.NotContains(t, res.AnalysisBySection, "metadata")
+	require.Equal(t, "Song", res.Metadata["title"])
+}
+
+func TestParseJSONStepRepairsTrailingExtraBrace(t *testing.T) {
+	raw := `{"analysis_summary":"整体评价","analysis_by_section":{"literary_analysis":"文学分析"},"background_info":"背景","era_context":"时代"}}`
+	var res TrackAnalysisResult
+	err := parseJSONStep(t.Context(), raw, &res)
+	require.NoError(t, err)
+	require.NoError(t, res.Validate())
+	require.Equal(t, "整体评价", res.AnalysisSummary)
+	require.Equal(t, "文学分析", res.AnalysisBySection["literary_analysis"])
+	require.Equal(t, "时代", res.EraContext)
+}
+
+func TestParseJSONStepReclaimsEscapedTopLevelSections(t *testing.T) {
+	raw := `{"analysis_summary":"整体评价","analysis_by_section":{"literary_analysis":"文学分析","background_info":"内嵌背景","era_context":"内嵌时代"},"musical_analysis":"音乐风格","cultural_context":"文化背景","translation_notes":"翻译说明"}}`
+	var res TrackAnalysisResult
+	err := parseJSONStep(t.Context(), raw, &res)
+	require.NoError(t, err)
+	require.NoError(t, res.Validate())
+	require.Equal(t, "文学分析", res.AnalysisBySection["literary_analysis"])
+	require.Equal(t, "音乐风格", res.AnalysisBySection["musical_analysis"])
+	require.Equal(t, "文化背景", res.AnalysisBySection["cultural_context"])
+	require.Equal(t, "翻译说明", res.AnalysisBySection["translation_notes"])
+	require.Equal(t, "内嵌背景", res.BackgroundInfo)
+	require.Equal(t, "内嵌时代", res.EraContext)
+	require.NotContains(t, res.AnalysisBySection, "background_info")
+	require.NotContains(t, res.AnalysisBySection, "era_context")
 }

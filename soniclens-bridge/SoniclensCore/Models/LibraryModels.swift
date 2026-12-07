@@ -102,6 +102,7 @@ struct Track: Codable, Identifiable, Hashable {
     let genre: String?
     let isAppleMusicFav: Bool?
     let isLastFmFav: Bool?
+    let hasInsight: Bool
     let createdAt: String?
     let updatedAt: String?
 
@@ -117,8 +118,27 @@ struct Track: Codable, Identifiable, Hashable {
         case genre
         case isAppleMusicFav = "is_apple_music_fav"
         case isLastFmFav = "is_last_fm_fav"
+        case hasInsight = "has_insight"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(Int64.self, forKey: .id)
+        artist = try container.decode(String.self, forKey: .artist)
+        album = try container.decode(String.self, forKey: .album)
+        track = try container.decode(String.self, forKey: .track)
+        playCount = try container.decode(Int.self, forKey: .playCount)
+        trackNumber = try container.decodeIfPresent(Int.self, forKey: .trackNumber)
+        discNumber = try container.decodeIfPresent(Int.self, forKey: .discNumber)
+        duration = try container.decodeIfPresent(Int64.self, forKey: .duration)
+        genre = try container.decodeIfPresent(String.self, forKey: .genre)
+        isAppleMusicFav = try container.decodeIfPresent(Bool.self, forKey: .isAppleMusicFav)
+        isLastFmFav = try container.decodeIfPresent(Bool.self, forKey: .isLastFmFav)
+        hasInsight = try container.decodeIfPresent(Bool.self, forKey: .hasInsight) ?? false
+        createdAt = try container.decodeIfPresent(String.self, forKey: .createdAt)
+        updatedAt = try container.decodeIfPresent(String.self, forKey: .updatedAt)
     }
 
     init(
@@ -133,6 +153,7 @@ struct Track: Codable, Identifiable, Hashable {
         genre: String? = nil,
         isAppleMusicFav: Bool? = nil,
         isLastFmFav: Bool? = nil,
+        hasInsight: Bool = false,
         createdAt: String? = nil,
         updatedAt: String? = nil
     ) {
@@ -147,6 +168,7 @@ struct Track: Codable, Identifiable, Hashable {
         self.genre = genre
         self.isAppleMusicFav = isAppleMusicFav
         self.isLastFmFav = isLastFmFav
+        self.hasInsight = hasInsight
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }

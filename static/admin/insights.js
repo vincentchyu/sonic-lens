@@ -1349,16 +1349,38 @@ async function handleAiInsightClick() {
         currentAlbumDetailTab = tabName;
 
         const infoTab = document.getElementById('albumDetailTabInfo');
+        const neodbTab = document.getElementById('albumDetailTabNeoDB');
         const insightTab = document.getElementById('albumDetailTabInsight');
         const infoBtn = document.getElementById('albumDetailTabBtnInfo');
+        const neodbBtn = document.getElementById('albumDetailTabBtnNeoDB');
         const insightBtn = document.getElementById('albumDetailTabBtnInsight');
 
         if (infoTab) infoTab.classList.toggle('active', tabName === 'info');
+        if (neodbTab) neodbTab.classList.toggle('active', tabName === 'neodb');
         if (insightTab) insightTab.classList.toggle('active', tabName === 'insight');
         if (infoBtn) infoBtn.classList.toggle('active', tabName === 'info');
+        if (neodbBtn) neodbBtn.classList.toggle('active', tabName === 'neodb');
         if (insightBtn) insightBtn.classList.toggle('active', tabName === 'insight');
 
+        if (typeof syncAlbumNeoDBStateForAlbum === 'function' && window.currentAlbumID) {
+            syncAlbumNeoDBStateForAlbum(window.currentAlbumID);
+        }
+
+        if (tabName === 'neodb') {
+            if (window.currentAlbumID && !albumNeoDBState.preview && !albumNeoDBState.loading) {
+                loadAlbumNeoDBContextPreview(window.currentAlbumID);
+            } else {
+                renderAlbumNeoDBViews();
+            }
+            return;
+        }
+
         if (tabName === 'insight') {
+            if (window.currentAlbumID && !albumNeoDBState.preview && !albumNeoDBState.loading) {
+                loadAlbumNeoDBContextPreview(window.currentAlbumID);
+            } else {
+                renderAlbumNeoDBViews();
+            }
             if (albumInsightState.albumID !== window.currentAlbumID && window.currentAlbumID) {
                 fetchAlbumInsight(false, window.currentAlbumID);
             } else {
@@ -1376,6 +1398,10 @@ async function handleAiInsightClick() {
         const createdAt = insight.created_at ? new Date(insight.created_at).toLocaleString('zh-CN') : '-';
         const title = insight.album || (albumInsightState.albumMeta && albumInsightState.albumMeta.name) || '当前专辑';
         const artist = insight.artist || (albumInsightState.albumMeta && albumInsightState.albumMeta.artist) || '未知艺术家';
+        const extMeta = metadata && metadata.external_context ? metadata.external_context : null;
+        const extSourceBadge = extMeta && extMeta.source === 'neodb'
+            ? `<div class="album-neodb-source-badge">已参考 NeoDB（${escapeHtmlText(extMeta.mode || 'auto')} · ${escapeHtmlText(extMeta.comment_count || 0)} 条短评 / ${escapeHtmlText(extMeta.review_count || 0)} 篇长评）</div>`
+            : '';
 
         let html = '<div class="album-insight-shell">';
         html += `
@@ -1383,6 +1409,7 @@ async function handleAiInsightClick() {
                 <div class="album-insight-eyebrow">Album Insight</div>
                 <h3 class="album-insight-title">${escapeHtmlText(title)}</h3>
                 <div class="album-insight-meta-line">${escapeHtmlText(artist)} · ${escapeHtmlText(insight.llm_provider || 'AI')} · 生成于 ${escapeHtmlText(createdAt)}</div>
+                ${extSourceBadge}
                 <div class="album-insight-kpi-row">
                     <div class="album-insight-kpi">
                         <span class="album-insight-kpi-label">曲目总数</span>
@@ -1736,6 +1763,12 @@ async function handleAiInsightClick() {
                 model: selection.model,
                 client_platform: "web_admin"
             };
+            if (typeof buildAlbumNeoDBJobOptions === 'function') {
+                const extOpts = buildAlbumNeoDBJobOptions(albumID);
+                if (extOpts) {
+                    payload.external_context_options = extOpts;
+                }
+            }
 
             try {
                 const response = await fetch("/api/insight-jobs", {
@@ -1812,5 +1845,472 @@ async function handleAiInsightClick() {
             }
         }
     }
+
+    // --- NeoDB 专辑中文资料维护与音眸预审策略控制 ---
+    const albumNeoDBState = {
+        albumID: 0,
+        loading: false,
+        searching: false,
+        binding: false,
+        error: '',
+        bound: false,
+        preview: null,
+        candidates: [],
+        query: '',
+        manualTarget: '',
+        mode: 'auto', // 'auto' | 'custom' | 'disabled'
+        includeDescription: true,
+        includeMeta: true,
+        selectedCommentIDs: new Set(),
+        selectedReviewIDs: new Set(),
+        initializedSelectionsForUUID: ''
+    };
+
+    function resetAlbumNeoDBState(albumID) {
+        albumNeoDBState.albumID = Number(albumID || 0);
+        albumNeoDBState.loading = false;
+        albumNeoDBState.searching = false;
+        albumNeoDBState.binding = false;
+        albumNeoDBState.error = '';
+        albumNeoDBState.bound = false;
+        albumNeoDBState.preview = null;
+        albumNeoDBState.candidates = [];
+        albumNeoDBState.query = '';
+        albumNeoDBState.manualTarget = '';
+        albumNeoDBState.mode = 'auto';
+        albumNeoDBState.includeDescription = true;
+        albumNeoDBState.includeMeta = true;
+        albumNeoDBState.selectedCommentIDs = new Set();
+        albumNeoDBState.selectedReviewIDs = new Set();
+        albumNeoDBState.initializedSelectionsForUUID = '';
+    }
+
+    function syncAlbumNeoDBStateForAlbum(albumID) {
+        const numericID = Number(albumID || 0);
+        if (albumNeoDBState.albumID !== numericID) {
+            resetAlbumNeoDBState(numericID);
+            renderAlbumNeoDBViews();
+        }
+    }
+
+    async function loadAlbumNeoDBContextPreview(albumID = window.currentAlbumID) {
+        const numericID = Number(albumID || 0);
+        if (!numericID) return;
+        syncAlbumNeoDBStateForAlbum(numericID);
+        albumNeoDBState.loading = true;
+        albumNeoDBState.error = '';
+        renderAlbumNeoDBViews();
+
+        try {
+            const resp = await fetch(`/api/albums/${encodeURIComponent(numericID)}/neodb/context-preview`);
+            const data = await resp.json();
+            if (!resp.ok) {
+                throw new Error(data.error || '加载 NeoDB 资料失败');
+            }
+            if (albumNeoDBState.albumID !== numericID) return;
+            albumNeoDBState.preview = data;
+            albumNeoDBState.bound = Boolean(data.bound);
+            if (data.bound && data.album) {
+                const uuid = data.album.neodb_uuid || '';
+                if (uuid && albumNeoDBState.initializedSelectionsForUUID !== uuid) {
+                    albumNeoDBState.initializedSelectionsForUUID = uuid;
+                    albumNeoDBState.selectedCommentIDs = new Set((data.comments || []).slice(0, 6).map(item => item.post_id));
+                    albumNeoDBState.selectedReviewIDs = new Set((data.reviews || []).slice(0, 1).map(item => item.post_id));
+                }
+            } else if (currentAlbumDetailTab === 'neodb') {
+                await searchAlbumNeoDBCandidates(numericID, false);
+            }
+        } catch (err) {
+            if (albumNeoDBState.albumID === numericID) {
+                albumNeoDBState.error = err.message || '加载 NeoDB 资料失败';
+            }
+        } finally {
+            if (albumNeoDBState.albumID === numericID) {
+                albumNeoDBState.loading = false;
+                renderAlbumNeoDBViews();
+            }
+        }
+    }
+
+    async function searchAlbumNeoDBCandidates(albumID = window.currentAlbumID, readInput = true) {
+        const numericID = Number(albumID || 0);
+        if (!numericID) return;
+        if (readInput) {
+            const input = document.getElementById('albumNeoDBSearchInput');
+            albumNeoDBState.query = input ? input.value.trim() : '';
+        }
+        albumNeoDBState.searching = true;
+        albumNeoDBState.error = '';
+        renderAlbumNeoDBViews();
+
+        try {
+            const qParam = albumNeoDBState.query ? `?q=${encodeURIComponent(albumNeoDBState.query)}` : '';
+            const resp = await fetch(`/api/albums/${encodeURIComponent(numericID)}/neodb/candidates${qParam}`);
+            const data = await resp.json();
+            if (!resp.ok) {
+                throw new Error(data.error || '搜索 NeoDB 候选失败');
+            }
+            if (albumNeoDBState.albumID === numericID) {
+                albumNeoDBState.candidates = data.candidates || [];
+            }
+        } catch (err) {
+            if (albumNeoDBState.albumID === numericID) {
+                albumNeoDBState.error = err.message || '搜索 NeoDB 候选失败';
+            }
+        } finally {
+            if (albumNeoDBState.albumID === numericID) {
+                albumNeoDBState.searching = false;
+                renderAlbumNeoDBViews();
+            }
+        }
+    }
+
+    async function bindAlbumNeoDB(targetInput = null) {
+        const numericID = Number(window.currentAlbumID || 0);
+        if (!numericID) return;
+        let target = targetInput;
+        if (!target) {
+            const input = document.getElementById('albumNeoDBManualTargetInput');
+            target = input ? input.value.trim() : '';
+        }
+        if (!target) {
+            albumNeoDBState.error = '请填写 NeoDB 专辑链接或 UUID';
+            renderAlbumNeoDBViews();
+            return;
+        }
+        albumNeoDBState.binding = true;
+        albumNeoDBState.error = '';
+        renderAlbumNeoDBViews();
+
+        try {
+            const resp = await fetch(`/api/albums/${encodeURIComponent(numericID)}/neodb/bind`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ neodb_url: target })
+            });
+            const data = await resp.json();
+            if (!resp.ok) {
+                throw new Error(data.error || '绑定 NeoDB 条目失败');
+            }
+            albumNeoDBState.initializedSelectionsForUUID = '';
+            albumNeoDBState.manualTarget = '';
+            await loadAlbumNeoDBContextPreview(numericID);
+        } catch (err) {
+            albumNeoDBState.error = err.message || '绑定 NeoDB 条目失败';
+        } finally {
+            albumNeoDBState.binding = false;
+            renderAlbumNeoDBViews();
+        }
+    }
+
+    async function refreshAlbumNeoDB() {
+        const numericID = Number(window.currentAlbumID || 0);
+        if (!numericID) return;
+        albumNeoDBState.loading = true;
+        albumNeoDBState.error = '';
+        renderAlbumNeoDBViews();
+        try {
+            const resp = await fetch(`/api/albums/${encodeURIComponent(numericID)}/neodb/refresh`, { method: 'POST' });
+            const data = await resp.json();
+            if (!resp.ok) {
+                throw new Error(data.error || '刷新 NeoDB 资料失败');
+            }
+            await loadAlbumNeoDBContextPreview(numericID);
+        } catch (err) {
+            albumNeoDBState.error = err.message || '刷新 NeoDB 资料失败';
+            albumNeoDBState.loading = false;
+            renderAlbumNeoDBViews();
+        }
+    }
+
+    async function unbindAlbumNeoDB() {
+        const numericID = Number(window.currentAlbumID || 0);
+        if (!numericID) return;
+        albumNeoDBState.loading = true;
+        albumNeoDBState.error = '';
+        renderAlbumNeoDBViews();
+        try {
+            const resp = await fetch(`/api/albums/${encodeURIComponent(numericID)}/neodb`, { method: 'DELETE' });
+            const data = await resp.json();
+            if (!resp.ok) {
+                throw new Error(data.error || '解除绑定失败');
+            }
+            albumNeoDBState.bound = false;
+            albumNeoDBState.preview = null;
+            albumNeoDBState.initializedSelectionsForUUID = '';
+            albumNeoDBState.selectedCommentIDs = new Set();
+            albumNeoDBState.selectedReviewIDs = new Set();
+            await searchAlbumNeoDBCandidates(numericID, false);
+        } catch (err) {
+            albumNeoDBState.error = err.message || '解除绑定失败';
+        } finally {
+            albumNeoDBState.loading = false;
+            renderAlbumNeoDBViews();
+        }
+    }
+
+    function setAlbumNeoDBMode(mode) {
+        albumNeoDBState.mode = mode;
+        renderAlbumNeoDBViews();
+    }
+
+    function toggleAlbumNeoDBSectionOption(field, checked) {
+        if (field === 'description') {
+            albumNeoDBState.includeDescription = Boolean(checked);
+        } else if (field === 'meta') {
+            albumNeoDBState.includeMeta = Boolean(checked);
+        }
+    }
+
+    function toggleAlbumNeoDBPostSelection(kind, postID, checked) {
+        const targetSet = kind === 'review' ? albumNeoDBState.selectedReviewIDs : albumNeoDBState.selectedCommentIDs;
+        if (checked) {
+            targetSet.add(postID);
+        } else {
+            targetSet.delete(postID);
+        }
+    }
+
+    function buildAlbumNeoDBJobOptions(albumID) {
+        const numericID = Number(albumID || 0);
+        if (albumNeoDBState.albumID !== numericID) {
+            return { mode: 'auto' };
+        }
+        if (albumNeoDBState.mode === 'disabled') {
+            return { mode: 'disabled' };
+        }
+        if (albumNeoDBState.mode === 'custom' && albumNeoDBState.bound && albumNeoDBState.preview && albumNeoDBState.preview.album) {
+            return {
+                mode: 'custom',
+                neodb_uuid: albumNeoDBState.preview.album.neodb_uuid,
+                include_description: albumNeoDBState.includeDescription,
+                include_meta: albumNeoDBState.includeMeta,
+                selected_comment_ids: Array.from(albumNeoDBState.selectedCommentIDs),
+                selected_review_ids: Array.from(albumNeoDBState.selectedReviewIDs)
+            };
+        }
+        return { mode: 'auto' };
+    }
+
+    function renderAlbumNeoDBViews() {
+        const neodbBtn = document.getElementById('albumDetailTabBtnNeoDB');
+        if (neodbBtn) {
+            neodbBtn.textContent = albumNeoDBState.bound ? 'NeoDB 资料 · 已绑定' : 'NeoDB 资料';
+        }
+        renderAlbumNeoDBTab();
+        renderAlbumInsightNeoDBBar();
+    }
+
+    function renderAlbumNeoDBTab() {
+        const container = document.getElementById('albumNeoDBTabContent');
+        if (!container) return;
+
+        const errorHtml = albumNeoDBState.error
+            ? `<div class="album-neodb-alert">${escapeHtmlText(albumNeoDBState.error)}</div>`
+            : '';
+
+        if (albumNeoDBState.loading && !albumNeoDBState.preview) {
+            container.innerHTML = `${errorHtml}<div class="album-neodb-loading" style="padding: 32px 0; text-align: center;">正在加载 NeoDB 资料与社区评价...</div>`;
+            return;
+        }
+
+        if (!albumNeoDBState.bound || !albumNeoDBState.preview || !albumNeoDBState.preview.album) {
+            const candidatesHtml = albumNeoDBState.searching
+                ? '<div class="album-neodb-loading" style="padding: 16px 0;">正在搜索 NeoDB 候选专辑...</div>'
+                : (albumNeoDBState.candidates.length > 0
+                    ? albumNeoDBState.candidates.slice(0, 8).map(item => `
+                        <div class="album-neodb-candidate">
+                            <div class="album-neodb-candidate-main">
+                                <div class="album-neodb-candidate-title">
+                                    <a href="${escapeHtmlText(item.neodb_url)}" target="_blank" rel="noopener">${escapeHtmlText(item.display_title || item.title)}</a>
+                                    ${item.rating ? `<span class="album-neodb-chip">★ ${escapeHtmlText(item.rating)} (${escapeHtmlText(item.rating_count || 0)})</span>` : ''}
+                                    <span class="album-neodb-chip">匹配度 ${escapeHtmlText(item.score)}</span>
+                                </div>
+                                <div class="album-neodb-candidate-reasons">${(item.match_reasons || []).map(r => escapeHtmlText(r)).join(' · ')}</div>
+                                ${item.brief ? `<div class="album-neodb-candidate-brief">${escapeHtmlText(item.brief.slice(0, 180))}${item.brief.length > 180 ? '…' : ''}</div>` : ''}
+                            </div>
+                            <button class="time-filter" style="padding: 6px 14px; border-radius: 8px; font-size: 0.8em;" ${albumNeoDBState.binding ? 'disabled' : ''} onclick="bindAlbumNeoDB('${escapeHtmlText(item.uuid)}')">绑定</button>
+                        </div>
+                    `).join('')
+                    : '<div class="album-neodb-empty" style="padding: 16px 0;">暂未检索到高匹配候选，可调整关键词或直接粘贴 NeoDB 链接绑定。</div>');
+
+            container.innerHTML = `
+                <div class="album-neodb-card">
+                    ${errorHtml}
+                    <div class="album-neodb-actions-row">
+                        <input id="albumNeoDBSearchInput" type="text" class="album-neodb-input" placeholder="输入检索词（默认自动组合专辑名与艺人）" value="${escapeHtmlText(albumNeoDBState.query)}">
+                        <button class="time-filter" style="padding: 7px 14px; border-radius: 8px; font-size: 0.82em;" onclick="searchAlbumNeoDBCandidates()">搜索候选</button>
+                    </div>
+                    <div class="album-neodb-actions-row">
+                        <input id="albumNeoDBManualTargetInput" type="text" class="album-neodb-input" placeholder="或直接粘贴 NeoDB 专辑 URL / UUID（如 https://neodb.social/album/...）" value="${escapeHtmlText(albumNeoDBState.manualTarget)}">
+                        <button class="time-filter" style="padding: 7px 14px; border-radius: 8px; font-size: 0.82em; background: var(--primary-color); color: #fff;" ${albumNeoDBState.binding ? 'disabled' : ''} onclick="bindAlbumNeoDB()">直接绑定</button>
+                    </div>
+                </div>
+                <div class="album-neodb-candidates" style="max-height: none;">${candidatesHtml}</div>
+            `;
+            return;
+        }
+
+        const album = albumNeoDBState.preview.album;
+        const comments = albumNeoDBState.preview.comments || [];
+        const reviews = albumNeoDBState.preview.reviews || [];
+        const filteredSelfCount = albumNeoDBState.preview.filtered_self_count || 0;
+        const dist = Array.isArray(album.rating_distribution) ? album.rating_distribution : [];
+        const tags = Array.isArray(album.tags) ? album.tags : [];
+
+        const distHtml = dist.length === 5 ? `
+            <div class="album-neodb-dist">
+                ${[5, 4, 3, 2, 1].map((star, idx) => {
+                    const pct = Number(dist[4 - idx] || 0);
+                    return `
+                        <div class="album-neodb-dist-row">
+                            <span>${star}★</span>
+                            <div class="album-neodb-dist-track"><div class="album-neodb-dist-fill" style="width:${Math.max(0, Math.min(100, pct))}%"></div></div>
+                            <span>${pct}%</span>
+                        </div>
+                    `;
+                }).join('')}
+            </div>
+        ` : '';
+
+        const tagsHtml = tags.length > 0
+            ? `<div class="album-neodb-tags">${tags.map(tag => `<span class="album-neodb-tag">${escapeHtmlText(tag)}</span>`).join('')}</div>`
+            : '';
+
+        const renderPostCards = (items, kind) => {
+            if (!items.length) {
+                return `<div class="album-neodb-empty">暂无可用的公开${kind === 'review' ? '长评' : '短评'}</div>`;
+            }
+            return items.map(post => `
+                <div class="album-neodb-post-card">
+                    <div class="album-neodb-post-meta">
+                        <strong>${escapeHtmlText(post.author || '匿名听众')}</strong>
+                        ${post.has_rating ? `<span>评分 ${escapeHtmlText(post.rating)}/10</span>` : ''}
+                        <span>赞 ${escapeHtmlText(post.favourites_count || 0)}</span>
+                    </div>
+                    <div class="album-neodb-post-text">${escapeHtmlText(post.content).replace(/\n/g, '<br>')}</div>
+                </div>
+            `).join('');
+        };
+
+        container.innerHTML = `
+            ${errorHtml}
+            <div class="album-neodb-card">
+                <div class="album-neodb-header">
+                    <div>
+                        <strong style="font-size: 1.08rem;"><a href="${escapeHtmlText(album.neodb_url)}" target="_blank" rel="noopener">${escapeHtmlText(album.title)} ↗</a></strong>
+                        ${album.rating ? `<span class="album-neodb-chip">★ ${escapeHtmlText(album.rating)} (${escapeHtmlText(album.rating_count || 0)}人)</span>` : ''}
+                        ${album.company ? `<span class="album-neodb-chip">${escapeHtmlText(album.company)}</span>` : ''}
+                        ${album.release_date ? `<span class="album-neodb-chip">${escapeHtmlText(album.release_date)}</span>` : ''}
+                    </div>
+                    <div style="display:flex; gap:8px;">
+                        <button class="time-filter" style="padding: 5px 12px; border-radius: 8px; font-size: 0.8em;" onclick="refreshAlbumNeoDB()">刷新资料</button>
+                        <button class="time-filter" style="padding: 5px 12px; border-radius: 8px; font-size: 0.8em;" onclick="unbindAlbumNeoDB()">解绑</button>
+                    </div>
+                </div>
+                ${tagsHtml}
+                <div class="album-neodb-tab-grid">
+                    <div class="album-neodb-desc-full">${album.description ? escapeHtmlText(album.description).replace(/\n/g, '<br>') : '<span class="album-neodb-empty">该条目暂无中文介绍</span>'}</div>
+                    ${distHtml}
+                </div>
+            </div>
+
+            <div class="album-neodb-reviews-grid">
+                <div class="album-neodb-card">
+                    <div class="album-neodb-subhead" style="margin-top:0; margin-bottom: 10px;">精选社区短评（已过滤 ${escapeHtmlText(filteredSelfCount)} 条自引用）</div>
+                    <div class="album-neodb-post-list" style="max-height: 360px;">${renderPostCards(comments, 'comment')}</div>
+                </div>
+                <div class="album-neodb-card">
+                    <div class="album-neodb-subhead" style="margin-top:0; margin-bottom: 10px;">社区长评</div>
+                    <div class="album-neodb-post-list" style="max-height: 360px;">${renderPostCards(reviews, 'review')}</div>
+                </div>
+            </div>
+        `;
+    }
+
+    function renderAlbumInsightNeoDBBar() {
+        const bar = document.getElementById('albumInsightNeoDBBar');
+        if (!bar) return;
+
+        if (albumNeoDBState.loading && !albumNeoDBState.preview) {
+            bar.innerHTML = `<div class="album-neodb-bar-row"><span class="album-neodb-hint">正在检测 NeoDB 关联上下文...</span></div>`;
+            return;
+        }
+
+        if (!albumNeoDBState.bound || !albumNeoDBState.preview || !albumNeoDBState.preview.album) {
+            bar.innerHTML = `
+                <div class="album-neodb-bar-row">
+                    <span class="album-neodb-hint">未关联 NeoDB 中文资料（当前将仅基于曲目音眸生成专辑分析）</span>
+                    <button class="time-filter" style="padding: 4px 10px; border-radius: 6px; font-size: 0.78em;" onclick="switchAlbumDetailTab('neodb')">前往 NeoDB 资料绑定 →</button>
+                </div>
+            `;
+            return;
+        }
+
+        const album = albumNeoDBState.preview.album;
+        const comments = albumNeoDBState.preview.comments || [];
+        const reviews = albumNeoDBState.preview.reviews || [];
+        const filteredSelfCount = albumNeoDBState.preview.filtered_self_count || 0;
+
+        const renderPostCheckboxes = (items, kind) => {
+            if (!items.length) {
+                return `<div class="album-neodb-empty">暂无可用的公开${kind === 'review' ? '长评' : '短评'}</div>`;
+            }
+            const selectedSet = kind === 'review' ? albumNeoDBState.selectedReviewIDs : albumNeoDBState.selectedCommentIDs;
+            return items.map(post => `
+                <label class="album-neodb-post-item">
+                    <input type="checkbox" ${selectedSet.has(post.post_id) ? 'checked' : ''} onchange="toggleAlbumNeoDBPostSelection('${kind}', '${escapeHtmlText(post.post_id)}', this.checked)">
+                    <div class="album-neodb-post-body">
+                        <div class="album-neodb-post-meta">
+                            <strong>${escapeHtmlText(post.author || '匿名听众')}</strong>
+                            ${post.has_rating ? `<span>评分 ${escapeHtmlText(post.rating)}/10</span>` : ''}
+                            <span>赞 ${escapeHtmlText(post.favourites_count || 0)}</span>
+                        </div>
+                        <div class="album-neodb-post-text">${escapeHtmlText(post.content.slice(0, kind === 'review' ? 240 : 180))}${post.content.length > (kind === 'review' ? 240 : 180) ? '…' : ''}</div>
+                    </div>
+                </label>
+            `).join('');
+        };
+
+        const customDrawerHtml = albumNeoDBState.mode === 'custom' ? `
+            <div class="album-neodb-custom-box">
+                <div class="album-neodb-toggle-group">
+                    <label><input type="checkbox" ${albumNeoDBState.includeDescription ? 'checked' : ''} onchange="toggleAlbumNeoDBSectionOption('description', this.checked)"> 注入中文简介 (${escapeHtmlText((album.description || '').length)} 字)</label>
+                    <label><input type="checkbox" ${albumNeoDBState.includeMeta ? 'checked' : ''} onchange="toggleAlbumNeoDBSectionOption('meta', this.checked)"> 注入厂牌 / 评分 / 社区标签</label>
+                </div>
+                <div class="album-neodb-subhead">精选社区短评（已过滤 ${escapeHtmlText(filteredSelfCount)} 条自引用）</div>
+                <div class="album-neodb-post-list">${renderPostCheckboxes(comments, 'comment')}</div>
+                <div class="album-neodb-subhead">社区长评</div>
+                <div class="album-neodb-post-list">${renderPostCheckboxes(reviews, 'review')}</div>
+            </div>
+        ` : '';
+
+        bar.innerHTML = `
+            <div class="album-neodb-bar-row">
+                <div class="album-neodb-bar-summary">
+                    <span class="album-neodb-chip" style="margin-left:0;">NeoDB 已关联</span>
+                    <strong>${escapeHtmlText(album.title)}</strong>
+                    ${album.rating ? `<span class="album-neodb-hint">★ ${escapeHtmlText(album.rating)} (${escapeHtmlText(album.rating_count || 0)}人)</span>` : ''}
+                </div>
+                <div class="album-neodb-bar-controls">
+                    <label><input type="radio" name="albumNeoDBMode" value="auto" ${albumNeoDBState.mode === 'auto' ? 'checked' : ''} onchange="setAlbumNeoDBMode('auto')"> 自动精选</label>
+                    <label><input type="radio" name="albumNeoDBMode" value="custom" ${albumNeoDBState.mode === 'custom' ? 'checked' : ''} onchange="setAlbumNeoDBMode('custom')"> 人工勾选</label>
+                    <label><input type="radio" name="albumNeoDBMode" value="disabled" ${albumNeoDBState.mode === 'disabled' ? 'checked' : ''} onchange="setAlbumNeoDBMode('disabled')"> 不参考</label>
+                    <button class="time-filter" style="padding: 3px 9px; border-radius: 6px; font-size: 0.76em;" onclick="switchAlbumDetailTab('neodb')">查看资料</button>
+                </div>
+            </div>
+            ${customDrawerHtml}
+        `;
+    }
+
+    window.syncAlbumNeoDBStateForAlbum = syncAlbumNeoDBStateForAlbum;
+    window.searchAlbumNeoDBCandidates = searchAlbumNeoDBCandidates;
+    window.bindAlbumNeoDB = bindAlbumNeoDB;
+    window.refreshAlbumNeoDB = refreshAlbumNeoDB;
+    window.unbindAlbumNeoDB = unbindAlbumNeoDB;
+    window.setAlbumNeoDBMode = setAlbumNeoDBMode;
+    window.toggleAlbumNeoDBSectionOption = toggleAlbumNeoDBSectionOption;
+    window.toggleAlbumNeoDBPostSelection = toggleAlbumNeoDBPostSelection;
+    window.buildAlbumNeoDBJobOptions = buildAlbumNeoDBJobOptions;
 
     // 点赞按钮点击事件处理

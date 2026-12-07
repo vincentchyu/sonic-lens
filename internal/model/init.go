@@ -42,6 +42,7 @@ var mysqlAutoMigrateModels = []interface{}{
 	&TrackAlbum{},
 	&ReleaseMB{},
 	&AlbumReleaseMB{},
+	&AlbumNeoDB{},
 	&LibraryChangeLog{},
 }
 

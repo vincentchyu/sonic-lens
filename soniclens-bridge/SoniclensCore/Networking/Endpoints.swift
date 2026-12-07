@@ -44,6 +44,7 @@ enum APIPath {
     static let musicBrainzCandidates = "/api/musicbrainz/candidates"
     static let musicBrainzLinkAlbum = "/api/musicbrainz/link-album"
     static let musicBrainzDeepMaintenance = "/api/musicbrainz/deep-maintenance"
+    static func albumNeoDBContextPreview(albumID: Int64) -> String { "/api/albums/\(albumID)/neodb/context-preview" }
 
     static let health = "/health"
 }

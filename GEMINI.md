@@ -103,7 +103,7 @@ SonicLens 核心架构蓝图、领域规则、开发规范与防坑记忆。AI A
 | **Favorite**<br>[`track_favorite_event.go`](./internal/model/track_favorite_event.go) | 收藏意图事件 | 1. 事件表仅记意图，对外读取统一由 Logic 层 Favorite Projection 合成稳定态与 pending 态；<br>2. 结构化输出 `apple_music_state`、`lastfm_state`、`favorite_state`。 |
 | **PendingAlbum**<br>[`pending_album_work_item.go`](./internal/model/pending_album_work_item.go) | 待归因工单 / 维护草稿 | 1. 维护冻结上下文与实时比对，支持 `context_stale` 刷新；<br>2. 待归因工单与正式专辑维护 100% 复用预审比对弹窗与 `staging_draft_json` 草稿机制。 |
 | **Genre**<br>[`genre.go`](./internal/model/genre.go) | 流派权威源 | 1. `internal/cache/genre_cache.go`（基于 DB 表）为全局唯一权威源，彻底废弃静态字典；<br>2. 对账时严禁自动创建未认证流派，未匹配项进 `unmatchedGenres` 供人工映射；<br>3. 热门流派支持 Top 50，专辑检索采用精确 Token 词界匹配。 |
-| **Insight / Job**<br>[`insight_job.go`](./internal/model/insight_job.go)<br>[`track_insight.go`](./internal/model/track_insight.go) | 音眸异步任务与解析 | 1. JSON Schema 以 `core/ai/agent_insight_*.go` 为唯一契约；<br>2. 全链路通过 `/api/insight-jobs` 异步执行 + 多轮步骤进度持久化（`current_step_code`/`steps_json`，单调防回退）+ WS `insight_job_updated` 广播 + 降级轮询，统一驱动 Web、Apple 三端及灵动岛实时展示；<br>3. 专辑音眸基于已有最高分曲目音眸二次聚合，不重复逐曲请求 LLM；<br>4. 歌词 `/api/track-lyrics` 采用单飞异步抓取 + `202 pending` + WS `track_lyrics_updated` 实时推送与兜底对账。 |
+| **Insight / Job**<br>[`insight_job.go`](./internal/model/insight_job.go)<br>[`track_insight.go`](./internal/model/track_insight.go) | 音眸异步任务与解析 | 1. JSON Schema 以 `core/ai/agent_insight_*.go` 为唯一契约；<br>2. 全链路通过 `/api/insight-jobs` 异步执行 + 多轮步骤进度持久化（`current_step_code`/`steps_json`，单调防回退）+ WS `insight_job_updated` 广播 + 降级轮询，统一驱动 Web、Apple 三端及灵动岛实时展示；<br>3. 专辑音眸基于已有最高分曲目音眸二次聚合，并支持注入 `album_neodb`（`auto`/`custom`/`disabled` 策略，自动过滤 `by：soniclens` 自引用）中文背景与社区评价，不重复逐曲请求 LLM；<br>4. 歌词 `/api/track-lyrics` 采用单飞异步抓取 + `202 pending` + WS `track_lyrics_updated` 实时推送与兜底对账。 |
 | **LibrarySync**<br>[`library_change_log.go`](./internal/model/library_change_log.go) | 增量版本日志 | 记录增删改 Tombstone，驱动 Bridge 端的增量同步游标。 |
 
 ### 3.2 核心底座与外部集成
@@ -113,7 +113,7 @@ SonicLens 核心架构蓝图、领域规则、开发规范与防坑记忆。AI A
 - **Last.fm 协议客户端 (`core/lastfm/`)**：自研可控超时 Last.fm v2.0 HTTP 客户端（Dial 3s / TLS 3s / Header 5s / 读 5s / 写 8s），全程透传 `ctx` 取消、接入 `telemetry.WrapHTTPClient`、支持瞬时错误单次重试与 50 条批量 Scrobble，已完全移除 `shkh/lastfm-go`。
 - **可观测性 (`core/telemetry/`)**：全局 SigNoz OTLP gRPC 接入；Scrobbler 坚持单曲长根 span + 阶段 event；HTTP Client 出站统一使用 `WrapHTTPClient` 注入追踪。
 - **D1 增量同步 (`internal/sync/d1_sync.go`)**：基于运行锁与时间戳增量同步；直连 `database/sql` 必须挂载 `otelsql` 指标。
-- **外部集成**：MusicBrainz 统一在包装层建 span（禁止反射）；Redis 走 `redisotel`；S3/MinIO/R2 走 smithy 原生 OTel adapter。
+- **外部集成**：MusicBrainz 统一在包装层建 span（禁止反射）；NeoDB 通过独立 SDK `github.com/vincentchyu/neodb-go` + `core/neodb/`（注入 `telemetry.WrapHTTPClient`）与 `album_neodb` 持久化快照接入；Redis 走 `redisotel`；S3/MinIO/R2 走 smithy 原生 OTel adapter。
 
 ---
 

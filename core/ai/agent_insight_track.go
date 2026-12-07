@@ -142,9 +142,55 @@ func GetTrackInsightSchema() map[string]any {
 	}
 }
 
+// buildTrackAlbumContextSection 构建所属专辑的轻量客观背景提示段，仅在单步模式与 Step 3 注入。
+func buildTrackAlbumContextSection(ctx *TrackAlbumContext) string {
+	if ctx == nil {
+		return ""
+	}
+	releaseDate := strings.TrimSpace(ctx.ReleaseDate)
+	company := strings.TrimSpace(ctx.Company)
+	description := strings.TrimSpace(ctx.Description)
+	if releaseDate == "" && company == "" && description == "" && len(ctx.Tags) == 0 {
+		return ""
+	}
+
+	var b strings.Builder
+	b.WriteString("\n═══════════════════════════════════════════\n")
+	b.WriteString("【所属专辑客观背景参考】\n")
+	b.WriteString("═══════════════════════════════════════════\n")
+	if title := strings.TrimSpace(ctx.AlbumTitle); title != "" {
+		b.WriteString("专辑标题：")
+		b.WriteString(title)
+		b.WriteString("\n")
+	}
+	if releaseDate != "" {
+		b.WriteString("发行日期：")
+		b.WriteString(releaseDate)
+		b.WriteString("\n")
+	}
+	if company != "" {
+		b.WriteString("发行厂牌：")
+		b.WriteString(company)
+		b.WriteString("\n")
+	}
+	if len(ctx.Tags) > 0 {
+		b.WriteString("风格标签：")
+		b.WriteString(strings.Join(ctx.Tags, "、"))
+		b.WriteString("\n")
+	}
+	if description != "" {
+		b.WriteString("专辑简介：")
+		b.WriteString(description)
+		b.WriteString("\n")
+	}
+	b.WriteString("⚠️ 以上信息仅作为所属专辑的发行年代、厂牌与创作底色参考，用于确保背景与时代语境准确；请始终围绕当前单曲的歌词文本、情绪与音乐表达展开，切勿写成整张专辑的综述，也不要机械复述简介原文。\n")
+	return b.String()
+}
+
 // buildTrackInsightSystemPromptWithoutSchema 提供与 Ollama 一致的系统提示词（不含 Schema 文本）
 func buildTrackInsightSystemPromptWithoutSchema(req TrackAnalysisRequest) string {
 	prompt := "系统提示：\n" + trackInsightSystemPromptFmt1 + trackInsightSystemPromptFmt2
+	prompt += buildTrackAlbumContextSection(req.AlbumContext)
 	if req.FeedbackContext != "" {
 		prompt += trackInsightSystemPromptFeedbackSectionFmt1 + req.FeedbackContext + trackInsightSystemPromptFeedbackSectionFmt2
 	}
@@ -155,6 +201,7 @@ func buildTrackInsightSystemPromptWithoutSchema(req TrackAnalysisRequest) string
 // buildTrackInsightSystemPromptWithSchema 包含完整的 Schema 文本
 func buildTrackInsightSystemPromptWithSchema(req TrackAnalysisRequest) string {
 	prompt := "系统提示：\n" + trackInsightSystemPromptFmt1 + trackInsightSystemPromptFmt2
+	prompt += buildTrackAlbumContextSection(req.AlbumContext)
 	if req.FeedbackContext != "" {
 		prompt += trackInsightSystemPromptFeedbackSectionFmt1 + req.FeedbackContext + trackInsightSystemPromptFeedbackSectionFmt2
 	}
@@ -225,26 +272,23 @@ var (
 
 	trackInsightStep2SystemPromptConstraints = `
 ═══════════════════════════════════════════
-【核心约束与格式规范】
+【核心约束与输出规范】
 ═══════════════════════════════════════════
-1. 只能输出 JSON，不要包含 Markdown 代码块标记（如 \u0060\u0060\u0060json）。
-2. 所有字符串使用 UTF-8 编码。
-3. 如信息不足，在相关字段填入"背景信息有限"。
-4. 使用 \n 表示换行，不要在 JSON 中使用实际换行符。
-5. 不要输出任何思考过程，只输出最终 JSON。
-6. 【非常重要】所有歌词标签必须直接输出标准闭合标签文本：<original>...</original> <translation>...</translation> <explain>...</explain>，严禁使用 Unicode 转义（如 \u003c \u003e），严禁将包含标签的内容作为 JSON 字符串再嵌套，不允许 JSON inside JSON。
-7. appreciate_analysis 必须为纯文本字段。
+1. 仅输出符合下方 JSON Schema 的 JSON 对象，顶层字段为 segments 数组，不要包含 Markdown 代码块标记或额外说明文字。
+2. 如歌词信息明显不足以支撑赏析，请诚实说明原因，切勿输出 "..."、"Invalid" 等无意义占位符。
 
-【分句/分段赏析示例】
-分句赏析必须包含 <explain> 标签：
-<original>就在一瞬间</original>
-<translation></translation>
-<explain>表用户的的惆怅</explain>
+【输出结构示例】
+{"segments":[{"original":"Remember when you were young,\nYou shone like the sun.","translation":"还记得你年少之时，\n如烈日般光芒万丈。","explain":"开篇以阳光隐喻年少时期的纯粹光芒，奠定怀旧底色。"}]}
 
 ═══════════════════════════════════════════
 【任务指令】请作为文学家，对歌词进行分段/分句赏析：
 ═══════════════════════════════════════════
-分段解读(appreciate_analysis)：必须包含完整的歌词内容。对于重复度高、多次循环出现的段落/副歌，仅在首次出现时进行详细拆解，后续重复时请进行合并说明（例如：[重复副歌，略过并进行融合赏析]），以节省篇幅，防止因内容过多导致输出被强行截断，但严禁遗漏任何非重复的核心歌词。也可以自动分段（将多句内容综合分析），但前提是这些分段歌词应该是一个段落。
+1. 将完整歌词按自然段落、主歌/副歌或连贯意象群拆分为若干 segment 填入 segments 数组。
+2. 严禁遗漏任何非重复的核心歌词；对于重复度高、多次循环出现的副歌，仅在首次出现时进行详细拆解，后续重复时可单独保留一条合并说明段（例如 original 写 "[重复副歌]"、explain 写融合赏析），防止篇幅冗长导致截断。
+3. 每个 segment 必须填写：
+   - original：该段原始歌词文本（可包含多行）。
+   - translation：该段对应的中文翻译；若原歌词本身为中文，请填写空字符串 ""。
+   - explain：从意象、隐喻、修辞手法、情感递进与音乐呼应角度给出具体且有文学深度的赏析。
 `
 
 	trackInsightStep3SystemPromptConstraints = `
@@ -288,12 +332,32 @@ func GetTrackInsightStep2Schema() map[string]any {
 	return map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"appreciate_analysis": map[string]any{
-				"type":        "string",
-				"description": "分段赏析，必须包含完整歌词原文标签，使用 <original> <translation> <explain>，不得转义",
+			"segments": map[string]any{
+				"type":        "array",
+				"minItems":    1,
+				"description": "按自然段落或意象群划分的逐段歌词赏析列表",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"original": map[string]any{
+							"type":        "string",
+							"description": "该段原始歌词文本（可包含多行），重复副歌可写合并说明",
+						},
+						"translation": map[string]any{
+							"type":        "string",
+							"description": "该段对应的中文翻译（若原歌词已是中文，请留空字符串）",
+						},
+						"explain": map[string]any{
+							"type":        "string",
+							"description": "对该段歌词的文学赏析与意象、修辞、情绪解读",
+						},
+					},
+					"required":             []string{"original", "translation", "explain"},
+					"additionalProperties": false,
+				},
 			},
 		},
-		"required":             []string{"appreciate_analysis"},
+		"required":             []string{"segments"},
 		"additionalProperties": false,
 	}
 }
@@ -363,6 +427,7 @@ func GetTrackInsightStep3Schema() map[string]any {
 // buildTrackInsightStep3SystemPrompt 构建 Step 3 的系统提示词
 func buildTrackInsightStep3SystemPrompt(req TrackAnalysisRequest, translated string, appreciateAnalysis string) string {
 	prompt := "系统提示：\n你是一位多维度音乐分析专家，精通文学翻译、乐评分析、文化史研究。请深度分析这首歌曲。无需再输出逐句赏析，只需输出整体评价和各维度的深度长文分析。如果作品不是好作品你也要大胆的指出。\n" + trackInsightStep3SystemPromptConstraints
+	prompt += buildTrackAlbumContextSection(req.AlbumContext)
 	if req.FeedbackContext != "" {
 		prompt += trackInsightSystemPromptFeedbackSectionFmt1 + req.FeedbackContext + trackInsightSystemPromptFeedbackSectionFmt2
 	}

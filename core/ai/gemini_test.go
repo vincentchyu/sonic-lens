@@ -102,3 +102,21 @@ func TestGeminiThinkingConfigExclusive(t *testing.T) {
 	assert.Nil(t, cfg.ThinkingBudget, "ThinkingBudget 必须为 nil 以免与 ThinkingLevel 冲突")
 	assert.NotEmpty(t, cfg.ThinkingLevel, "ThinkingLevel 不能为空")
 }
+
+func TestResolveGeminiThinkingLevel(t *testing.T) {
+	level1, label1 := resolveGeminiThinkingLevel("sync_step1")
+	assert.Equal(t, genai.ThinkingLevelLow, level1)
+	assert.Equal(t, "low", label1)
+
+	level2, label2 := resolveGeminiThinkingLevel("sync_step2")
+	assert.Equal(t, genai.ThinkingLevelLow, level2)
+	assert.Equal(t, "low", label2)
+
+	level3, label3 := resolveGeminiThinkingLevel("sync_step3")
+	assert.Equal(t, genai.ThinkingLevelMedium, level3)
+	assert.Equal(t, "medium", label3)
+
+	levelSingle, labelSingle := resolveGeminiThinkingLevel("sync")
+	assert.Equal(t, genai.ThinkingLevelMedium, levelSingle)
+	assert.Equal(t, "medium", labelSingle)
+}

@@ -14,6 +14,14 @@ var (
 	albumInsightSystemPromptFeedbackSectionFmt2 = `
 ⚠️ 请在专辑分析时特别注意避免重复上述问题，确保本次分析质量更高。
 `
+	albumInsightSystemPromptExternalContextSection = `
+═══════════════════════════════════════════
+【外部中文资料与社区参考上下文说明】
+═══════════════════════════════════════════
+输入 JSON 中的 external_context 来自外部文化条目与听众评价（如 NeoDB 中文简介、厂牌、评分、社区短评与长评）：
+1. 请将其作为创作背景、发行脉络、时代语境与听众共识的**辅助参考**，用于充实 background_info、era_context、album_positioning 与 author_motivation；
+2. 保持独立判断与专辑曲目音眸事实优先，严禁机械复述外部简介原文，也不要将个别听众的主观短评当成客观定论。
+`
 	albumInsightSystemPromptFmt1 = `你是一位资深专辑研究者、文学评论家与音乐史分析师。请基于输入的专辑信息和按曲序整理的曲目音眸结果，完成一次专辑级深度分析。`
 	albumInsightSystemPromptFmt2 = `
 ═══════════════════════════════════════════
@@ -114,6 +122,9 @@ func GetAlbumInsightSchema() map[string]any {
 
 func buildAlbumInsightSystemPromptWithoutSchema(req AlbumAnalysisRequest) string {
 	prompt := "系统提示：\n" + albumInsightSystemPromptFmt1 + albumInsightSystemPromptFmt2
+	if req.ExternalContext != nil {
+		prompt += albumInsightSystemPromptExternalContextSection
+	}
 	if req.FeedbackContext != "" {
 		prompt += albumInsightSystemPromptFeedbackSectionFmt1 + req.FeedbackContext + albumInsightSystemPromptFeedbackSectionFmt2
 	}
@@ -122,6 +133,9 @@ func buildAlbumInsightSystemPromptWithoutSchema(req AlbumAnalysisRequest) string
 
 func buildAlbumInsightSystemPromptWithSchema(req AlbumAnalysisRequest) string {
 	prompt := "系统提示：\n" + albumInsightSystemPromptFmt1 + albumInsightSystemPromptFmt2
+	if req.ExternalContext != nil {
+		prompt += albumInsightSystemPromptExternalContextSection
+	}
 	if req.FeedbackContext != "" {
 		prompt += albumInsightSystemPromptFeedbackSectionFmt1 + req.FeedbackContext + albumInsightSystemPromptFeedbackSectionFmt2
 	}
@@ -139,6 +153,9 @@ func buildAlbumInsightUserPrompt(req AlbumAnalysisRequest) string {
 		"track_count":     req.TrackCount,
 		"analyzed_tracks": req.AnalyzedTracks,
 		"track_contexts":  req.TrackContexts,
+	}
+	if req.ExternalContext != nil {
+		userPromptData["external_context"] = req.ExternalContext
 	}
 	userPromptBytes, _ := json.Marshal(userPromptData)
 	return fmt.Sprintf("输入数据（JSON）：\n%s\n请严格按照【输出要求】输出解析结果\n", userPromptBytes)

@@ -794,11 +794,16 @@ private struct TrackRowView: View {
                 .foregroundStyle(isNowPlaying ? Color.accentColor : Color.secondary)
                 .frame(width: columns.numberWidth, alignment: .leading)
 
-            Text(track.track)
-                .font(.body)
-                .fontWeight(isNowPlaying ? .semibold : .regular)
-                .lineLimit(1)
-                .frame(width: columns.trackWidth, alignment: .leading)
+            HStack(spacing: 6) {
+                Text(track.track)
+                    .font(.body)
+                    .fontWeight(isNowPlaying ? .semibold : .regular)
+                    .lineLimit(1)
+                if track.hasInsight {
+                    TrackInsightIndicatorDot()
+                }
+            }
+            .frame(width: columns.trackWidth, alignment: .leading)
 
             Text(track.artist)
                 .font(.body)
@@ -884,12 +889,14 @@ struct CompactTrackRowView: View {
 
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Text(track.track)
                         .font(.body.weight(isNowPlaying ? .semibold : .regular))
                         .foregroundStyle(isNowPlaying ? Color.accentColor : SonicTheme.textPrimary)
                         .lineLimit(1)
-
+                    if track.hasInsight {
+                        TrackInsightIndicatorDot(compact: true)
+                    }
                 }
 
                 Text("\(track.artist) · \(track.album)")
@@ -980,6 +987,46 @@ struct TrackFavoriteBadge: View {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(isHighlighted ? Color.primary.opacity(0.12) : Color.primary.opacity(0.06))
             )
+    }
+}
+
+struct TrackInsightIndicatorDot: View {
+    var compact: Bool = false
+    @Environment(\.sonicPerformanceModeEnabled) private var performanceModeEnabled
+
+    private var diameter: CGFloat {
+        compact ? 6 : 6.5
+    }
+
+    private var fillGradient: LinearGradient {
+        LinearGradient(
+            colors: [
+                Color(red: 0.95, green: 0.83, blue: 0.39),
+                Color(red: 0.82, green: 0.63, blue: 0.17)
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
+
+    var body: some View {
+        Circle()
+            .fill(fillGradient)
+            .frame(width: diameter, height: diameter)
+            .overlay(
+                Circle()
+                    .stroke(Color.white.opacity(0.28), lineWidth: 0.5)
+            )
+            .shadow(
+                color: performanceModeEnabled ? .clear : Color(red: 0.92, green: 0.74, blue: 0.24).opacity(0.42),
+                radius: performanceModeEnabled ? 0 : 2.5,
+                x: 0,
+                y: 0
+            )
+            .accessibilityLabel("已有音眸分析")
+            #if os(macOS)
+            .help("已有音眸分析")
+            #endif
     }
 }
 

@@ -20,9 +20,10 @@ struct AlbumDiscGroup: Identifiable, Equatable {
 struct AlbumTrackPresentation: Equatable {
     let discGroups: [AlbumDiscGroup]
     let trackCount: Int
+    let analyzedTrackCount: Int
     let totalDuration: Int64
 
-    static let empty = AlbumTrackPresentation(discGroups: [], trackCount: 0, totalDuration: 0)
+    static let empty = AlbumTrackPresentation(discGroups: [], trackCount: 0, analyzedTrackCount: 0, totalDuration: 0)
 
     static func build(from tracks: [Track]) -> AlbumTrackPresentation {
         let grouped = Dictionary(grouping: tracks) { track in
@@ -46,8 +47,14 @@ struct AlbumTrackPresentation: Equatable {
                 }
             }
 
+        let analyzedTrackCount = tracks.filter(\.hasInsight).count
         let totalDuration = tracks.compactMap(\.duration).reduce(0, +)
-        return AlbumTrackPresentation(discGroups: discGroups, trackCount: tracks.count, totalDuration: totalDuration)
+        return AlbumTrackPresentation(
+            discGroups: discGroups,
+            trackCount: tracks.count,
+            analyzedTrackCount: analyzedTrackCount,
+            totalDuration: totalDuration
+        )
     }
 
     private static func trackOrder(_ lhs: Track, _ rhs: Track) -> Bool {
@@ -67,6 +74,7 @@ final class AlbumDetailViewModel: ObservableObject {
     @Published var resolvedArtworkResource: ResolvedArtworkResource?
     @Published var candidates: [ReleaseCandidate] = []
     @Published var albumInsights: [AlbumInsight] = []
+    @Published var neodbContext: AlbumNeoDBContextPreview?
     @Published var favoriteTrackIDs: Set<Int64> = []
     @Published var trackPresentation: AlbumTrackPresentation = .empty
     @Published var isLoading: Bool = false
@@ -112,10 +120,23 @@ final class AlbumDetailViewModel: ObservableObject {
         }
     }
 
+    func refreshTracks(using server: ServerConfig, albumID: Int64, favoriteKeys: Set<String> = []) async {
+        let client = APIClient(baseURL: server.baseURL)
+        do {
+            let loadedDetail: AlbumDetail = try await client.getJSON(path: "/api/albums/\(albumID)")
+            detail = loadedDetail
+            favoriteTrackIDs = Self.makeFavoriteTrackIDs(detail: loadedDetail, favoriteKeys: favoriteKeys)
+            trackPresentation = AlbumTrackPresentation.build(from: loadedDetail.tracks)
+        } catch {
+            logger.debug("静默刷新专辑曲目列表失败 album_id=\(albumID, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
+        }
+    }
+
     func load(using server: ServerConfig, albumID: Int64, favoriteKeys: Set<String> = []) async {
         isLoading = true
         errorMessage = nil
         generationStatusMessage = nil
+        neodbContext = nil
         artworkRequestAlbumID = albumID
         let client = APIClient(baseURL: server.baseURL)
         do {
@@ -135,8 +156,21 @@ final class AlbumDetailViewModel: ObservableObject {
             resolveArtworkInBackground(using: server, detail: loadedDetail)
             async let candidateRequest: [ReleaseCandidate] = (try? await client.getJSON(path: "\(APIPath.musicBrainzCandidates)/\(albumID)")) ?? []
             async let insightRequest: AlbumInsightResponse? = (try? await fetchAlbumInsights(using: client, albumID: albumID))
+            async let neodbRequest: AlbumNeoDBContextPreview? = (try? await client.getJSON(
+                path: APIPath.albumNeoDBContextPreview(albumID: albumID),
+                queryItems: [
+                    URLQueryItem(name: "comment_limit", value: "5"),
+                    URLQueryItem(name: "review_limit", value: "0")
+                ]
+            ))
             candidates = await candidateRequest
             let insightResponse = await insightRequest
+            let loadedNeoDB = await neodbRequest
+            if let loadedNeoDB, loadedNeoDB.bound, loadedNeoDB.album != nil {
+                neodbContext = loadedNeoDB
+            } else {
+                neodbContext = nil
+            }
             albumInsights = insightResponse?.insights ?? []
             selectedInsightIndex = Self.recommendedInsightIndex(
                 in: albumInsights,

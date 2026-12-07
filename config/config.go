@@ -24,6 +24,7 @@ type Config struct {
 	Cloudflare    CloudflareConfig    `yaml:"cloudflare"`
 	ObjectStorage ObjectStorageConfig `yaml:"objectStorage"`
 	AI            AIConfig            `yaml:"ai"`
+	NeoDB         NeoDBConfig         `yaml:"neodb"`
 	Scrobblers    []string            `yaml:"scrobblers"`
 	IsDev         bool                `yaml:"isDev"`
 	Lyrics        LyricsConfig        `yaml:"lyrics"`
@@ -221,6 +222,14 @@ type DoubaoConfig struct {
 	ProjectName         string `yaml:"projectName"`
 }
 
+// NeoDBConfig NeoDB 公开检索与个人接入配置。
+type NeoDBConfig struct {
+	BaseURL        string   `yaml:"baseUrl"`
+	APIToken       string   `yaml:"apiToken"`
+	TimeoutSeconds int      `yaml:"timeoutSeconds"`
+	ExcludeHandles []string `yaml:"excludeHandles"`
+}
+
 func InitConfig(filePath string) {
 	viper.SetConfigFile(filePath)
 	viper.SetConfigType("yaml")
@@ -237,6 +246,9 @@ func InitConfig(filePath string) {
 	_ = viper.BindEnv("objectStorage.basePrefix", "BASE_PREFIX", "OBJECT_STORAGE_BASE_PREFIX")
 	_ = viper.BindEnv("objectStorage.originalPrefix", "ORIGINAL_PREFIX", "OBJECT_STORAGE_ORIGINAL_PREFIX")
 	_ = viper.BindEnv("objectStorage.thumbnailPrefix", "THUMBNAIL_PREFIX", "OBJECT_STORAGE_THUMBNAIL_PREFIX")
+	_ = viper.BindEnv("neodb.baseUrl", "NEODB_BASE_URL")
+	_ = viper.BindEnv("neodb.apiToken", "NEODB_API_TOKEN")
+	_ = viper.BindEnv("neodb.timeoutSeconds", "NEODB_TIMEOUT_SECONDS")
 
 	if err := viper.ReadInConfig(); err != nil {
 		panic(err)
