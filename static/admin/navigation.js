@@ -15,16 +15,26 @@
         });
 
         // 取消所有导航激活状态
-        // 搜索框防抖
+        // 搜索框防抖（直接覆盖 oninput 避免重复进入时累加监听器）
         const pendingWorkSearchInput = document.getElementById('pendingWorkSearchInput');
         if (pendingWorkSearchInput) {
-            pendingWorkSearchInput.addEventListener('input', (e) => {
+            pendingWorkSearchInput.oninput = (e) => {
                 currentPendingWorkKeyword = e.target.value.trim();
                 clearTimeout(pendingWorkSearchTimeout);
                 pendingWorkSearchTimeout = setTimeout(() => {
-                    loadPendingWorkItems(1);
-                }, 500);
-            });
+                    loadPendingAlbumList(1);
+                }, 400);
+            };
+        }
+
+        // 排序选择器（仅在聚合与尚未建单页签生效）
+        const pendingGroupSortSelect = document.getElementById('pendingGroupSortSelect');
+        if (pendingGroupSortSelect) {
+            pendingGroupSortSelect.value = currentPendingGroupSort;
+            pendingGroupSortSelect.onchange = (e) => {
+                currentPendingGroupSort = e.target.value || 'priority';
+                loadPendingAlbumList(1);
+            };
         }
 
         // 分页按钮
@@ -32,13 +42,14 @@
         const nextBtn = document.getElementById('pendingWorkNextPage');
         if (prevBtn) {
             prevBtn.onclick = () => {
-                if (currentPendingWorkPage > 1) loadPendingWorkItems(currentPendingWorkPage - 1);
+                if (currentPendingWorkPage > 1) loadPendingAlbumList(currentPendingWorkPage - 1);
             };
         }
         if (nextBtn) {
             nextBtn.onclick = () => {
-                const totalPages = Math.ceil(totalPendingWorkCount / pendingWorkPageSize);
-                if (currentPendingWorkPage < totalPages) loadPendingWorkItems(currentPendingWorkPage + 1);
+                const pageSize = isPendingGroupTab(currentPendingWorkTab) ? pendingGroupPageSize : pendingWorkPageSize;
+                const totalPages = Math.ceil(totalPendingWorkCount / pageSize);
+                if (currentPendingWorkPage < totalPages) loadPendingAlbumList(currentPendingWorkPage + 1);
             };
         }
 

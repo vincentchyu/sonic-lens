@@ -230,9 +230,11 @@ final class NowPlayingLyricsSnapshotTests: XCTestCase {
                         lyricsFollowMode: .constant(true),
                         selectedTab: .constant(.lyrics),
                         statusBannerText: nil,
+                        isPaused: false,
                         leftColumnWidth: 410,
                         columnSpacing: 72,
                         primaryContentLeadingInset: LyricsPresentationStyle.immersiveMain.horizontalPadding,
+                        onTogglePlayPause: {},
                         onFavorite: {},
                         onClose: {}
                     )
@@ -280,10 +282,12 @@ final class NowPlayingLyricsSnapshotTests: XCTestCase {
                         favoriteActionNotice: nil,
                         lyricsFollowMode: .constant(true),
                         selectedTab: .constant(.lyrics),
-                        statusBannerText: nil,
+                        statusBannerText: "已暂停",
+                        isPaused: true,
                         leftColumnWidth: 370,
                         columnSpacing: 72,
                         primaryContentLeadingInset: LyricsPresentationStyle.immersiveMain.horizontalPadding,
+                        onTogglePlayPause: {},
                         onFavorite: {},
                         onClose: {}
                     )
@@ -966,10 +970,170 @@ final class NowPlayingLyricsSnapshotTests: XCTestCase {
             appearance: .light
         )
         assertValidPNG(at: lightURL)
+
+        model.update(nowPlaying: nowPlaying.withPaused(true), performanceModeEnabled: false)
+        let pausedDarkURL = try SnapshotRenderer.render(
+            playbackBarSnapshotScene(model: model, isDark: true),
+            named: "playback_bar_macos_paused_dark_glass.png",
+            size: CGSize(width: 960, height: 260),
+            appearance: .dark
+        )
+        assertValidPNG(at: pausedDarkURL)
+
+        let pausedLightURL = try SnapshotRenderer.render(
+            playbackBarSnapshotScene(model: model, isDark: false),
+            named: "playback_bar_macos_paused_light_glass.png",
+            size: CGSize(width: 960, height: 260),
+            appearance: .light
+        )
+        assertValidPNG(at: pausedLightURL)
+
+        let fullFavoritedJSON = """
+        {
+          "artist": "白象",
+          "album": "如意里",
+          "title": "路口左拐就是如意里",
+          "duration": 194,
+          "position": 17,
+          "position_ms": 17000,
+          "apple_music_state": "favorited",
+          "lastfm_state": "favorited",
+          "favorite_state": "favorited"
+        }
+        """
+        let fullFavoritedNowPlaying = try JSONDecoder().decode(NowPlaying.self, from: Data(fullFavoritedJSON.utf8))
+        model.update(nowPlaying: fullFavoritedNowPlaying, performanceModeEnabled: false)
+
+        let favoritedDarkURL = try SnapshotRenderer.render(
+            playbackBarSnapshotScene(model: model, isDark: true),
+            named: "playback_bar_macos_favorited_dark_glass.png",
+            size: CGSize(width: 960, height: 260),
+            appearance: .dark
+        )
+        assertValidPNG(at: favoritedDarkURL)
+
+        let favoritedLightURL = try SnapshotRenderer.render(
+            playbackBarSnapshotScene(model: model, isDark: false),
+            named: "playback_bar_macos_favorited_light_glass.png",
+            size: CGSize(width: 960, height: 260),
+            appearance: .light
+        )
+        assertValidPNG(at: favoritedLightURL)
+
+        let partialFavoritedJSON = """
+        {
+          "artist": "万能青年旅店",
+          "album": "冀西南林路行",
+          "title": "采石",
+          "duration": 389,
+          "position": 96,
+          "position_ms": 96000,
+          "apple_music_state": "favorited",
+          "lastfm_state": "not_favorited",
+          "favorite_state": "favorited"
+        }
+        """
+        let partialFavoritedNowPlaying = try JSONDecoder().decode(NowPlaying.self, from: Data(partialFavoritedJSON.utf8))
+        model.update(nowPlaying: partialFavoritedNowPlaying, performanceModeEnabled: false)
+
+        let partialLightURL = try SnapshotRenderer.render(
+            playbackBarSnapshotScene(model: model, isDark: false),
+            named: "playback_bar_macos_partial_favorite_light_glass.png",
+            size: CGSize(width: 960, height: 260),
+            appearance: .light
+        )
+        assertValidPNG(at: partialLightURL)
+
+        model.update(nowPlaying: fullFavoritedNowPlaying, performanceModeEnabled: false)
+        let compactFavoritedDarkURL = try SnapshotRenderer.render(
+            playbackBarSnapshotScene(model: model, isDark: true, style: .compact),
+            named: "playback_bar_compact_favorited_dark_glass.png",
+            size: CGSize(width: 390, height: 180),
+            appearance: .dark
+        )
+        assertValidPNG(at: compactFavoritedDarkURL)
+    }
+
+    func testPlaybackBarContentModelSyncsFavoriteStatusAndLoadingState() throws {
+        let model = PlaybackBarContentModel()
+
+        let baseJSON = """
+        {
+          "artist": "白象",
+          "album": "如意里",
+          "title": "路口左拐就是如意里",
+          "duration": 194,
+          "position": 17,
+          "position_ms": 17000,
+          "is_paused": true
+        }
+        """
+        let baseNowPlaying = try JSONDecoder().decode(NowPlaying.self, from: Data(baseJSON.utf8))
+        model.update(nowPlaying: baseNowPlaying, performanceModeEnabled: false)
+        XCTAssertEqual(model.favoriteStatus, .none)
+        XCTAssertFalse(model.isFavoriteActionLoading)
+
+        let partialJSON = """
+        {
+          "artist": "白象",
+          "album": "如意里",
+          "title": "路口左拐就是如意里",
+          "duration": 194,
+          "position": 17,
+          "position_ms": 17000,
+          "is_paused": true,
+          "apple_music_state": "favorited",
+          "lastfm_state": "not_favorited",
+          "favorite_state": "favorited"
+        }
+        """
+        let partialNowPlaying = try JSONDecoder().decode(NowPlaying.self, from: Data(partialJSON.utf8))
+        model.update(nowPlaying: partialNowPlaying, performanceModeEnabled: false, isFavoriteActionLoading: true)
+        XCTAssertEqual(model.favoriteStatus, .partial)
+        XCTAssertTrue(model.isFavoriteActionLoading)
+
+        let fullJSON = """
+        {
+          "artist": "白象",
+          "album": "如意里",
+          "title": "路口左拐就是如意里",
+          "duration": 194,
+          "position": 17,
+          "position_ms": 17000,
+          "is_paused": true,
+          "apple_music_state": "favorited",
+          "lastfm_state": "favorited",
+          "favorite_state": "favorited"
+        }
+        """
+        let fullNowPlaying = try JSONDecoder().decode(NowPlaying.self, from: Data(fullJSON.utf8))
+        model.update(nowPlaying: fullNowPlaying, performanceModeEnabled: false, isFavoriteActionLoading: false)
+        XCTAssertEqual(model.favoriteStatus, .full)
+        XCTAssertFalse(model.isFavoriteActionLoading)
+
+        let pendingJSON = """
+        {
+          "artist": "白象",
+          "album": "如意里",
+          "title": "路口左拐就是如意里",
+          "duration": 194,
+          "position": 17,
+          "position_ms": 17000,
+          "is_paused": true,
+          "favorite_state": "favorite_pending"
+        }
+        """
+        let pendingNowPlaying = try JSONDecoder().decode(NowPlaying.self, from: Data(pendingJSON.utf8))
+        model.update(nowPlaying: pendingNowPlaying, performanceModeEnabled: false)
+        XCTAssertEqual(model.favoriteStatus, .pending)
     }
 
     @ViewBuilder
-    private func playbackBarSnapshotScene(model: PlaybackBarContentModel, isDark: Bool) -> some View {
+    private func playbackBarSnapshotScene(
+        model: PlaybackBarContentModel,
+        isDark: Bool,
+        style: PlaybackBarStyle = .regular
+    ) -> some View {
         ZStack(alignment: .bottom) {
             (isDark ? Color(red: 0.08, green: 0.09, blue: 0.11) : Color(red: 0.94, green: 0.95, blue: 0.97))
 
@@ -1011,18 +1175,20 @@ final class NowPlayingLyricsSnapshotTests: XCTestCase {
             .padding(20)
 
             PlaybackBarSurface(
-                style: .regular,
-                height: PlaybackBarView.regularHeight,
+                style: style,
+                height: style == .compact ? PlaybackBarView.compactHeight : PlaybackBarView.regularHeight,
                 performanceModeEnabled: false
             ) {
                 PlaybackBarContentView(
                     model: model,
-                    style: .regular,
-                    onActivate: {}
+                    style: style,
+                    onActivate: {},
+                    onFavorite: {},
+                    onTogglePlayPause: {}
                 )
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 12)
+            .padding(.horizontal, style == .compact ? 12 : 16)
+            .padding(.bottom, style == .compact ? 8 : 12)
         }
     }
 

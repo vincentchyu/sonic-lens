@@ -1470,6 +1470,21 @@
                     renderPlain("暂无歌词");
                     currentLyricsData = null;
                 }
+            } else if (data.type === "paused") {
+                if (progressInterval) {
+                    clearInterval(progressInterval);
+                    progressInterval = null;
+                }
+                if (data.data && data.data.title) {
+                    currentTrackInfo = data.data;
+                    currentSource = data.source || currentSource;
+                    setPlaybackAnchor(resolveIncomingPositionMs(currentTrackInfo));
+                    trackDuration = currentTrackInfo.duration || trackDuration;
+                    trackDurationMs = trackDuration * 1000;
+                    setTrackInfo(currentTrackInfo, currentSource);
+                    updateTrackDisplay(currentTrackInfo);
+                    updateProgressDisplay();
+                }
             } else if (data.type === "stop") {
                 clearLyricsReconcileTimer();
                 currentTrackInfo = null;

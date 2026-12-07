@@ -48,6 +48,7 @@ struct AlbumDetailView: View {
                     albumInsights: viewModel.albumInsights,
                     albumInsightGenerationState: viewModel.albumInsightGenerationState,
                     generationStatusMessage: viewModel.generationStatusMessage,
+                    activeInsightJob: viewModel.activeInsightJob,
                     selectedTab: $selectedTab,
                     isCurationExpanded: $isCurationExpanded,
                     isSearchingCandidates: viewModel.isSearchingCandidates,
@@ -246,7 +247,7 @@ struct AlbumDetailView: View {
 
     private var insightJobTaskToken: String {
         guard let job = matchingInsightJob else { return "none" }
-        return "\(job.id)::\(job.phase.rawValue)::\(job.updatedAt ?? "")"
+        return job.progressSyncToken
     }
 
     private var currentAlbumInsight: AlbumInsight? {
@@ -267,6 +268,7 @@ private struct AlbumDetailPlatformContainer: View {
     let albumInsights: [AlbumInsight]
     let albumInsightGenerationState: InsightGenerationState
     let generationStatusMessage: String?
+    var activeInsightJob: InsightAnalysisJob? = nil
     @Binding var selectedTab: AlbumDetailTab
     @Binding var isCurationExpanded: Bool
     let isSearchingCandidates: Bool
@@ -289,6 +291,7 @@ private struct AlbumDetailPlatformContainer: View {
                 albumInsights: albumInsights,
                 albumInsightGenerationState: albumInsightGenerationState,
                 generationStatusMessage: generationStatusMessage,
+                activeInsightJob: activeInsightJob,
                 selectedTab: $selectedTab,
                 isCurationExpanded: $isCurationExpanded,
                 isSearchingCandidates: isSearchingCandidates,
@@ -309,6 +312,7 @@ private struct AlbumDetailPlatformContainer: View {
                 albumInsights: albumInsights,
                 albumInsightGenerationState: albumInsightGenerationState,
                 generationStatusMessage: generationStatusMessage,
+                activeInsightJob: activeInsightJob,
                 selectedTab: $selectedTab,
                 isCurationExpanded: $isCurationExpanded,
                 isSearchingCandidates: isSearchingCandidates,
@@ -353,6 +357,7 @@ private struct RegularAlbumDetailView: View {
     let albumInsights: [AlbumInsight]
     let albumInsightGenerationState: InsightGenerationState
     let generationStatusMessage: String?
+    var activeInsightJob: InsightAnalysisJob? = nil
     @Binding var selectedTab: AlbumDetailTab
     @Binding var isCurationExpanded: Bool
     let isSearchingCandidates: Bool
@@ -383,6 +388,7 @@ private struct RegularAlbumDetailView: View {
                     albumInsights: albumInsights,
                     albumInsightGenerationState: albumInsightGenerationState,
                     generationStatusMessage: generationStatusMessage,
+                    activeInsightJob: activeInsightJob,
                     selectedTab: $selectedTab,
                     isCurationExpanded: $isCurationExpanded,
                     isSearchingCandidates: isSearchingCandidates,
@@ -411,6 +417,7 @@ private struct PhoneAlbumDetailView: View {
     let albumInsights: [AlbumInsight]
     let albumInsightGenerationState: InsightGenerationState
     let generationStatusMessage: String?
+    var activeInsightJob: InsightAnalysisJob? = nil
     @Binding var selectedTab: AlbumDetailTab
     @Binding var isCurationExpanded: Bool
     let isSearchingCandidates: Bool
@@ -441,6 +448,7 @@ private struct PhoneAlbumDetailView: View {
                     albumInsights: albumInsights,
                     albumInsightGenerationState: albumInsightGenerationState,
                     generationStatusMessage: generationStatusMessage,
+                    activeInsightJob: activeInsightJob,
                     selectedTab: $selectedTab,
                     isCurationExpanded: $isCurationExpanded,
                     isSearchingCandidates: isSearchingCandidates,
@@ -468,6 +476,7 @@ private struct AlbumDetailTabContainer: View {
     let albumInsights: [AlbumInsight]
     let albumInsightGenerationState: InsightGenerationState
     let generationStatusMessage: String?
+    var activeInsightJob: InsightAnalysisJob? = nil
     @Binding var selectedTab: AlbumDetailTab
     @Binding var isCurationExpanded: Bool
     let isSearchingCandidates: Bool
@@ -511,6 +520,7 @@ private struct AlbumDetailTabContainer: View {
                         hasInsight: currentInsight != nil,
                         generationState: albumInsightGenerationState,
                         generationStatusMessage: generationStatusMessage,
+                        activeInsightJob: activeInsightJob,
                         isCompact: heroLayout == .phone,
                         onGenerateInsight: onGenerateInsight
                     )
@@ -764,6 +774,7 @@ private struct AlbumInsightActionCard: View {
     let hasInsight: Bool
     let generationState: InsightGenerationState
     let generationStatusMessage: String?
+    var activeInsightJob: InsightAnalysisJob? = nil
     let isCompact: Bool
     let onGenerateInsight: () -> Void
 
@@ -805,16 +816,25 @@ private struct AlbumInsightActionCard: View {
                 }
             }
 
-            if let generationStatusMessage {
-                Text(generationStatusMessage)
-                    .font(.caption)
-                    .foregroundStyle(generationState == .error ? Color.red : Color.secondary)
-            }
+            if let activeInsightJob,
+               (!activeInsightJob.phase.isTerminal || activeInsightJob.phase == .failed || generationState == .generating) {
+                InsightJobProgressCardView(
+                    job: activeInsightJob,
+                    style: .standard,
+                    compact: isCompact
+                )
+            } else {
+                if let generationStatusMessage {
+                    Text(generationStatusMessage)
+                        .font(.caption)
+                        .foregroundStyle(generationState == .error ? Color.red : Color.secondary)
+                }
 
-            if let inFlightHint {
-                Text(inFlightHint)
-                    .font(.caption)
-                    .foregroundStyle(Color.orange)
+                if let inFlightHint {
+                    Text(inFlightHint)
+                        .font(.caption)
+                        .foregroundStyle(Color.orange)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

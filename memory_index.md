@@ -1,5 +1,23 @@
 # 记忆索引
 
+## 2026-12-06
+
+- **日期**: 2026-12-06
+    - **聚合摘要**: 音眸异步任务多轮步骤进度全链路（后端 + Web + Apple 三端 + iPhone 灵动岛）落地：
+        1. 后端在 `common`、`core/ai`、`internal/model/insight_job.go`、`core/websocket` 与 `internal/logic/insight` 实现结构化步骤事件上报、DB 持久化、单调防回退调度器 `insightJobProgressTracker` 与 `insight_job_updated` 实时推送；
+        2. Web 前后台及 `api/api.md` 完成步骤进度解析、列表/详情渲染与实时同步；
+        3. `SoniclensCore`、`SoniclensActivities` 与三端 SwiftUI 视图完成单调进度协调、灵动岛/锁屏进度条、正在播放页及曲目/专辑详情页统一进度卡片落地，并通过 `make ui-snapshots` 审图与 `make ios` / `make ipad` 串行编译验证。
+    - **特性清单**: [feature_manifest.md](./memory/2026-12-06/feature_manifest.md)
+
+## 2026-12-05
+
+- **日期**: 2026-12-05
+    - **聚合摘要**: 多监听源播放/暂停远程控制、全链路 `Paused` 状态与 macOS 空格快捷键落地：
+        1. 后端在 `common` 抽象 `PlaybackControlProvider` 与 `PlaybackControlError`，为 Apple Music（防未运行冷拉起）、Audirvana（Studio/Origin 兼容）与 `media-control` 三源（Roon/网易云/Foobar2000，内置 `bundleIdentifier` 焦点守卫）打通控制通道；
+        2. 彻底分离 `BasePlayerChecker` 的 `Paused` 与 `Stopped` 状态机（引入 `pausedPlayingCache`、`lastActiveSource`、慢轮询 `wakeCh` 即时唤醒与多源控制调度中枢 `ControlPlayback`），新增 `POST /api/player/control` 与 `/ws` 首帧同步；
+        3. Web 端与 `SoniclensCore` 全面支持 `paused` 态冻结进度且免疫静默淘汰，macOS 端接入防误触空格快捷键并在底部播放条与全屏正在播放页新增播放/暂停控制按钮。
+    - **特性清单**: [feature_manifest.md](./memory/2026-12-05/feature_manifest.md)
+
 ## 2026-12-03
 
 - **日期**: 2026-12-03

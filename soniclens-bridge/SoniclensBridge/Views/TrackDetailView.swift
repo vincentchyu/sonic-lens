@@ -293,16 +293,25 @@ struct TrackDetailView: View {
             VStack(alignment: .leading, spacing: 12) {
                 insightActionRow
 
-                if let message = viewModel.generationStatusMessage {
-                    Text(message)
-                        .font(.caption)
-                        .foregroundStyle(viewModel.insightGenerationState == .error ? Color.red : Color.secondary)
-                }
+                if let activeJob = viewModel.activeInsightJob,
+                   (!activeJob.phase.isTerminal || activeJob.phase == .failed || viewModel.insightGenerationState == .generating) {
+                    InsightJobProgressCardView(
+                        job: activeJob,
+                        style: .standard,
+                        compact: isPhoneLayout
+                    )
+                } else {
+                    if let message = viewModel.generationStatusMessage {
+                        Text(message)
+                            .font(.caption)
+                            .foregroundStyle(viewModel.insightGenerationState == .error ? Color.red : Color.secondary)
+                    }
 
-                if let inFlightHint = insightInFlightHint {
-                    Text(inFlightHint)
-                        .font(.caption)
-                        .foregroundStyle(Color.orange)
+                    if let inFlightHint = insightInFlightHint {
+                        Text(inFlightHint)
+                            .font(.caption)
+                            .foregroundStyle(Color.orange)
+                    }
                 }
 
                 if let currentInsight {
@@ -444,7 +453,7 @@ struct TrackDetailView: View {
 
     private var insightJobTaskToken: String {
         guard let job = matchingInsightJob else { return "none" }
-        return "\(job.id)::\(job.phase.rawValue)::\(job.updatedAt ?? "")"
+        return job.progressSyncToken
     }
 
 

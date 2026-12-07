@@ -1,25 +1,34 @@
 package insight
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
 	"time"
 
+	goredis "github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 
 	"github.com/vincentchyu/sonic-lens/common"
 	"github.com/vincentchyu/sonic-lens/core/log"
 	"github.com/vincentchyu/sonic-lens/core/lyrics"
+	coreredis "github.com/vincentchyu/sonic-lens/core/redis"
 	"github.com/vincentchyu/sonic-lens/core/telemetry"
 	"github.com/vincentchyu/sonic-lens/core/websocket"
 	"github.com/vincentchyu/sonic-lens/internal/model"
 )
 
 const (
-	lyricsAsyncFetchTimeout = 45 * time.Second
-	lyricsNegativeCacheTTL  = 60 * time.Second
+	lyricsAsyncFetchTimeout      = 45 * time.Second
+	lyricsNotFoundCacheTTL       = 7 * 24 * time.Hour
+	lyricsFailedCacheTTL         = 3 * time.Minute
+	lyricsNegativeRedisTimeout   = 2 * time.Second
+	lyricsNegativeRedisKeyPrefix = "lyrics:negative:"
 )
 
 var broadcastTrackLyricsUpdate = websocket.BroadcastTrackLyricsUpdate
@@ -30,20 +39,118 @@ type lyricsNegativeEntry struct {
 	expiresAt time.Time
 }
 
+type lyricsNegativeStore interface {
+	Get(ctx context.Context, key string) (lyricsNegativeEntry, bool, error)
+	Set(ctx context.Context, key string, entry lyricsNegativeEntry, ttl time.Duration) error
+	Delete(ctx context.Context, key string) error
+}
+
+type lyricsNegativeRedisPayload struct {
+	Status        common.TrackLyricsFetchStatus `json:"status"`
+	ErrMsg        string                        `json:"err_msg,omitempty"`
+	ExpiresAtUnix int64                         `json:"expires_at_unix,omitempty"`
+}
+
+type redisLyricsNegativeStore struct{}
+
+func newRedisLyricsNegativeStore() lyricsNegativeStore {
+	return &redisLyricsNegativeStore{}
+}
+
+func (s *redisLyricsNegativeStore) redisKey(key string) string {
+	sum := sha1.Sum([]byte(key))
+	return lyricsNegativeRedisKeyPrefix + hex.EncodeToString(sum[:])
+}
+
+func (s *redisLyricsNegativeStore) Get(ctx context.Context, key string) (lyricsNegativeEntry, bool, error) {
+	client := coreredis.GetRedisClient()
+	if client == nil {
+		return lyricsNegativeEntry{}, false, nil
+	}
+
+	readCtx, cancel := context.WithTimeout(ctx, lyricsNegativeRedisTimeout)
+	defer cancel()
+
+	raw, err := client.Get(readCtx, s.redisKey(key)).Result()
+	if err != nil {
+		if errors.Is(err, goredis.Nil) {
+			return lyricsNegativeEntry{}, false, nil
+		}
+		return lyricsNegativeEntry{}, false, err
+	}
+
+	var payload lyricsNegativeRedisPayload
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		return lyricsNegativeEntry{}, false, err
+	}
+	if payload.Status == "" {
+		return lyricsNegativeEntry{}, false, nil
+	}
+
+	expiresAt := time.Now().Add(lyricsFailedCacheTTL)
+	if payload.ExpiresAtUnix > 0 {
+		expiresAt = time.Unix(payload.ExpiresAtUnix, 0)
+		if time.Now().After(expiresAt) {
+			return lyricsNegativeEntry{}, false, nil
+		}
+	}
+
+	return lyricsNegativeEntry{
+		status:    payload.Status,
+		errMsg:    payload.ErrMsg,
+		expiresAt: expiresAt,
+	}, true, nil
+}
+
+func (s *redisLyricsNegativeStore) Set(ctx context.Context, key string, entry lyricsNegativeEntry, ttl time.Duration) error {
+	client := coreredis.GetRedisClient()
+	if client == nil || ttl <= 0 {
+		return nil
+	}
+
+	payloadBytes, err := json.Marshal(lyricsNegativeRedisPayload{
+		Status:        entry.status,
+		ErrMsg:        entry.errMsg,
+		ExpiresAtUnix: entry.expiresAt.Unix(),
+	})
+	if err != nil {
+		return err
+	}
+
+	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lyricsNegativeRedisTimeout)
+	defer cancel()
+	return client.Set(writeCtx, s.redisKey(key), string(payloadBytes), ttl).Err()
+}
+
+func (s *redisLyricsNegativeStore) Delete(ctx context.Context, key string) error {
+	client := coreredis.GetRedisClient()
+	if client == nil {
+		return nil
+	}
+
+	delCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lyricsNegativeRedisTimeout)
+	defer cancel()
+	return client.Del(delCtx, s.redisKey(key)).Err()
+}
+
 type lyricsFetchCoordinator struct {
 	mu            sync.Mutex
 	inFlight      map[string]struct{}
 	negativeCache map[string]lyricsNegativeEntry
-	negativeTTL   time.Duration
+	notFoundTTL   time.Duration
+	failedTTL     time.Duration
 	fetchTimeout  time.Duration
+	store         lyricsNegativeStore
 }
 
 func newLyricsFetchCoordinator() *lyricsFetchCoordinator {
 	return &lyricsFetchCoordinator{
 		inFlight:      make(map[string]struct{}),
 		negativeCache: make(map[string]lyricsNegativeEntry),
-		negativeTTL:   lyricsNegativeCacheTTL,
+		notFoundTTL:   lyricsNotFoundCacheTTL,
+		failedTTL:     lyricsFailedCacheTTL,
 		fetchTimeout:  lyricsAsyncFetchTimeout,
+		store:         newRedisLyricsNegativeStore(),
 	}
 }
 
@@ -53,46 +160,88 @@ func normalizedLyricsKey(artist, album, track string) string {
 		"\x00" + strings.ToLower(strings.TrimSpace(track))
 }
 
-func (c *lyricsFetchCoordinator) checkNegativeCache(key string) (lyricsNegativeEntry, bool) {
+func (c *lyricsFetchCoordinator) ttlForStatus(status common.TrackLyricsFetchStatus) time.Duration {
+	if status == common.TrackLyricsStatusNotFound {
+		return cmp.Or(c.notFoundTTL, lyricsNotFoundCacheTTL)
+	}
+	return cmp.Or(c.failedTTL, lyricsFailedCacheTTL)
+}
+
+func (c *lyricsFetchCoordinator) checkNegativeCache(ctx context.Context, key string) (lyricsNegativeEntry, bool) {
 	if c == nil {
 		return lyricsNegativeEntry{}, false
 	}
 	now := time.Now()
 	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	for k, entry := range c.negativeCache {
 		if now.After(entry.expiresAt) {
 			delete(c.negativeCache, k)
 		}
 	}
 	entry, ok := c.negativeCache[key]
-	if !ok {
+	store := c.store
+	c.mu.Unlock()
+	if ok {
+		return entry, true
+	}
+
+	if store == nil {
 		return lyricsNegativeEntry{}, false
 	}
-	return entry, true
+	stored, hit, err := store.Get(ctx, key)
+	if err != nil {
+		log.Warn(ctx, "读取歌词 Redis 负缓存失败，降级继续", zap.Error(err))
+		return lyricsNegativeEntry{}, false
+	}
+	if !hit || time.Now().After(stored.expiresAt) {
+		return lyricsNegativeEntry{}, false
+	}
+
+	c.mu.Lock()
+	c.negativeCache[key] = stored
+	c.mu.Unlock()
+	return stored, true
 }
 
-func (c *lyricsFetchCoordinator) setNegativeCache(key string, status common.TrackLyricsFetchStatus, errMsg string) {
-	if c == nil || c.negativeTTL <= 0 {
+func (c *lyricsFetchCoordinator) setNegativeCache(ctx context.Context, key string, status common.TrackLyricsFetchStatus, errMsg string) {
+	if c == nil {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.negativeCache[key] = lyricsNegativeEntry{
+	ttl := c.ttlForStatus(status)
+	if ttl <= 0 {
+		return
+	}
+	entry := lyricsNegativeEntry{
 		status:    status,
 		errMsg:    errMsg,
-		expiresAt: time.Now().Add(c.negativeTTL),
+		expiresAt: time.Now().Add(ttl),
+	}
+	c.mu.Lock()
+	c.negativeCache[key] = entry
+	store := c.store
+	c.mu.Unlock()
+
+	if store != nil {
+		if err := store.Set(ctx, key, entry, ttl); err != nil {
+			log.Warn(ctx, "写入歌词 Redis 负缓存失败", zap.Error(err), zap.String("status", string(status)))
+		}
 	}
 }
 
-func (c *lyricsFetchCoordinator) clearNegativeCache(key string) {
+func (c *lyricsFetchCoordinator) clearNegativeCache(ctx context.Context, key string) {
 	if c == nil {
 		return
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	delete(c.negativeCache, key)
+	store := c.store
+	c.mu.Unlock()
+
+	if store != nil {
+		if err := store.Delete(ctx, key); err != nil {
+			log.Warn(ctx, "清理歌词 Redis 负缓存失败", zap.Error(err))
+		}
+	}
 }
 
 func (c *lyricsFetchCoordinator) tryAcquire(key string) bool {
@@ -152,10 +301,10 @@ func (s *serviceImpl) GetLyricsAsync(
 			}, nil
 		}
 
-		if neg, hit := s.lyricsCoordinator.checkNegativeCache(key); hit {
+		if neg, hit := s.lyricsCoordinator.checkNegativeCache(ctx, key); hit {
 			log.Info(
 				ctx,
-				"获取歌词命中短期负缓存",
+				"获取歌词命中分级负缓存",
 				zap.String("artist", artist),
 				zap.String("album", album),
 				zap.String("track", track),
@@ -166,7 +315,7 @@ func (s *serviceImpl) GetLyricsAsync(
 			}, nil
 		}
 	} else {
-		s.lyricsCoordinator.clearNegativeCache(key)
+		s.lyricsCoordinator.clearNegativeCache(ctx, key)
 	}
 
 	if !s.lyricsCoordinator.tryAcquire(key) {
@@ -228,7 +377,7 @@ func (s *serviceImpl) executeAsyncLyricsFetch(
 			zap.String("track", track),
 			zap.Error(fetchErr),
 		)
-		s.lyricsCoordinator.setNegativeCache(key, common.TrackLyricsStatusFailed, fetchErr.Error())
+		s.lyricsCoordinator.setNegativeCache(ctx, key, common.TrackLyricsStatusFailed, fetchErr.Error())
 		broadcastTrackLyricsUpdate(
 			ctx,
 			&websocket.WsTrackLyricsUpdateData{
@@ -252,7 +401,7 @@ func (s *serviceImpl) executeAsyncLyricsFetch(
 			zap.String("album", album),
 			zap.String("track", track),
 		)
-		s.lyricsCoordinator.setNegativeCache(key, common.TrackLyricsStatusNotFound, "")
+		s.lyricsCoordinator.setNegativeCache(ctx, key, common.TrackLyricsStatusNotFound, "")
 		broadcastTrackLyricsUpdate(
 			ctx,
 			&websocket.WsTrackLyricsUpdateData{
@@ -271,7 +420,7 @@ func (s *serviceImpl) executeAsyncLyricsFetch(
 	if saveErr != nil {
 		log.Warn(ctx, "后台异步保存歌词失败", zap.Error(saveErr))
 	}
-	s.lyricsCoordinator.clearNegativeCache(key)
+	s.lyricsCoordinator.clearNegativeCache(ctx, key)
 
 	synced := lyrics.IsSyncedLRC(lyricsText)
 	if saved != nil {

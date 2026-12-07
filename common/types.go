@@ -1,13 +1,15 @@
 package common
 
 import (
+	"cmp"
 	"context"
 )
 
 type ContextKey string
 
 const (
-	ContextKeyJobID ContextKey = "insight_job_id"
+	ContextKeyJobID                ContextKey = "insight_job_id"
+	ContextKeyJobProgressReporter ContextKey = "insight_job_progress_reporter"
 )
 
 // ArtworkData 定义播放器专辑封面载荷。
@@ -87,6 +89,44 @@ type PlayerController interface {
 	GetState(ctx context.Context) (string, error)
 	GetNowPlayingTrackInfo(ctx context.Context) PlayerInfoHandler
 	SetFavorite(ctx context.Context) error
+}
+
+// PlaybackControlProvider 定义播放器可选的播放/暂停控制能力。
+type PlaybackControlProvider interface {
+	Play(ctx context.Context) error
+	Pause(ctx context.Context) error
+	TogglePlayPause(ctx context.Context) error
+}
+
+// PlaybackControlError 描述播放控制失败的结构化业务异常，便于上层按原因码精确响应。
+type PlaybackControlError struct {
+	Reason         PlaybackControlFailureReason
+	Source         PlayerType
+	ActiveBundleID string
+	Message        string
+	Err            error
+}
+
+// Error 返回对用户与日志友好的错误描述。
+func (e *PlaybackControlError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if msg := cmp.Or(e.Message, string(e.Reason)); msg != "" {
+		return msg
+	}
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	return "playback control failed"
+}
+
+// Unwrap 返回被包装的底层错误，保留错误链。
+func (e *PlaybackControlError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
 }
 
 // PlayerChecker 定义播放器检查器接口

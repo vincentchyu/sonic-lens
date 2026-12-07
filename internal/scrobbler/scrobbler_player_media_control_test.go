@@ -2,6 +2,7 @@ package scrobbler
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -70,4 +71,62 @@ func TestNetEasePlayerControllerUsesBundleIdentifier(t *testing.T) {
 	require.Equal(t, "NetEase Music", info.GetSource())
 	require.Equal(t, exec.MRMediaNowPlaying163, info.GetBundleID())
 	require.Equal(t, "content-id-163", info.GetUniqueID())
+}
+
+func TestMediaControlPlayerControllerPauseStateAndFocusGuard(t *testing.T) {
+	originalGetNowPlaying := getMediaControlNowPlayingFn
+	originalControlFn := controlMediaControlFn
+	t.Cleanup(func() {
+		getMediaControlNowPlayingFn = originalGetNowPlaying
+		controlMediaControlFn = originalControlFn
+	})
+
+	t.Run("同 BundleID 暂停态识别为 PlayerStatePaused 且放行控制", func(t *testing.T) {
+		getMediaControlNowPlayingFn = func(ctx context.Context) (*exec.MediaControlNowPlayingInfo, error) {
+			return &exec.MediaControlNowPlayingInfo{
+				BundleIdentifier: exec.MRMediaNowPlayingAppRoon,
+				Playing:          false,
+				Title:            "Money",
+			}, nil
+		}
+		var executedCommand string
+		controlMediaControlFn = func(ctx context.Context, command string) error {
+			executedCommand = command
+			return nil
+		}
+
+		controller := NewRoonPlayerController()
+		state, err := controller.GetState(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, common.PlayerStatePaused, state)
+
+		require.NoError(t, controller.Play(t.Context()))
+		require.Equal(t, exec.MediaControlPlay, executedCommand)
+	})
+
+	t.Run("系统媒体焦点切到浏览器时拒绝控制并返回 FocusMismatch", func(t *testing.T) {
+		getMediaControlNowPlayingFn = func(ctx context.Context) (*exec.MediaControlNowPlayingInfo, error) {
+			return &exec.MediaControlNowPlayingInfo{
+				BundleIdentifier: "com.google.Chrome",
+				Playing:          true,
+				Title:            "YouTube Video",
+			}, nil
+		}
+		called := false
+		controlMediaControlFn = func(ctx context.Context, command string) error {
+			called = true
+			return nil
+		}
+
+		controller := NewRoonPlayerController()
+		err := controller.Pause(t.Context())
+		require.Error(t, err)
+		require.False(t, called)
+
+		controlErr, ok := errors.AsType[*common.PlaybackControlError](err)
+		require.True(t, ok)
+		require.Equal(t, common.PlaybackControlFailureFocusMismatch, controlErr.Reason)
+		require.Equal(t, common.PlayerRoon, controlErr.Source)
+		require.Equal(t, "com.google.Chrome", controlErr.ActiveBundleID)
+	})
 }

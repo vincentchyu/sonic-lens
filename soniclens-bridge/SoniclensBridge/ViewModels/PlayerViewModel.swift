@@ -38,6 +38,7 @@ final class PlayerViewModel: ObservableObject {
     @Published var isModelPickerPresented: Bool = false
     @Published var generationStatusMessage: String?
     @Published var activeInsightModelLabel: String?
+    @Published private(set) var activeInsightJob: InsightAnalysisJob?
 
     private struct ActiveTrackContext {
         let server: ServerConfig
@@ -114,6 +115,7 @@ final class PlayerViewModel: ObservableObject {
         self.isModelPickerPresented = false
         self.generationStatusMessage = nil
         self.activeInsightModelLabel = nil
+        self.activeInsightJob = nil
         self.lastHandledInsightJobPhaseKey = nil
     }
 
@@ -426,6 +428,7 @@ final class PlayerViewModel: ObservableObject {
         guard let job, job.matches(track: trackSnapshot) else {
             insightJobReconcileTask?.cancel()
             insightJobReconcileTask = nil
+            activeInsightJob = nil
             if insightGenerationState == .generating {
                 insightGenerationState = .idle
                 generationStatusMessage = nil
@@ -435,14 +438,13 @@ final class PlayerViewModel: ObservableObject {
         }
 
         let phaseKey = "\(job.id)::\(job.phase.rawValue)"
+        activeInsightJob = job
         activeInsightModelLabel = Self.displayModelLabel(for: job)
 
         switch job.phase {
         case .queued, .running:
             insightGenerationState = .generating
-            generationStatusMessage = job.phase == .queued
-                ? "音眸分析已排队，稍后将自动开始…"
-                : "正在后台生成音眸，可先切回歌词继续聆听…"
+            generationStatusMessage = Self.runningStatusMessage(for: job, fallback: "正在后台生成音眸，可先切回歌词继续聆听…")
             scheduleInsightJobReconciliation(
                 using: server,
                 coordinator: coordinator,
@@ -544,18 +546,37 @@ final class PlayerViewModel: ObservableObject {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    func startProgress(position: Int?, positionMs: Int?, receivedAt: Date = Date()) {
+    private static func runningStatusMessage(for job: InsightAnalysisJob, fallback: String) -> String {
+        let summary = job.progressSummary
+        if job.phase == .queued, !summary.hasStructuredProgress {
+            return "音眸分析已排队，稍后将自动开始…"
+        }
+        guard summary.hasStructuredProgress else { return fallback }
+        var parts: [String] = []
+        if let ratio = summary.stepRatioText {
+            parts.append("第 \(ratio) 步")
+        }
+        parts.append(summary.currentStepLabel)
+        if let remaining = summary.remainingText {
+            parts.append(remaining)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    func startProgress(position: Int?, positionMs: Int?, receivedAt: Date = Date(), isPaused: Bool = false) {
         stopProgress()
         let startTime = resolvedTime(position: position, positionMs: positionMs)
         let now = Date()
         progressAnchorTime = startTime
         progressAnchorDate = now
         lastSyncDate = receivedAt
-        let nextState = activityState(for: receivedAt)
+        let nextState = isPaused ? .paused : activityState(for: receivedAt)
         setPlaybackState(nextState)
         updateTimelineAnchor(time: startTime, at: now, state: nextState)
         applyPlaybackState(time: startTime, forceTimeUpdate: true, allowBackwardLineJump: true)
-        scheduleNextLyricTransition(from: startTime)
+        if nextState == .active {
+            scheduleNextLyricTransition(from: startTime)
+        }
 
         // 0.5s 仅用于推动整秒进度条与静默超时判定，歌词切行改由 nextLyricTimer 精确预约
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -587,17 +608,26 @@ final class PlayerViewModel: ObservableObject {
         }
     }
 
-    func syncProgress(position: Int?, positionMs: Int?, receivedAt: Date = Date()) {
+    func syncProgress(position: Int?, positionMs: Int?, receivedAt: Date = Date(), isPaused: Bool = false) {
         let incoming = resolvedTime(position: position, positionMs: positionMs)
         lastSyncDate = receivedAt
         if timer == nil || playbackState.isInactive {
-            startProgress(position: position, positionMs: positionMs, receivedAt: receivedAt)
+            startProgress(position: position, positionMs: positionMs, receivedAt: receivedAt, isPaused: isPaused)
             return
         }
         let prevState = playbackState
-        let nextState = activityState(for: receivedAt)
+        let nextState = isPaused ? .paused : activityState(for: receivedAt)
         setPlaybackState(nextState)
         let now = Date()
+        if nextState == .paused {
+            nextLyricTimer?.invalidate()
+            nextLyricTimer = nil
+            progressAnchorTime = incoming
+            progressAnchorDate = now
+            updateTimelineAnchor(time: incoming, at: now, state: .paused)
+            applyPlaybackState(time: incoming, forceTimeUpdate: prevState != .paused, allowBackwardLineJump: true)
+            return
+        }
         let expectedTime: TimeInterval
         if let progressAnchorDate, prevState == .active {
             expectedTime = progressAnchorTime + now.timeIntervalSince(progressAnchorDate)
@@ -707,6 +737,9 @@ final class PlayerViewModel: ObservableObject {
     }
 
     private func refreshCurrentTime() {
+        if playbackState == .paused {
+            return
+        }
         guard let progressAnchorDate, let lastSyncDate else { return }
         let now = Date()
         let silence = now.timeIntervalSince(lastSyncDate)

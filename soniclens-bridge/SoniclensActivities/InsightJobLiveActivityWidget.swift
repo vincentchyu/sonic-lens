@@ -31,16 +31,23 @@ struct InsightJobLiveActivityWidget: Widget {
                 DynamicIslandExpandedRegion(.trailing) { //脉冲区
                     InsightActivityPulsePanel(
                         phase: context.state.phase,
+                        progress: context.state.progress,
                         pulseSize: 50,
                         showStatusText: true
                     )
                     .padding(.top, 16)
                     .padding(.trailing, 4)
                 }
-                DynamicIslandExpandedRegion(.bottom) {//底部展示区包含模型数据
-                    InsightActivityMetadataRow(context: context)
-                        .padding(.top, 6)
-                        .padding(.leading, 6)
+                DynamicIslandExpandedRegion(.bottom) {//底部展示区包含进度与模型数据
+                    VStack(alignment: .leading, spacing: 6) {
+                        if InsightActivityProgressHelper.hasProgress(context.state) {
+                            InsightActivityProgressStrip(state: context.state, compact: true)
+                        }
+                        InsightActivityMetadataRow(context: context)
+                    }
+                    .padding(.top, 4)
+                    .padding(.leading, 6)
+                    .padding(.trailing, 6)
                 }
             } compactLeading: {//紧凑封面展示区
                 HStack(spacing: 0) {
@@ -78,22 +85,36 @@ private struct InsightActivityLockScreenView: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 18) {
-            VStack(alignment: .leading, spacing: 14) {
-                Text(headerText)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.75))
-                    .padding(.leading, 2)
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    Text(headerText)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.75))
+
+                    if let badgeText = InsightActivityProgressHelper.stepBadgeText(context.state) {
+                        Text(badgeText)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(InsightPulsePalette.palette(for: context.state.phase).accent)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(.white.opacity(0.1), in: Capsule())
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, 2)
 
                 HStack(alignment: .top, spacing: 12) {
                     InsightActivityArtworkView(
                         artworkLocalIdentifier: context.state.artworkLocalIdentifier,
-                        size: 64,
-                        cornerRadius: 18,
+                        size: 60,
+                        cornerRadius: 16,
                         debugContext: "锁屏态-封面"
                     )
                     .padding(.top, 1)
 
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 5) {
                         Text(context.state.title)
                             .font(.headline.weight(.semibold))
                             .foregroundStyle(.white)
@@ -102,33 +123,45 @@ private struct InsightActivityLockScreenView: View {
                         Text(subtitleText)
                             .font(.subheadline)
                             .foregroundStyle(.white.opacity(0.72))
-                            .lineLimit(2)
+                            .lineLimit(1)
+
+                        if InsightActivityProgressHelper.hasProgress(context.state) {
+                            InsightActivityProgressStrip(state: context.state, compact: false)
+                                .padding(.top, 2)
+                        }
                     }
                 }
 
                 InsightActivityMetadataRow(context: context)
             }
 
-            Spacer(minLength: 12)
+            Spacer(minLength: 10)
 
             VStack {
-                // Spacer(minLength: 12)
                 InsightActivityPulsePanel(
                     phase: context.state.phase,
-                    pulseSize: 74,
+                    progress: context.state.progress,
+                    pulseSize: 70,
                     showStatusText: true
                 )
             }
-            .padding(.top, 12)
+            .padding(.top, 10)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 16)
+        .padding(.vertical, 14)
         .activityBackgroundTint(Color.black.opacity(0.92))
         .activitySystemActionForegroundColor(.white)
     }
 
     private var headerText: String {
-        context.attributes.targetType == "album" ? "专辑分析" : "曲目分析"
+        let base = context.attributes.targetType == "album" ? "专辑分析" : "曲目分析"
+        if context.state.totalSteps > 0 {
+            let current = context.state.phase == .completed
+                ? context.state.totalSteps
+                : min(context.state.totalSteps, max(context.state.currentStepIndex, context.state.phase == .queued ? 0 : 1))
+            return "\(base) · \(current)/\(context.state.totalSteps)"
+        }
+        return base
     }
 
     private var subtitleText: String {
@@ -168,7 +201,14 @@ private struct InsightActivityExpandedTextColumn: View {
     }
 
     private var headerText: String {
-        context.attributes.targetType == "album" ? "专辑分析" : "曲目分析"
+        let base = context.attributes.targetType == "album" ? "专辑分析" : "曲目分析"
+        if context.state.totalSteps > 0 {
+            let current = context.state.phase == .completed
+                ? context.state.totalSteps
+                : min(context.state.totalSteps, max(context.state.currentStepIndex, context.state.phase == .queued ? 0 : 1))
+            return "\(base) · \(current)/\(context.state.totalSteps)"
+        }
+        return base
     }
 
     private var subtitleText: String {
@@ -213,6 +253,7 @@ private struct InsightActivityMetadataRow: View {
 
 private struct InsightActivityPulsePanel: View {
     let phase: InsightJobPhase
+    let progress: Int
     let pulseSize: CGFloat
     let showStatusText: Bool
 
@@ -222,17 +263,96 @@ private struct InsightActivityPulsePanel: View {
                 .frame(width: pulseSize, height: pulseSize)
 
             if showStatusText {
-                Text(phase.statusText)
+                Text(statusDisplayText)
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(InsightPulsePalette.palette(for: phase).accent)
                     .lineLimit(1)
+                    .monospacedDigit()
             }
         }
         .frame(minWidth: pulseSize + 6)
     }
 
+    private var statusDisplayText: String {
+        if phase == .running, progress > 0 {
+            return "\(min(progress, 99))%"
+        }
+        return phase.statusText
+    }
+
     private var pulseRingCount: Int {
         pulseSize >= 60 ? 4 : 3
+    }
+}
+
+@available(iOS 16.2, *)
+private enum InsightActivityProgressHelper {
+    static func hasProgress(_ state: InsightLiveActivityAttributes.ContentState) -> Bool {
+        state.totalSteps > 0 || state.progress > 0 || !(state.currentStepLabel?.isEmpty ?? true)
+    }
+
+    static func stepBadgeText(_ state: InsightLiveActivityAttributes.ContentState) -> String? {
+        guard state.totalSteps > 0 else { return nil }
+        let current = state.phase == .completed
+            ? state.totalSteps
+            : min(state.totalSteps, max(state.currentStepIndex, state.phase == .queued ? 0 : 1))
+        let remaining = max(0, state.totalSteps - current)
+        if state.phase == .completed {
+            return "\(state.totalSteps)/\(state.totalSteps) · 完成"
+        }
+        if remaining > 0, state.phase == .running {
+            return "第 \(current)/\(state.totalSteps) 步 · 剩 \(remaining) 步"
+        }
+        return "第 \(current)/\(state.totalSteps) 步"
+    }
+}
+
+@available(iOS 16.2, *)
+private struct InsightActivityProgressStrip: View {
+    let state: InsightLiveActivityAttributes.ContentState
+    let compact: Bool
+
+    private var clampedFraction: Double {
+        let value = state.phase == .completed ? 100 : state.progress
+        return min(max(Double(value) / 100.0, 0.04), 1.0)
+    }
+
+    private var labelText: String {
+        let base = state.currentStepLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !base.isEmpty {
+            return base
+        }
+        return state.phase.statusText
+    }
+
+    var body: some View {
+        let accent = InsightPulsePalette.palette(for: state.phase).accent
+        VStack(alignment: .leading, spacing: compact ? 4 : 5) {
+            HStack(spacing: 6) {
+                Text(labelText)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.86))
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                Text("\(state.phase == .completed ? 100 : min(max(state.progress, 0), 100))%")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(accent)
+                    .monospacedDigit()
+            }
+
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(.white.opacity(0.14))
+                    Capsule()
+                        .fill(accent)
+                        .frame(width: max(6, geo.size.width * clampedFraction))
+                }
+            }
+            .frame(height: compact ? 4 : 5)
+        }
     }
 }
 
@@ -481,7 +601,11 @@ private let trackRunningState = InsightLiveActivityAttributes.ContentState(
     artworkLocalIdentifier: nil,
     providerDisplayName: "Doubao",
     modelDisplayName: "SonicLens-dev",
-    phase: .running
+    phase: .running,
+    currentStepLabel: "分段赏析解读",
+    currentStepIndex: 3,
+    totalSteps: 5,
+    progress: 47
 )
 
 @available(iOS 17.0, *)
@@ -492,7 +616,11 @@ private let trackCompletedState = InsightLiveActivityAttributes.ContentState(
     artworkLocalIdentifier: nil,
     providerDisplayName: "Doubao",
     modelDisplayName: "SonicLens-dev",
-    phase: .completed
+    phase: .completed,
+    currentStepLabel: "解析完成",
+    currentStepIndex: 5,
+    totalSteps: 5,
+    progress: 100
 )
 
 @available(iOS 17.0, *)
@@ -503,7 +631,11 @@ private let albumQueuedState = InsightLiveActivityAttributes.ContentState(
     artworkLocalIdentifier: nil,
     providerDisplayName: "Doubao",
     modelDisplayName: "SonicLens-dev",
-    phase: .queued
+    phase: .queued,
+    currentStepLabel: "等待任务调度",
+    currentStepIndex: 0,
+    totalSteps: 3,
+    progress: 0
 )
 
 @available(iOS 17.0, *)
@@ -514,6 +646,10 @@ private let albumFailedState = InsightLiveActivityAttributes.ContentState(
     artworkLocalIdentifier: nil,
     providerDisplayName: "Doubao",
     modelDisplayName: "SonicLens-dev",
-    phase: .failed
+    phase: .failed,
+    currentStepLabel: "AI 整专脉络与美学综合失败",
+    currentStepIndex: 2,
+    totalSteps: 3,
+    progress: 45
 )
 #endif

@@ -340,6 +340,12 @@ func (s *serviceImpl) GetOrCreateAlbumInsight(
 		return nil, false, err
 	}
 
+	common.ReportInsightJobProgress(
+		ctx, common.InsightJobProgressEvent{
+			StepCode: common.InsightJobStepAggregateAlbum,
+			Status:   common.InsightJobStepStatusRunning,
+		},
+	)
 	trackContexts, selectedInsightIDs, totalTracks, err := s.buildAlbumTrackContexts(ctx, detail)
 	if err != nil {
 		return nil, false, err
@@ -347,6 +353,13 @@ func (s *serviceImpl) GetOrCreateAlbumInsight(
 	if len(trackContexts) == 0 {
 		return nil, false, errors.New("当前专辑下暂无可用的曲目音眸分析，请先生成曲目分析")
 	}
+	common.ReportInsightJobProgress(
+		ctx, common.InsightJobProgressEvent{
+			StepCode: common.InsightJobStepAggregateAlbum,
+			Status:   common.InsightJobStepStatusCompleted,
+			Note:     fmt.Sprintf("已聚合 %d/%d 首曲目音眸", len(trackContexts), totalTracks),
+		},
+	)
 
 	feedbackCtx := ""
 	if negativeFeedbacks, fbErr := model.GetNegativeAlbumFeedbacksByLookup(
@@ -389,8 +402,21 @@ func (s *serviceImpl) GetOrCreateAlbumInsight(
 		return nil, false, err
 	}
 
+	common.ReportInsightJobProgress(
+		ctx, common.InsightJobProgressEvent{
+			StepCode: common.InsightJobStepAlbumSynthesis,
+			Status:   common.InsightJobStepStatusRunning,
+		},
+	)
 	llmResp, err := llm.AnalyzeAlbum(ctx, llmReq)
 	if err != nil {
+		common.ReportInsightJobProgress(
+			ctx, common.InsightJobProgressEvent{
+				StepCode: common.InsightJobStepAlbumSynthesis,
+				Status:   common.InsightJobStepStatusFailed,
+				Note:     err.Error(),
+			},
+		)
 		log.Error(
 			ctx,
 			"调用大模型进行专辑分析失败",
@@ -401,7 +427,19 @@ func (s *serviceImpl) GetOrCreateAlbumInsight(
 		)
 		return nil, false, err
 	}
+	common.ReportInsightJobProgress(
+		ctx, common.InsightJobProgressEvent{
+			StepCode: common.InsightJobStepAlbumSynthesis,
+			Status:   common.InsightJobStepStatusCompleted,
+		},
+	)
 
+	common.ReportInsightJobProgress(
+		ctx, common.InsightJobProgressEvent{
+			StepCode: common.InsightJobStepPersistResult,
+			Status:   common.InsightJobStepStatusRunning,
+		},
+	)
 	newInsight := &model.AlbumInsight{
 		AlbumID:           detail.ID,
 		Artist:            detail.Artist,
@@ -427,8 +465,21 @@ func (s *serviceImpl) GetOrCreateAlbumInsight(
 	}
 
 	if err := model.CreateAlbumInsight(ctx, newInsight); err != nil {
+		common.ReportInsightJobProgress(
+			ctx, common.InsightJobProgressEvent{
+				StepCode: common.InsightJobStepPersistResult,
+				Status:   common.InsightJobStepStatusFailed,
+				Note:     err.Error(),
+			},
+		)
 		return nil, false, err
 	}
+	common.ReportInsightJobProgress(
+		ctx, common.InsightJobProgressEvent{
+			StepCode: common.InsightJobStepPersistResult,
+			Status:   common.InsightJobStepStatusCompleted,
+		},
+	)
 
 	insights, err = model.GetAlbumInsightsByLookup(ctx, lookup)
 	if err != nil {
@@ -528,6 +579,12 @@ func (s *serviceImpl) GetOrCreateTrackInsight(
 	}
 
 	// 准备歌词
+	common.ReportInsightJobProgress(
+		ctx, common.InsightJobProgressEvent{
+			StepCode: common.InsightJobStepPrepareTrack,
+			Status:   common.InsightJobStepStatusRunning,
+		},
+	)
 	lyrics, err := s.getOrFetchLyrics(ctx, artist, album, track, trackNumber, discNumber)
 	if err != nil {
 		log.Warn(
@@ -548,6 +605,17 @@ func (s *serviceImpl) GetOrCreateTrackInsight(
 			log.Info(ctx, "检测到历史差评反馈，将注入到分析上下文", zap.String("feedback", feedbackCtx))
 		}
 	}
+	prepareNote := ""
+	if strings.TrimSpace(lyrics) == "" {
+		prepareNote = "未命中歌词，将基于曲目信息分析"
+	}
+	common.ReportInsightJobProgress(
+		ctx, common.InsightJobProgressEvent{
+			StepCode: common.InsightJobStepPrepareTrack,
+			Status:   common.InsightJobStepStatusCompleted,
+			Note:     prepareNote,
+		},
+	)
 
 	// 调用大模型进行翻译与解析
 	llmReq := ai.TrackAnalysisRequest{
@@ -574,8 +642,26 @@ func (s *serviceImpl) GetOrCreateTrackInsight(
 		)
 		return nil, false, err
 	}
+	isMultiStep := usesMultiStepTrackAnalysis(selection.Platform)
+	if !isMultiStep {
+		common.ReportInsightJobProgress(
+			ctx, common.InsightJobProgressEvent{
+				StepCode: common.InsightJobStepSingleStepTrack,
+				Status:   common.InsightJobStepStatusRunning,
+			},
+		)
+	}
 	llmResp, err := llm.AnalyzeTrack(ctx, llmReq)
 	if err != nil {
+		if !isMultiStep {
+			common.ReportInsightJobProgress(
+				ctx, common.InsightJobProgressEvent{
+					StepCode: common.InsightJobStepSingleStepTrack,
+					Status:   common.InsightJobStepStatusFailed,
+					Note:     err.Error(),
+				},
+			)
+		}
 		log.Error(
 			ctx, "调用大模型进行歌词解析失败",
 			zap.String("artist", artist),
@@ -585,8 +671,22 @@ func (s *serviceImpl) GetOrCreateTrackInsight(
 		)
 		return nil, false, err
 	}
+	if !isMultiStep {
+		common.ReportInsightJobProgress(
+			ctx, common.InsightJobProgressEvent{
+				StepCode: common.InsightJobStepSingleStepTrack,
+				Status:   common.InsightJobStepStatusCompleted,
+			},
+		)
+	}
 
 	// 将结果落库
+	common.ReportInsightJobProgress(
+		ctx, common.InsightJobProgressEvent{
+			StepCode: common.InsightJobStepPersistResult,
+			Status:   common.InsightJobStepStatusRunning,
+		},
+	)
 	newInsight := &model.TrackInsight{
 		TrackID:           lookup.TrackID,
 		Artist:            artist,
@@ -609,8 +709,21 @@ func (s *serviceImpl) GetOrCreateTrackInsight(
 	}
 
 	if err := model.CreateTrackInsight(ctx, newInsight); err != nil {
+		common.ReportInsightJobProgress(
+			ctx, common.InsightJobProgressEvent{
+				StepCode: common.InsightJobStepPersistResult,
+				Status:   common.InsightJobStepStatusFailed,
+				Note:     err.Error(),
+			},
+		)
 		return nil, false, err
 	}
+	common.ReportInsightJobProgress(
+		ctx, common.InsightJobProgressEvent{
+			StepCode: common.InsightJobStepPersistResult,
+			Status:   common.InsightJobStepStatusCompleted,
+		},
+	)
 	log.Info(
 		ctx,
 		"歌曲解析已创建并落库",

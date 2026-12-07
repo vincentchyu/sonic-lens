@@ -1,0 +1,207 @@
+import SwiftUI
+import XCTest
+@testable import SoniclensBridgeMac
+
+@MainActor
+final class InsightJobProgressSnapshotTests: XCTestCase {
+    func testImmersiveWideMultiStepProgressCard() throws {
+        let job = Self.makeTrackMultiStepJob()
+        let canvas = ZStack {
+            LinearGradient(
+                colors: [
+                    Color(red: 0.08, green: 0.11, blue: 0.17),
+                    Color(red: 0.05, green: 0.07, blue: 0.12),
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            InsightJobProgressCardView(job: job, style: .immersiveDark, compact: false)
+                .padding(24)
+        }
+
+        let url = try SnapshotRenderer.render(
+            canvas,
+            named: "insight_progress_immersive_wide.png",
+            size: CGSize(width: 520, height: 390),
+            appearance: .dark
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testImmersiveInlineCompactProgressStrip() throws {
+        let job = Self.makeTrackMultiStepJob()
+        let canvas = ZStack {
+            Color(red: 0.07, green: 0.09, blue: 0.14)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("正在重新生成新版本")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.65))
+                InsightJobCompactProgressStrip(job: job, style: .immersiveDark)
+            }
+            .padding(20)
+        }
+
+        let url = try SnapshotRenderer.render(
+            canvas,
+            named: "insight_progress_immersive_inline.png",
+            size: CGSize(width: 480, height: 120),
+            appearance: .dark
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testDetailStandardDarkLongModelAndNote() throws {
+        let job = InsightAnalysisJob(
+            id: "job-snap-detail-dark",
+            targetType: .track,
+            artist: "Don McLean",
+            album: "American Pie",
+            track: "American Pie",
+            trackNumber: 1,
+            discNumber: 1,
+            provider: "omlx",
+            model: "qwen3-next-80b-a3b-thinking-mlx-6bit-long-identifier",
+            providerDisplayName: "OMLX Local Inference Cluster",
+            modelDisplayName: "Qwen3-Next-80B-Thinking-6bit-Long-Display-Name",
+            phase: .running,
+            currentStepCode: "step2_appreciation",
+            currentStep: "分段赏析解读（第 1 次重试中）",
+            currentStepIndex: 3,
+            totalSteps: 5,
+            progress: 47,
+            steps: Self.makeTrackMultiStepJob().steps
+        )
+        let canvas = ZStack {
+            Color(nsColor: .windowBackgroundColor)
+            InsightJobProgressCardView(job: job, style: .standard, compact: false)
+                .padding(20)
+        }
+
+        let url = try SnapshotRenderer.render(
+            canvas,
+            named: "insight_progress_detail_dark.png",
+            size: CGSize(width: 520, height: 390),
+            appearance: .dark
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testDetailStandardLightAlbumFailureState() throws {
+        let job = InsightAnalysisJob(
+            id: "job-snap-album-light",
+            targetType: .album,
+            albumID: 4784,
+            artist: "白象",
+            album: "如意里",
+            track: "",
+            provider: "gemini",
+            model: "gemini-4-neon",
+            providerDisplayName: "Gemini",
+            modelDisplayName: "Gemini 4 Neon",
+            phase: .failed,
+            currentStepCode: "album_synthesis",
+            currentStep: "AI 整专脉络与美学综合失败",
+            currentStepIndex: 2,
+            totalSteps: 3,
+            progress: 45,
+            steps: [
+                InsightAnalysisJobStep(
+                    index: 1,
+                    code: "aggregate_album",
+                    label: "聚合曲目音眸上下文",
+                    status: .completed,
+                    note: "已聚合 12/12 首曲目音眸",
+                    durationMs: 184
+                ),
+                InsightAnalysisJobStep(
+                    index: 2,
+                    code: "album_synthesis",
+                    label: "AI 整专脉络与美学综合",
+                    status: .failed,
+                    note: "Upstream gateway timeout after 30s",
+                    attempt: 2,
+                    durationMs: 30120
+                ),
+                InsightAnalysisJobStep(
+                    index: 3,
+                    code: "persist_result",
+                    label: "保存解析结果",
+                    status: .pending
+                )
+            ],
+            errorMessage: "模型请求超时（Upstream gateway timeout after 30s），请稍后重试。"
+        )
+        let canvas = ZStack {
+            Color(nsColor: .windowBackgroundColor)
+            InsightJobProgressCardView(job: job, style: .standard, compact: true)
+                .padding(20)
+        }
+
+        let url = try SnapshotRenderer.render(
+            canvas,
+            named: "insight_progress_detail_light.png",
+            size: CGSize(width: 460, height: 340),
+            appearance: .light
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    private static func makeTrackMultiStepJob() -> InsightAnalysisJob {
+        InsightAnalysisJob(
+            id: "job-snap-track",
+            targetType: .track,
+            artist: "白象",
+            album: "如意里",
+            track: "洞",
+            trackNumber: 12,
+            discNumber: 1,
+            provider: "gemini",
+            model: "gemini-4-hydrogen",
+            providerDisplayName: "Gemini",
+            modelDisplayName: "Gemini 4 Hydrogen",
+            phase: .running,
+            currentStepCode: "step2_appreciation",
+            currentStep: "分段赏析解读（第 1 次重试中）",
+            currentStepIndex: 3,
+            totalSteps: 5,
+            progress: 47,
+            steps: [
+                InsightAnalysisJobStep(
+                    index: 1,
+                    code: "prepare_track",
+                    label: "准备曲目与歌词",
+                    status: .completed,
+                    durationMs: 1420
+                ),
+                InsightAnalysisJobStep(
+                    index: 2,
+                    code: "step1_translation",
+                    label: "歌词翻译与整理",
+                    status: .skipped,
+                    note: "纯中文歌词，本地格式化完成",
+                    durationMs: 8
+                ),
+                InsightAnalysisJobStep(
+                    index: 3,
+                    code: "step2_appreciation",
+                    label: "分段赏析解读",
+                    status: .running,
+                    note: "第 1 次重试中",
+                    attempt: 1
+                ),
+                InsightAnalysisJobStep(
+                    index: 4,
+                    code: "step3_deep_analysis",
+                    label: "深度综合与元数据",
+                    status: .pending
+                ),
+                InsightAnalysisJobStep(
+                    index: 5,
+                    code: "persist_result",
+                    label: "保存解析结果",
+                    status: .pending
+                )
+            ]
+        )
+    }
+}

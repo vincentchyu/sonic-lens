@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -33,6 +34,13 @@ type InsightJob struct {
 	CoverArtURL           string                    `gorm:"column:cover_art_url;type:varchar(1024)" json:"cover_art_url"`
 	ResultInsightID       *int64                    `gorm:"column:result_insight_id;type:bigint;index:idx_insight_job_result_insight_id" json:"result_insight_id"`
 	ResultAvailable       bool                      `gorm:"column:result_available;type:tinyint(1);not null;default:0" json:"result_available"`
+	CurrentStepCode       common.InsightJobStepCode `gorm:"column:current_step_code;type:varchar(64);not null;default:''" json:"current_step_code"`
+	CurrentStep           string                    `gorm:"column:current_step;type:varchar(255);not null;default:''" json:"current_step"`
+	CurrentStepIndex      int                       `gorm:"column:current_step_index;type:int;not null;default:0" json:"current_step_index"`
+	TotalSteps            int                       `gorm:"column:total_steps;type:int;not null;default:0" json:"total_steps"`
+	Progress              int                       `gorm:"column:progress;type:int;not null;default:0" json:"progress"`
+	StepsJSON             string                    `gorm:"column:steps_json;type:longtext" json:"-"`
+	Steps                 []common.InsightJobStep   `gorm:"-" json:"steps,omitempty"`
 	ErrorMessage          string                    `gorm:"column:error_message;type:text" json:"error_message"`
 	StartedAt             *time.Time                `gorm:"column:started_at;type:timestamp null" json:"started_at"`
 	FinishedAt            *time.Time                `gorm:"column:finished_at;type:timestamp null" json:"finished_at"`
@@ -54,6 +62,48 @@ type InsightJobListQuery struct {
 // TableName 返回音眸任务表名。
 func (InsightJob) TableName() string {
 	return "insight_job"
+}
+
+// MarshalInsightJobSteps 将步骤明细切片序列化为数据库持久化 JSON。
+func MarshalInsightJobSteps(steps []common.InsightJobStep) string {
+	if len(steps) == 0 {
+		return "[]"
+	}
+	raw, err := json.Marshal(steps)
+	if err != nil {
+		return "[]"
+	}
+	return string(raw)
+}
+
+// UnmarshalInsightJobSteps 将数据库中的步骤 JSON 反序列化为结构化切片。
+func UnmarshalInsightJobSteps(raw string) []common.InsightJobStep {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "[]" {
+		return nil
+	}
+	var steps []common.InsightJobStep
+	if err := json.Unmarshal([]byte(trimmed), &steps); err != nil {
+		return nil
+	}
+	return steps
+}
+
+// HydrateSteps 从 StepsJSON 填充对外展示的 Steps 字段。
+func (j *InsightJob) HydrateSteps() {
+	if j == nil {
+		return
+	}
+	if len(j.Steps) > 0 {
+		return
+	}
+	j.Steps = UnmarshalInsightJobSteps(j.StepsJSON)
+}
+
+// AfterFind 在 GORM 查询后自动解析步骤明细，保障各查询入口返回完整步骤进度。
+func (j *InsightJob) AfterFind(_ *gorm.DB) error {
+	j.HydrateSteps()
+	return nil
 }
 
 // BuildTrackInsightJobTargetKey 构建曲目任务唯一键，便于幂等复用同目标任务。
@@ -193,12 +243,34 @@ func CancelInsightJob(ctx context.Context, jobID, reason string) (*InsightJob, e
 	}
 
 	now := time.Now()
+	job.HydrateSteps()
+	cancelNote := strings.TrimSpace(reason)
+	if cancelNote == "" {
+		cancelNote = "任务已取消"
+	}
+	for i := range job.Steps {
+		if job.Steps[i].Status != common.InsightJobStepStatusRunning {
+			continue
+		}
+		job.Steps[i].Status = common.InsightJobStepStatusFailed
+		job.Steps[i].FinishedAt = now.Format(time.RFC3339Nano)
+		job.Steps[i].Note = cancelNote
+		if job.Steps[i].StartedAt != "" {
+			if startedAt, parseErr := time.Parse(time.RFC3339Nano, job.Steps[i].StartedAt); parseErr == nil {
+				job.Steps[i].DurationMs = max(int64(0), now.Sub(startedAt).Milliseconds())
+			}
+		}
+	}
+	stepsJSON := MarshalInsightJobSteps(job.Steps)
+
 	fields := map[string]interface{}{
 		"status":            common.InsightJobPhaseCanceled,
 		"finished_at":       now,
 		"error_message":     strings.TrimSpace(reason),
 		"result_available":  false,
 		"result_insight_id": nil,
+		"current_step":      "任务已取消",
+		"steps_json":        stepsJSON,
 	}
 	if err := UpdateInsightJobFields(ctx, jobID, fields); err != nil {
 		return nil, err
@@ -209,6 +281,8 @@ func CancelInsightJob(ctx context.Context, jobID, reason string) (*InsightJob, e
 	job.ErrorMessage = strings.TrimSpace(reason)
 	job.ResultAvailable = false
 	job.ResultInsightID = nil
+	job.CurrentStep = "任务已取消"
+	job.StepsJSON = stepsJSON
 	job.UpdatedAt = now
 	return job, nil
 }

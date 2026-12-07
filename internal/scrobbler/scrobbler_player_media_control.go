@@ -12,6 +12,7 @@ import (
 var (
 	getMediaControlNowPlayingFn    = exec.GetMediaControlNowPlaying
 	getMediaControlNowPlayingImgFn = exec.GetMediaControlNowPlayingImg
+	controlMediaControlFn          = exec.ControlMediaControl
 )
 
 // MediaControlTrackInfoWrapper 包装 media-control 返回结果以实现 PlayerInfoHandler。
@@ -150,8 +151,14 @@ func (m *MediaControlPlayerController) GetState(ctx context.Context) (string, er
 		markPlayerSpanError(span, err)
 		return "", err
 	}
+	if playing == nil || playing.BundleIdentifier != m.bundleID {
+		return common.PlayerStateStopped, nil
+	}
 	if playing.Playing {
 		return common.PlayerStatePlaying, nil
+	}
+	if strings.TrimSpace(playing.Title) != "" {
+		return common.PlayerStatePaused, nil
 	}
 	return common.PlayerStateStopped, nil
 }
@@ -178,4 +185,50 @@ func (m *MediaControlPlayerController) SetFavorite(ctx context.Context) error {
 
 func (m *MediaControlPlayerController) IsFavorite(ctx context.Context) bool {
 	return false
+}
+
+// Play 恢复系统 MediaRemote 焦点下目标播放器的播放。
+func (m *MediaControlPlayerController) Play(ctx context.Context) error {
+	return m.controlWithFocusGuard(ctx, exec.MediaControlPlay)
+}
+
+// Pause 暂停系统 MediaRemote 焦点下目标播放器的播放。
+func (m *MediaControlPlayerController) Pause(ctx context.Context) error {
+	return m.controlWithFocusGuard(ctx, exec.MediaControlPause)
+}
+
+// TogglePlayPause 切换系统 MediaRemote 焦点下目标播放器的播放/暂停状态。
+func (m *MediaControlPlayerController) TogglePlayPause(ctx context.Context) error {
+	return m.controlWithFocusGuard(ctx, exec.MediaControlTogglePlayPause)
+}
+
+func (m *MediaControlPlayerController) controlWithFocusGuard(ctx context.Context, command string) error {
+	spanCtx, span := startPlayerControllerSpan(ctx, m.source, "control_"+command)
+	defer span.End()
+
+	playing, err := getMediaControlNowPlayingFn(spanCtx)
+	if err != nil {
+		markPlayerSpanError(span, err)
+		return err
+	}
+	if playing == nil || playing.BundleIdentifier != m.bundleID {
+		activeBundle := ""
+		if playing != nil {
+			activeBundle = strings.TrimSpace(playing.BundleIdentifier)
+		}
+		controlErr := &common.PlaybackControlError{
+			Reason:         common.PlaybackControlFailureFocusMismatch,
+			Source:         m.source,
+			ActiveBundleID: activeBundle,
+			Message:        fmt.Sprintf("当前系统媒体焦点已切换，无法远程控制 %s", m.source),
+		}
+		markPlayerSpanError(span, controlErr)
+		return controlErr
+	}
+
+	if err := controlMediaControlFn(spanCtx, command); err != nil {
+		markPlayerSpanError(span, err)
+		return err
+	}
+	return nil
 }

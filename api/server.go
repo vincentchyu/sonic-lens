@@ -668,21 +668,36 @@ func setupRouter(name string) *gin.Engine {
 	r.GET(
 		"/api/pending-albums", func(c *gin.Context) {
 			limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
-			if limit > 200 {
-				limit = 200
+			if limit <= 0 {
+				limit = 50
 			}
+			limit = min(limit, 200)
+			offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0"))
+			offset = max(offset, 0)
 			filter := c.Query("filter")
-			groups, err := pendingAlbumService.GetPendingAlbumGroupsWithOptions(
+			keyword := c.Query("keyword")
+			sort := c.Query("sort")
+			groups, total, err := pendingAlbumService.GetPendingAlbumGroupsPageWithOptions(
 				c.Request.Context(), model.PendingAlbumGroupQueryOptions{
-					Limit:  limit,
-					Filter: filter,
+					Limit:   limit,
+					Offset:  offset,
+					Filter:  filter,
+					Keyword: keyword,
+					Sort:    sort,
 				},
 			)
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 				return
 			}
-			c.JSON(http.StatusOK, gin.H{"groups": groups})
+			c.JSON(
+				http.StatusOK, gin.H{
+					"groups": groups,
+					"total":  total,
+					"limit":  limit,
+					"offset": offset,
+				},
+			)
 		},
 	)
 
@@ -2263,6 +2278,7 @@ func setupRouter(name string) *gin.Engine {
 	)
 
 	registerMobileScrobblerRoutes(r, trackService)
+	registerPlayerControlRoutes(r, scrobbler.ControlPlayback)
 
 	// WebSocket endpoint
 	r.GET(
@@ -2274,8 +2290,13 @@ func setupRouter(name string) *gin.Engine {
 				return
 			}
 
-			// 添加连接到连接池
+			// 添加连接到连接池并推送权威首帧快照（播放/暂停/空闲停止对账）
 			websocket.AddClient(conn)
+			websocket.SendToClient(
+				c.Request.Context(),
+				conn,
+				resolveInitialWebSocketPlaybackSnapshot(scrobbler.GetCurrentPlaybackSnapshot()),
+			)
 
 			// 启动goroutine处理WebSocket消息
 			telemetry.GoOnlySafe(
@@ -3191,6 +3212,17 @@ func registerMobileScrobblerRoutes(r gin.IRoutes, trackService mobileScrobbleRou
 			)
 		},
 	)
+}
+
+// resolveInitialWebSocketPlaybackSnapshot 构造 WebSocket 建连后的权威首帧播放快照。
+// 客户端对显式 paused 状态免疫静默超时，当服务端处于空闲态时必须下发 stop 首帧完成重连对账。
+func resolveInitialWebSocketPlaybackSnapshot(snap *websocket.WsInfo) *websocket.WsInfo {
+	if snap != nil {
+		return snap
+	}
+	return &websocket.WsInfo{
+		Type: "stop",
+	}
 }
 
 // FillInTrendCycle 生成截至今天的最近 rangeDays 天日期列表（含今天，按日期升序，共 rangeDays 天）

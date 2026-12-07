@@ -20,12 +20,28 @@ struct MacNowPlayingInsightActionState: Equatable {
     let statusMessage: String?
     let activeModelLabel: String?
     let isEnabled: Bool
+    let activeJob: InsightAnalysisJob?
+
+    init(
+        generationState: InsightGenerationState,
+        statusMessage: String?,
+        activeModelLabel: String?,
+        isEnabled: Bool,
+        activeJob: InsightAnalysisJob? = nil
+    ) {
+        self.generationState = generationState
+        self.statusMessage = statusMessage
+        self.activeModelLabel = activeModelLabel
+        self.isEnabled = isEnabled
+        self.activeJob = activeJob
+    }
 
     static let idle = MacNowPlayingInsightActionState(
         generationState: .idle,
         statusMessage: nil,
         activeModelLabel: nil,
-        isEnabled: false
+        isEnabled: false,
+        activeJob: nil
     )
 
     var isBusy: Bool {
@@ -55,6 +71,8 @@ struct NowPlayingView: View {
     @State private var isTopBarHovered = false
     @State private var topBarHeight: CGFloat = 0
     @State private var favoriteNoticeDismissTask: Task<Void, Never>?
+    @State private var playbackControlNotice: String?
+    @State private var playbackControlNoticeTask: Task<Void, Never>?
     @State private var displayNowPlaying: NowPlaying
 
     let nowPlaying: NowPlaying
@@ -78,7 +96,16 @@ struct NowPlayingView: View {
                     viewModel.syncProgress(
                         position: position,
                         positionMs: positionMs,
-                        receivedAt: receivedAt
+                        receivedAt: receivedAt,
+                        isPaused: playbackStore.nowPlaying?.isPaused ?? false
+                    )
+                },
+                onSyncPlayback: { position, positionMs, receivedAt, isPaused in
+                    viewModel.syncProgress(
+                        position: position,
+                        positionMs: positionMs,
+                        receivedAt: receivedAt,
+                        isPaused: isPaused
                     )
                 },
                 onDisplayChange: { updated in
@@ -150,6 +177,8 @@ struct NowPlayingView: View {
             viewModel.stopProgress()
             favoriteNoticeDismissTask?.cancel()
             favoriteNoticeDismissTask = nil
+            playbackControlNoticeTask?.cancel()
+            playbackControlNoticeTask = nil
         }
         .onAppear {
             animate = true
@@ -229,7 +258,7 @@ struct NowPlayingView: View {
 
     private var insightJobTaskToken: String {
         guard let job = matchingInsightJob else { return "none::\(trackIdentity)" }
-        return "\(trackIdentity)::\(job.id)::\(job.phase.rawValue)::\(job.updatedAt ?? "")"
+        return "\(trackIdentity)::\(job.progressSyncToken)"
     }
 
     private var insightActionState: MacNowPlayingInsightActionState {
@@ -237,7 +266,8 @@ struct NowPlayingView: View {
             generationState: viewModel.insightGenerationState,
             statusMessage: viewModel.generationStatusMessage,
             activeModelLabel: viewModel.activeInsightModelLabel,
-            isEnabled: store.currentServer != nil
+            isEnabled: store.currentServer != nil,
+            activeJob: viewModel.activeInsightJob
         )
     }
 
@@ -342,7 +372,8 @@ struct NowPlayingView: View {
         viewModel.startProgress(
             position: active.position,
             positionMs: active.positionMs,
-            receivedAt: active.receivedAt
+            receivedAt: active.receivedAt,
+            isPaused: active.isPaused
         )
         await Task.yield()
 
@@ -388,6 +419,26 @@ struct NowPlayingView: View {
         #else
         isWindowFullscreen = false
         #endif
+    }
+
+    private func togglePlaybackFromTopBar() {
+        isChromeDimmed = false
+        Task { @MainActor in
+            let outcome = await store.controlPlayback(action: .togglePlayPause)
+            if case .failed(let message) = outcome {
+                playbackControlNoticeTask?.cancel()
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    playbackControlNotice = message
+                }
+                playbackControlNoticeTask = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 2_800_000_000)
+                    guard !Task.isCancelled else { return }
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        playbackControlNotice = nil
+                    }
+                }
+            }
+        }
     }
 
     private func handleFavoriteActionStateChange(_ state: FavoriteActionState) {
@@ -518,9 +569,13 @@ struct NowPlayingView: View {
                 isInsightPaneExpanded: insightExpandBinding,
                 hidesLeadingTitle: metrics.hidesLeadingTitle,
                 statusBannerText: viewModel.playbackState.bannerText,
+                isPaused: viewModel.playbackState.isPaused,
+                isPlaybackControlLoading: playbackStore.isPlaybackControlInFlight,
+                playbackControlNotice: playbackControlNotice,
                 leftColumnWidth: metrics.leftColumnWidth,
                 columnSpacing: metrics.columnSpacing,
                 primaryContentLeadingInset: primaryContentLeadingInset,
+                onTogglePlayPause: togglePlaybackFromTopBar,
                 onFavorite: {
                     Task {
                         await store.favoriteActiveNowPlaying()
@@ -725,6 +780,7 @@ struct NowPlayingDisplaySnapshot: Equatable {
     let trackNumber: Int?
     let discNumber: Int?
     let genre: String?
+    let isPaused: Bool
 
     init(nowPlaying: NowPlaying) {
         self.artist = nowPlaying.artist
@@ -738,6 +794,7 @@ struct NowPlayingDisplaySnapshot: Equatable {
         self.trackNumber = nowPlaying.trackNumber
         self.discNumber = nowPlaying.discNumber
         self.genre = nowPlaying.genre
+        self.isPaused = nowPlaying.isPaused
     }
 }
 
@@ -747,6 +804,7 @@ struct NowPlayingPlaybackSyncBridge: View {
 
     let fallbackReceivedAt: Date
     let onSyncProgress: (Int?, Int?, Date) -> Void
+    var onSyncPlayback: ((Int?, Int?, Date, Bool) -> Void)? = nil
     let onDisplayChange: (NowPlaying) -> Void
     let onClose: (() -> Void)?
 
@@ -764,11 +822,12 @@ struct NowPlayingPlaybackSyncBridge: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
             .onChange(of: playbackSyncToken) { _, token in
-                onSyncProgress(
-                    token.position,
-                    token.positionMs,
-                    token.receivedAt ?? fallbackReceivedAt
-                )
+                let resolvedDate = token.receivedAt ?? fallbackReceivedAt
+                if let onSyncPlayback {
+                    onSyncPlayback(token.position, token.positionMs, resolvedDate, token.isPaused)
+                } else {
+                    onSyncProgress(token.position, token.positionMs, resolvedDate)
+                }
             }
             .onChange(of: displaySnapshot) { _, newSnapshot in
                 guard newSnapshot != nil, let updated = playbackStore.nowPlaying else { return }
@@ -947,9 +1006,13 @@ struct NowPlayingTopBar: View {
     @Binding var isInsightPaneExpanded: Bool
     var hidesLeadingTitle: Bool = false
     let statusBannerText: String?
+    var isPaused: Bool = false
+    var isPlaybackControlLoading: Bool = false
+    var playbackControlNotice: String? = nil
     var leftColumnWidth: CGFloat = 370
     var columnSpacing: CGFloat = 48
     var primaryContentLeadingInset: CGFloat = LyricsPresentationStyle.immersiveMain.horizontalPadding
+    var onTogglePlayPause: (() -> Void)? = nil
     let onFavorite: () -> Void
     let onClose: () -> Void
 
@@ -966,9 +1029,13 @@ struct NowPlayingTopBar: View {
         isInsightPaneExpanded: Binding<Bool> = .constant(false),
         hidesLeadingTitle: Bool = false,
         statusBannerText: String?,
+        isPaused: Bool = false,
+        isPlaybackControlLoading: Bool = false,
+        playbackControlNotice: String? = nil,
         leftColumnWidth: CGFloat = 370,
         columnSpacing: CGFloat = 48,
         primaryContentLeadingInset: CGFloat = LyricsPresentationStyle.immersiveMain.horizontalPadding,
+        onTogglePlayPause: (() -> Void)? = nil,
         onFavorite: @escaping () -> Void,
         onClose: @escaping () -> Void
     ) {
@@ -984,9 +1051,13 @@ struct NowPlayingTopBar: View {
         _isInsightPaneExpanded = isInsightPaneExpanded
         self.hidesLeadingTitle = hidesLeadingTitle
         self.statusBannerText = statusBannerText
+        self.isPaused = isPaused
+        self.isPlaybackControlLoading = isPlaybackControlLoading
+        self.playbackControlNotice = playbackControlNotice
         self.leftColumnWidth = leftColumnWidth
         self.columnSpacing = columnSpacing
         self.primaryContentLeadingInset = primaryContentLeadingInset
+        self.onTogglePlayPause = onTogglePlayPause
         self.onFavorite = onFavorite
         self.onClose = onClose
     }
@@ -1081,6 +1152,14 @@ struct NowPlayingTopBar: View {
                             .accessibilityIdentifier(UIAccessibilityID.nowPlayingFollowButton)
                         }
 
+                        if let onTogglePlayPause {
+                            NowPlayingPlayPauseButton(
+                                isPaused: isPaused,
+                                isLoading: isPlaybackControlLoading,
+                                action: onTogglePlayPause
+                            )
+                        }
+
                         NowPlayingFavoriteButton(
                             status: favoriteStatus,
                             isLoading: favoriteActionLoading,
@@ -1115,6 +1194,13 @@ struct NowPlayingTopBar: View {
                     tone: favoriteActionNotice.style == .success ? .success : .failure,
                     title: favoriteActionNotice.style == .success ? "收藏成功" : "收藏失败",
                     message: favoriteActionNotice.message
+                )
+                .transition(.move(edge: .top).combined(with: .opacity).combined(with: .scale(scale: 0.96)))
+            } else if let playbackControlNotice {
+                MacFavoriteActionToast(
+                    tone: .failure,
+                    title: "播放控制提示",
+                    message: playbackControlNotice
                 )
                 .transition(.move(edge: .top).combined(with: .opacity).combined(with: .scale(scale: 0.96)))
             }
@@ -1575,18 +1661,22 @@ private struct MacNowPlayingInsightInlineStatusBanner: View {
 
     var body: some View {
         if actionState.generationState == .generating {
-            HStack(spacing: 8) {
-                ProgressView()
-                    .controlSize(.mini)
-                    .tint(.white.opacity(0.82))
+            if let activeJob = actionState.activeJob, activeJob.progressSummary.hasStructuredProgress {
+                InsightJobCompactProgressStrip(job: activeJob, style: .immersiveDark)
+            } else {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(.white.opacity(0.82))
 
-                Text(statusText)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.76))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                    Text(statusText)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.76))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .padding(.vertical, 3)
             }
-            .padding(.vertical, 3)
         } else if actionState.generationState == .error,
                   let message = actionState.statusMessage?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !message.isEmpty {
@@ -1621,27 +1711,31 @@ private struct MacNowPlayingInsightEmptyActionView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 14 : 18) {
             if actionState.generationState == .generating {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(.white.opacity(0.9))
+                if let activeJob = actionState.activeJob, activeJob.progressSummary.hasStructuredProgress {
+                    InsightJobProgressCardView(job: activeJob, style: .immersiveDark, compact: compact)
+                } else {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(.white.opacity(0.9))
 
-                    Text("音眸生成中")
-                        .font(.system(size: compact ? 11.5 : 12.5, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.72))
-                }
+                        Text("音眸生成中")
+                            .font(.system(size: compact ? 11.5 : 12.5, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.72))
+                    }
 
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(actionState.activeModelLabel ?? "正在构建曲目洞察")
-                        .font(.system(size: compact ? 17 : 22, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.96))
-                        .fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(actionState.activeModelLabel ?? "正在构建曲目洞察")
+                            .font(.system(size: compact ? 17 : 22, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.96))
+                            .fixedSize(horizontal: false, vertical: true)
 
-                    Text(actionState.statusMessage ?? "正在后台生成音眸，可先切回歌词继续聆听，完成后将自动呈现。")
-                        .font(.system(size: compact ? 13 : 14.5, weight: .regular))
-                        .foregroundStyle(.white.opacity(0.64))
-                        .lineSpacing(4)
-                        .fixedSize(horizontal: false, vertical: true)
+                        Text(actionState.statusMessage ?? "正在后台生成音眸，可先切回歌词继续聆听，完成后将自动呈现。")
+                            .font(.system(size: compact ? 13 : 14.5, weight: .regular))
+                            .foregroundStyle(.white.opacity(0.64))
+                            .lineSpacing(4)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             } else {
                 HStack(spacing: 6) {
@@ -2187,6 +2281,50 @@ struct CapsuleBadge: View {
                 Capsule(style: .continuous)
                     .stroke(.white.opacity(0.26), lineWidth: 1)
             )
+    }
+}
+
+struct NowPlayingPlayPauseButton: View {
+    @Environment(\.sonicPerformanceModeEnabled) private var performanceModeEnabled
+    let isPaused: Bool
+    let isLoading: Bool
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Group {
+                if isLoading {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(.white.opacity(0.92))
+                } else {
+                    Image(systemName: isPaused ? "play.fill" : "pause.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.94))
+                        .offset(x: isPaused ? 1 : 0)
+                }
+            }
+            .frame(width: 34, height: 34)
+            .sonicLiquidGlassCapsule(
+                tint: isPaused ? .blue : nil,
+                isActive: isPaused || isHovered,
+                performanceModeEnabled: performanceModeEnabled
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .buttonStyle(PressableButtonStyle())
+        .contentShape(Capsule())
+        .disabled(isLoading)
+        .onHover { hovering in
+            withAnimation(.easeInOut(duration: 0.12)) {
+                isHovered = hovering
+            }
+        }
+        .accessibilityIdentifier(UIAccessibilityID.nowPlayingPlayPauseButton)
+        .accessibilityLabel(isPaused ? "继续播放" : "暂停播放")
+        .help(isPaused ? "继续播放（空格）" : "暂停播放（空格）")
     }
 }
 

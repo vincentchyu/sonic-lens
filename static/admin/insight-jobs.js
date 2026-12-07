@@ -129,13 +129,194 @@ async function loadInsightList() {
         return '<span class="queue-badge queue-badge-track">曲目</span>';
     }
 
+    const STEP_STATUS_TEXT_MAP = {
+        pending: "待执行",
+        running: "进行中",
+        completed: "已完成",
+        skipped: "已跳过",
+        degraded: "已降级",
+        failed: "失败"
+    };
+
+    function formatStepDurationMs(durationMs) {
+        const ms = Number(durationMs || 0);
+        if (!Number.isFinite(ms) || ms <= 0) return "";
+        if (ms < 1000) return `${Math.round(ms)}ms`;
+        return `${(ms / 1000).toFixed(1)}s`;
+    }
+
+    function deriveInsightJobProgressMeta(job) {
+        const status = normalizeInsightJobStatus(job?.status);
+        const steps = Array.isArray(job?.steps) ? job.steps : [];
+        const totalSteps = Number(job?.total_steps || steps.length || 0);
+        let currentIndex = Number(job?.current_step_index || 0);
+        if (currentIndex <= 0 && steps.length > 0) {
+            const activeStep = steps.find((s) => s.status === "running") || steps.find((s) => s.status === "failed");
+            if (activeStep) {
+                currentIndex = Number(activeStep.index || 0);
+            } else {
+                const doneCount = steps.filter((s) => s.status === "completed" || s.status === "skipped" || s.status === "degraded").length;
+                currentIndex = doneCount;
+            }
+        }
+        let percent = Number(job?.progress || 0);
+        if (status === "completed") {
+            percent = 100;
+            if (totalSteps > 0) currentIndex = totalSteps;
+        } else if (!Number.isFinite(percent) || percent < 0) {
+            percent = 0;
+        } else if (percent > 100) {
+            percent = 100;
+        }
+
+        const doneSteps = steps.filter((s) => s.status === "completed" || s.status === "skipped" || s.status === "degraded").length;
+        const remainingSteps = totalSteps > 0
+            ? Math.max(0, totalSteps - (status === "completed" ? totalSteps : doneSteps))
+            : 0;
+
+        let remainingText = "";
+        if (status === "completed") {
+            remainingText = "已全部完成";
+        } else if (status === "failed") {
+            remainingText = totalSteps > 0 ? `停在第 ${Math.max(1, currentIndex)}/${totalSteps} 步` : "执行中断";
+        } else if (status === "canceled") {
+            remainingText = "已取消";
+        } else if (totalSteps > 0) {
+            if (remainingSteps === 0) {
+                remainingText = "即将完成";
+            } else if (remainingSteps === 1) {
+                remainingText = "最后 1 步";
+            } else {
+                remainingText = `还剩 ${remainingSteps} 步`;
+            }
+        }
+
+        const stepRatioText = totalSteps > 0
+            ? (status === "completed" ? `${totalSteps}/${totalSteps}` : `${Math.min(totalSteps, Math.max(currentIndex, status === "queued" ? 0 : 1))}/${totalSteps}`)
+            : "";
+
+        const currentStepLabel = job?.current_step
+            || (status === "queued" ? "等待任务调度" : status === "completed" ? "解析完成" : "正在执行分析");
+
+        return {
+            status,
+            steps,
+            totalSteps,
+            currentIndex,
+            doneSteps,
+            remainingSteps,
+            percent: Math.round(percent),
+            stepRatioText,
+            remainingText,
+            currentStepLabel
+        };
+    }
+    window.deriveInsightJobProgressMeta = deriveInsightJobProgressMeta;
+
+    function renderInsightJobStepPills(job) {
+        const meta = deriveInsightJobProgressMeta(job);
+        if (!meta.steps.length) return "";
+        const pills = meta.steps.map((step) => {
+            const st = String(step.status || "pending").toLowerCase();
+            const title = `${step.index || ""}. ${step.label || step.code || ""}${step.note ? " · " + step.note : ""}`;
+            return `
+                <span class="ai-step-pill" data-step-status="${escapeHtmlText(st)}" title="${escapeHtmlText(title)}">
+                    <span class="ai-step-pill-dot"></span>
+                    <span>${escapeHtmlText(step.label || step.code || "")}</span>
+                </span>
+            `;
+        }).join("");
+        return `<div class="ai-step-pills">${pills}</div>`;
+    }
+    window.renderInsightJobStepPills = renderInsightJobStepPills;
+
+    function renderInsightJobMiniProgress(job) {
+        const meta = deriveInsightJobProgressMeta(job);
+        if (!meta.totalSteps && meta.percent <= 0 && meta.status === "queued") {
+            return "";
+        }
+        const tone = meta.status === "failed"
+            ? "failed"
+            : meta.status === "completed"
+                ? "completed"
+                : meta.status === "canceled"
+                    ? "canceled"
+                    : "running";
+        const summaryParts = [];
+        if (meta.stepRatioText) summaryParts.push(`第 ${meta.stepRatioText} 步`);
+        if (meta.currentStepLabel) summaryParts.push(meta.currentStepLabel);
+        if (meta.remainingText && meta.status === "running") summaryParts.push(meta.remainingText);
+        return `
+            <div class="queue-progress-wrap">
+                <div class="queue-progress-head">
+                    <span class="queue-progress-label" title="${escapeHtmlText(summaryParts.join(" · "))}">${escapeHtmlText(summaryParts.join(" · "))}</span>
+                    <span class="queue-progress-pct">${meta.percent}%</span>
+                </div>
+                <div class="queue-progress-bar">
+                    <div class="queue-progress-fill" data-tone="${tone}" style="width: ${meta.percent}%;"></div>
+                </div>
+            </div>
+        `;
+    }
+
+    function renderInsightJobStepsStepper(job) {
+        const meta = deriveInsightJobProgressMeta(job);
+        if (!meta.steps.length) {
+            return '<div class="queue-empty">历史任务无细粒度步骤明细</div>';
+        }
+        const rows = meta.steps.map((step) => {
+            const st = String(step.status || "pending").toLowerCase();
+            const statusText = STEP_STATUS_TEXT_MAP[st] || st;
+            const durationText = formatStepDurationMs(step.duration_ms);
+            const attemptText = Number(step.attempt || 0) > 0 ? `重试 ${step.attempt} 次` : "";
+            const subParts = [step.note, attemptText, durationText].filter(Boolean);
+            return `
+                <div class="queue-step-item" data-step-status="${escapeHtmlText(st)}">
+                    <div class="queue-step-index">${Number(step.index || 0)}</div>
+                    <div class="queue-step-body">
+                        <div class="queue-step-top">
+                            <span class="queue-step-title">${escapeHtmlText(step.label || step.code || "-")}</span>
+                            <span class="queue-step-badge" data-step-status="${escapeHtmlText(st)}">${escapeHtmlText(statusText)}</span>
+                        </div>
+                        ${subParts.length ? `<div class="queue-step-note">${escapeHtmlText(subParts.join(" · "))}</div>` : ""}
+                    </div>
+                </div>
+            `;
+        }).join("");
+        return `
+            <div class="queue-stepper-summary">
+                ${renderInsightJobMiniProgress(job)}
+            </div>
+            <div class="queue-stepper">${rows}</div>
+        `;
+    }
+
     function mergeInsightJobSnapshot(job) {
         if (!job || !job.id) return job;
-        return {
+        const prev = {
             ...(insightJobListCache[job.id] || {}),
-            ...(currentInsightJobDetail && currentInsightJobDetail.id === job.id ? currentInsightJobDetail : {}),
+            ...(currentInsightJobDetail && currentInsightJobDetail.id === job.id ? currentInsightJobDetail : {})
+        };
+        const merged = {
+            ...prev,
             ...job
         };
+        const prevTerminal = ["completed", "failed", "canceled"].includes(normalizeInsightJobStatus(prev.status));
+        const nextTerminal = ["completed", "failed", "canceled"].includes(normalizeInsightJobStatus(job.status));
+        if (prevTerminal && !nextTerminal) {
+            return prev;
+        }
+        if (!nextTerminal && Number(prev.progress || 0) > Number(job.progress || 0)) {
+            merged.progress = prev.progress;
+            merged.current_step = prev.current_step || merged.current_step;
+            merged.current_step_code = prev.current_step_code || merged.current_step_code;
+            merged.current_step_index = prev.current_step_index || merged.current_step_index;
+            merged.total_steps = prev.total_steps || merged.total_steps;
+        }
+        if ((!Array.isArray(job.steps) || job.steps.length === 0) && Array.isArray(prev.steps) && prev.steps.length > 0) {
+            merged.steps = prev.steps;
+        }
+        return merged;
     }
 
     function getInsightJobDetailStateKey(jobID, target) {
@@ -532,6 +713,9 @@ async function loadInsightList() {
             const secondary = normalizeInsightJobStatus(job.status) === "running"
                 ? `执行 ${metrics.runDurationText}`
                 : `最近更新 ${formatJobDateTime(job.updated_at)}`;
+            const progressHtml = normalizeInsightJobStatus(job.status) === "running"
+                ? renderInsightJobMiniProgress(job)
+                : "";
             return `
                 <div class="queue-priority-item">
                     <div class="queue-priority-meta">
@@ -541,6 +725,7 @@ async function loadInsightList() {
                         </div>
                         <div class="queue-priority-title" title="${escapeHtmlText(subject.title)}">${escapeHtmlText(subject.title)}</div>
                         <div class="queue-priority-subtitle" title="${escapeHtmlText(subject.subtitle)}">${escapeHtmlText(subject.subtitle)} · ${escapeHtmlText(secondary)}</div>
+                        ${progressHtml}
                     </div>
                     <div class="queue-priority-actions">
                         <button class="queue-btn" onclick="showInsightJobDetails('${esc(job.id)}')">详情</button>
@@ -634,6 +819,7 @@ async function loadInsightList() {
                     <div class="queue-row-meta">
                         ${job.error_message ? `<span style="color: var(--queue-failed);" title="${escapeHtmlText(job.error_message)}">错误已记录</span>` : '<span>无异常</span>'}
                     </div>
+                    ${renderInsightJobMiniProgress(job)}
                 </div>
                 <div class="queue-meta-block">
                     <div class="queue-meta-strong">${model}</div>
@@ -931,6 +1117,11 @@ async function loadInsightList() {
                         ${hasResult ? `<button class="queue-btn queue-btn-primary" onclick="openInsightJobResult('${esc(job.id)}')">查看结果</button>` : ""}
                         ${includeClose ? `<button class="queue-btn" onclick="hideModal('insightJobModal')">关闭</button>` : ""}
                     </div>
+                </div>
+
+                <div class="queue-section">
+                    <div class="queue-section-title">执行步骤进度</div>
+                    ${renderInsightJobStepsStepper(job)}
                 </div>
 
                 <div class="queue-section">

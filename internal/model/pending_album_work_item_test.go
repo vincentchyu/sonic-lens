@@ -395,3 +395,175 @@ func TestGetPendingAlbumGroupsWithOptions_Filter(t *testing.T) {
 	require.Equal(t, "Album01", createdGroups[0].Album)
 	require.Equal(t, "Album02", createdGroups[1].Album)
 }
+
+func TestGetPendingAlbumGroupsPageWithOptions_DeduplicationAndKeywordSearch(t *testing.T) {
+	db := newTrackResolutionTestDB(t, "pending_album_dedup_search")
+	ctx := t.Context()
+
+	now := time.Date(2026, 12, 5, 22, 0, 0, 0, time.UTC)
+
+	// 同一专辑下有繁简曲名与跨表事件（播放流水 + 收藏事件），应严格聚合为 1 个分组且曲名去重
+	require.NoError(t, db.Create(&TrackPlayRecord{
+		ID:          101,
+		Artist:      "白象",
+		AlbumArtist: "白象",
+		Album:       "如意里",
+		Track:       "午夜飛行",
+		Source:      "Apple Music",
+		PlayTime:    now.Add(-20 * time.Minute),
+	}).Error)
+	require.NoError(t, db.Create(&TrackPlayRecord{
+		ID:          102,
+		Artist:      "白象",
+		AlbumArtist: "白象",
+		Album:       "如意里",
+		Track:       "午夜飞行",
+		Source:      "Apple Music",
+		PlayTime:    now.Add(-10 * time.Minute),
+	}).Error)
+	require.NoError(t, db.Create(&TrackPlayRecord{
+		ID:          103,
+		Artist:      "白象",
+		AlbumArtist: "白象",
+		Album:       "如意里",
+		Track:       "洞",
+		Source:      "Last.fm",
+		PlayTime:    now,
+	}).Error)
+	require.NoError(t, db.Create(&TrackFavoriteEvent{
+		ID:               201,
+		Source:           TrackFavoriteEventSourceAppleMusic,
+		Artist:           "白象",
+		AlbumArtist:      "白象",
+		Album:            "如意里",
+		Track:            "洞",
+		ProviderFavorite: true,
+		ResolutionStatus: TrackFavoriteEventResolutionUnresolved,
+		CreatedAt:        now.Add(time.Minute),
+	}).Error)
+
+	// 其他高赞干扰专辑
+	require.NoError(t, db.Create(&TrackFavoriteEvent{
+		ID:               202,
+		Source:           TrackFavoriteEventSourceAppleMusic,
+		Artist:           "OtherArtist",
+		AlbumArtist:      "OtherArtist",
+		Album:            "OtherAlbum",
+		Track:            "OtherTrack1",
+		ProviderFavorite: true,
+		ResolutionStatus: TrackFavoriteEventResolutionPending,
+		CreatedAt:        now.Add(-time.Hour),
+	}).Error)
+	require.NoError(t, db.Create(&TrackFavoriteEvent{
+		ID:               203,
+		Source:           TrackFavoriteEventSourceLastFm,
+		Artist:           "OtherArtist",
+		AlbumArtist:      "OtherArtist",
+		Album:            "OtherAlbum",
+		Track:            "OtherTrack2",
+		ProviderFavorite: true,
+		ResolutionStatus: TrackFavoriteEventResolutionPending,
+		CreatedAt:        now.Add(-time.Hour),
+	}).Error)
+
+	// 1. 用简体关键词搜索“午夜飞行”，只应命中 1 个完整专辑分组，且保留全部 3 条流水、1 条赞与去重后的 2 个曲名
+	groups, total, err := GetPendingAlbumGroupsPageWithOptions(ctx, PendingAlbumGroupQueryOptions{
+		Keyword: "午夜飞行",
+		Limit:   10,
+		Offset:  0,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), total)
+	require.Len(t, groups, 1)
+	require.Equal(t, "白象||如意里||", groups[0].IdentityKey)
+	require.Equal(t, 3, groups[0].PlayRecordCount)
+	require.Equal(t, 1, groups[0].FavoriteEventCount)
+	require.Len(t, groups[0].TrackNames, 2, "同专内繁简异体曲名应去重为 2 个")
+	require.Equal(t, []string{"Apple Music", "Last.fm"}, groups[0].Sources)
+
+	// 2. 用专辑名搜索也应返回完全一致的 1 个分组
+	byAlbum, albumTotal, err := GetPendingAlbumGroupsPageWithOptions(ctx, PendingAlbumGroupQueryOptions{
+		Keyword: "如意",
+		Limit:   10,
+		Offset:  0,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), albumTotal)
+	require.Len(t, byAlbum, 1)
+	require.Equal(t, groups[0].IdentityKey, byAlbum[0].IdentityKey)
+}
+
+func TestGetPendingAlbumGroupsPageWithOptions_SortAndPaginationNoDuplicates(t *testing.T) {
+	db := newTrackResolutionTestDB(t, "pending_album_sort_page")
+	ctx := t.Context()
+
+	now := time.Date(2026, 12, 5, 22, 0, 0, 0, time.UTC)
+
+	// AlbumA: 2 favs, 1 play, 最新活跃 -3h
+	require.NoError(t, db.Create(&TrackPlayRecord{ID: 1, Artist: "A", AlbumArtist: "A", Album: "AlbumA", Track: "T1", PlayTime: now.Add(-3 * time.Hour)}).Error)
+	require.NoError(t, db.Create(&TrackFavoriteEvent{ID: 1, Artist: "A", AlbumArtist: "A", Album: "AlbumA", Track: "T1", ResolutionStatus: TrackFavoriteEventResolutionPending, CreatedAt: now.Add(-3 * time.Hour)}).Error)
+	require.NoError(t, db.Create(&TrackFavoriteEvent{ID: 2, Artist: "A", AlbumArtist: "A", Album: "AlbumA", Track: "T2", ResolutionStatus: TrackFavoriteEventResolutionPending, CreatedAt: now.Add(-3 * time.Hour)}).Error)
+
+	// AlbumB: 0 favs, 4 plays, 最新活跃 -2h
+	for i := int64(2); i <= 5; i++ {
+		require.NoError(t, db.Create(&TrackPlayRecord{
+			ID: i, Artist: "B", AlbumArtist: "B", Album: "AlbumB", Track: fmt.Sprintf("T%d", i),
+			PlayTime: now.Add(-2 * time.Hour).Add(-time.Duration(i) * time.Minute),
+		}).Error)
+	}
+
+	// AlbumC: 1 fav, 2 plays, 最新活跃 -10m
+	require.NoError(t, db.Create(&TrackPlayRecord{ID: 6, Artist: "C", AlbumArtist: "C", Album: "AlbumC", Track: "T1", PlayTime: now.Add(-20 * time.Minute)}).Error)
+	require.NoError(t, db.Create(&TrackPlayRecord{ID: 7, Artist: "C", AlbumArtist: "C", Album: "AlbumC", Track: "T2", PlayTime: now.Add(-10 * time.Minute)}).Error)
+	require.NoError(t, db.Create(&TrackFavoriteEvent{ID: 3, Artist: "C", AlbumArtist: "C", Album: "AlbumC", Track: "T2", ResolutionStatus: TrackFavoriteEventResolutionPending, CreatedAt: now.Add(-15 * time.Minute)}).Error)
+
+	// AlbumD: 仅 1 条最新收藏事件（无播放流水），最新活跃 -1m
+	require.NoError(t, db.Create(&TrackFavoriteEvent{ID: 4, Artist: "D", AlbumArtist: "D", Album: "AlbumD", Track: "T1", ResolutionStatus: TrackFavoriteEventResolutionPending, CreatedAt: now.Add(-1 * time.Minute)}).Error)
+
+	// 1. 按 latest_play 排序（取前 4 验证：AlbumD > AlbumC > AlbumB > AlbumA）
+	latestGroups, total, err := GetPendingAlbumGroupsPageWithOptions(ctx, PendingAlbumGroupQueryOptions{
+		Sort:   "latest_play",
+		Limit:  10,
+		Offset: 0,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(4), total)
+	require.Equal(t, []string{"AlbumD", "AlbumC", "AlbumB", "AlbumA"}, []string{
+		latestGroups[0].Album, latestGroups[1].Album, latestGroups[2].Album, latestGroups[3].Album,
+	})
+
+	// 2. 按 play_count 排序（AlbumB[4] > AlbumC[2] > AlbumA[1] > AlbumD[0]）
+	playCountGroups, total, err := GetPendingAlbumGroupsPageWithOptions(ctx, PendingAlbumGroupQueryOptions{
+		Sort:   "play_count",
+		Limit:  10,
+		Offset: 0,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(4), total)
+	require.Equal(t, []string{"AlbumB", "AlbumC", "AlbumA", "AlbumD"}, []string{
+		playCountGroups[0].Album, playCountGroups[1].Album, playCountGroups[2].Album, playCountGroups[3].Album,
+	})
+
+	// 3. 分页拼接（limit=2, offset=0/2/4）应严格不重不漏
+	page1, total1, err := GetPendingAlbumGroupsPageWithOptions(ctx, PendingAlbumGroupQueryOptions{Sort: "priority", Limit: 2, Offset: 0})
+	require.NoError(t, err)
+	page2, total2, err := GetPendingAlbumGroupsPageWithOptions(ctx, PendingAlbumGroupQueryOptions{Sort: "priority", Limit: 2, Offset: 2})
+	require.NoError(t, err)
+	page3, total3, err := GetPendingAlbumGroupsPageWithOptions(ctx, PendingAlbumGroupQueryOptions{Sort: "priority", Limit: 2, Offset: 4})
+	require.NoError(t, err)
+
+	require.Equal(t, int64(4), total1)
+	require.Equal(t, int64(4), total2)
+	require.Equal(t, int64(4), total3)
+	require.Len(t, page1, 2)
+	require.Len(t, page2, 2)
+	require.Empty(t, page3)
+
+	seenKeys := make(map[string]struct{})
+	for _, g := range append(page1, page2...) {
+		_, dup := seenKeys[g.IdentityKey]
+		require.False(t, dup, "分页结果出现重复 identity_key: %s", g.IdentityKey)
+		seenKeys[g.IdentityKey] = struct{}{}
+	}
+	require.Len(t, seenKeys, 4)
+}

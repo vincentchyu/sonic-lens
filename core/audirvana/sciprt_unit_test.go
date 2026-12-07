@@ -230,3 +230,43 @@ func TestGetNowPlayingTrackInfo(t *testing.T) {
 		assert.Nil(t, runningApp.Load())
 	})
 }
+
+func TestAudirvanaPlaybackControl(t *testing.T) {
+	origTellFn := tellFn
+	t.Cleanup(func() {
+		tellFn = origTellFn
+		ClearRunningAppCache()
+	})
+
+	t.Run("Studio 正常执行 resume/pause/playpause", func(t *testing.T) {
+		ClearRunningAppCache()
+		var commands []string
+		tellFn = func(ctx context.Context, application string, command string) (string, error) {
+			if application == common.AppSystemEvents {
+				return common.AppAudirvanaStudio, nil
+			}
+			assert.Equal(t, common.AppAudirvanaStudio, application)
+			commands = append(commands, command)
+			return "", nil
+		}
+
+		require.NoError(t, Play(t.Context()))
+		require.NoError(t, Pause(t.Context()))
+		require.NoError(t, PlayPause(t.Context()))
+		assert.Equal(t, []string{"resume", "pause", "playpause"}, commands)
+	})
+
+	t.Run("未运行时返回 NotRunning 结构化错误", func(t *testing.T) {
+		ClearRunningAppCache()
+		tellFn = func(ctx context.Context, application string, command string) (string, error) {
+			return "", nil
+		}
+
+		err := Pause(t.Context())
+		require.Error(t, err)
+		controlErr, ok := errors.AsType[*common.PlaybackControlError](err)
+		require.True(t, ok)
+		assert.Equal(t, common.PlaybackControlFailureNotRunning, controlErr.Reason)
+		assert.Equal(t, common.PlayerAudirvana, controlErr.Source)
+	})
+}

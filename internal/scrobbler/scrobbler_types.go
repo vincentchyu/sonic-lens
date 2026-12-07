@@ -113,6 +113,7 @@ type BasePlayerChecker struct {
 	sessionSeq                  uint64
 	activePlaying               bool
 	latestWsInfo                *websocket.WsInfo
+	pausedWsInfo                *websocket.WsInfo
 	currentArtURL               string
 	currentArtMime              string
 	currentArtObjectKey         string
@@ -136,6 +137,7 @@ type BasePlayerChecker struct {
 	// 异步通道与 worker 生命周期控制
 	nowPlayingCh chan nowPlayingTask
 	scrobbleCh   chan scrobbleTask
+	wakeCh       chan struct{}
 	workerOnce   sync.Once
 	stopOnce     sync.Once
 	workerStopCh chan struct{}
@@ -146,5 +148,7 @@ type BasePlayerChecker struct {
 	pushCount           *atomic.Uint32
 	atomicPlaying       *atomic.Bool
 	currentPlayingCache *sync.Map
+	pausedPlayingCache  *sync.Map
+	lastActiveSource    *atomic.Pointer[common.PlayerType]
 	trackService        track.TrackService
 }

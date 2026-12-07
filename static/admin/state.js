@@ -41,12 +41,15 @@
     let artistSearchTimeout = null;
     
     // 待归因工作台变量
-    let currentPendingWorkTab = 'pending_groups'; // pending_groups, working_items, completed_items
+    let currentPendingWorkTab = 'pending_groups'; // pending_groups, uncreated_groups, working_items, completed_items
     let currentPendingWorkPage = 1;
     let pendingWorkPageSize = 10;
+    let pendingGroupPageSize = 20;
+    let currentPendingGroupSort = 'priority'; // priority, latest_play, play_count
     let totalPendingWorkCount = 0;
     let currentPendingWorkKeyword = "";
     let pendingWorkSearchTimeout = null;
+    let pendingAlbumListRequestSeq = 0;
 
     let currentPendingAlbumWorkItemID = 0;
     let currentPendingCandidates = [];

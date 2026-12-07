@@ -108,6 +108,7 @@ final class InsightLiveActivityManager {
         logger.debug(
             "生成 Live Activity 内容 id=\(job.id, privacy: .public) phase=\(job.phase.rawValue, privacy: .public) 封面=\(self.describeArtworkIdentifier(artworkLocalIdentifier), privacy: .public)"
         )
+        let summary = job.progressSummary
         return ActivityContent(
             state: InsightLiveActivityAttributes.ContentState(
                 title: job.displayTitle,
@@ -116,7 +117,11 @@ final class InsightLiveActivityManager {
                 artworkLocalIdentifier: artworkLocalIdentifier,
                 providerDisplayName: job.providerDisplayName ?? job.provider,
                 modelDisplayName: job.modelDisplayName ?? job.model,
-                phase: job.phase
+                phase: job.phase,
+                currentStepLabel: summary.currentStepLabel,
+                currentStepIndex: summary.currentIndex,
+                totalSteps: summary.totalSteps,
+                progress: summary.percent
             ),
             staleDate: nil
         )

@@ -5,6 +5,8 @@ final class NowPlayingService {
     private let client: WebSocketClient
     private let server: ServerConfig
     private let logger = Logger(subsystem: "com.vincentchyu.soniclens-bridge", category: "NowPlayingService")
+    private var lastNowPlaying: NowPlaying?
+    private var lastSource: String?
 
     var onUpdate: ((NowPlaying?, String?) -> Void)?
     var onLibraryUpdate: ((Int64) -> Void)?
@@ -51,16 +53,28 @@ final class NowPlayingService {
             return
         }
         logger.debug("decode websocket envelope type=\(envelope.type, privacy: .public)")
-        if envelope.type == "now_playing" || envelope.type == "stop" {
+        if envelope.type == "now_playing" || envelope.type == "paused" || envelope.type == "stop" {
             guard let msg = try? JSONDecoders.defaultDecoder().decode(NowPlayingMessage.self, from: data) else {
                 logger.error("decode now_playing message failed")
                 return
             }
             if msg.type == "now_playing" {
                 logger.debug("dispatch now_playing source=\(msg.source ?? "", privacy: .public)")
-                onUpdate?(normalizedNowPlaying(from: msg.data), msg.source)
+                let resolved = normalizedNowPlaying(from: msg.data, isPaused: false)
+                lastNowPlaying = resolved
+                lastSource = msg.source
+                onUpdate?(resolved, msg.source)
+            } else if msg.type == "paused" {
+                logger.debug("dispatch paused source=\(msg.source ?? "", privacy: .public)")
+                let resolved = normalizedNowPlaying(from: msg.data, isPaused: true) ?? lastNowPlaying?.withPaused(true)
+                let resolvedSource = msg.source ?? lastSource
+                lastNowPlaying = resolved
+                lastSource = resolvedSource
+                onUpdate?(resolved, resolvedSource)
             } else if msg.type == "stop" {
                 logger.debug("dispatch stop event")
+                lastNowPlaying = nil
+                lastSource = nil
                 onUpdate?(nil, nil)
             }
         } else if envelope.type == "library_updated" {
@@ -94,7 +108,7 @@ final class NowPlayingService {
         }
     }
 
-    private func normalizedNowPlaying(from nowPlaying: NowPlaying?) -> NowPlaying? {
+    private func normalizedNowPlaying(from nowPlaying: NowPlaying?, isPaused: Bool) -> NowPlaying? {
         guard let nowPlaying else { return nil }
         let artwork = resolveArtworkURL(nowPlaying.artwork)
         return NowPlaying(
@@ -115,7 +129,8 @@ final class NowPlayingService {
             trackNumber: nowPlaying.trackNumber,
             discNumber: nowPlaying.discNumber,
             genre: nowPlaying.genre,
-            receivedAt: Date()
+            receivedAt: Date(),
+            isPaused: isPaused
         )
     }
 

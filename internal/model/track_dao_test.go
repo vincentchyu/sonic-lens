@@ -234,6 +234,20 @@ func TestGetOrCreateTrackByIdentityTxNormalizesCreatedTrackText(t *testing.T) {
 	).
 		WithArgs(LibraryEntityTrack, int64(93), LibraryOpUpsert).
 		WillReturnResult(sqlmock.NewResult(22, 1))
+	mock.ExpectExec(
+		regexp.QuoteMeta(
+			"UPDATE `track_insight` SET `track_id`=? WHERE track_id = 0 AND LOWER(artist) = LOWER(?) AND LOWER(album) = LOWER(?) AND LOWER(track) = LOWER(?)",
+		),
+	).
+		WithArgs(int64(93), "周杰伦", "范特西", "发如雪").
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(
+		regexp.QuoteMeta(
+			"UPDATE `track_lyrics` SET `track_id`=? WHERE track_id = 0 AND LOWER(artist) = LOWER(?) AND LOWER(album) = LOWER(?) AND LOWER(track) = LOWER(?)",
+		),
+	).
+		WithArgs(int64(93), "周杰伦", "范特西", "发如雪").
+		WillReturnResult(sqlmock.NewResult(0, 0))
 
 	track, err := GetOrCreateTrackByIdentityTx(
 		GetDB(),
@@ -331,6 +345,20 @@ func TestGetOrCreateTrackByIdentityTxKeepsTrackArtistAndAlbumArtistSeparate(t *t
 	).
 		WithArgs(LibraryEntityTrack, int64(301), LibraryOpUpsert).
 		WillReturnResult(sqlmock.NewResult(23, 1))
+	mock.ExpectExec(
+		regexp.QuoteMeta(
+			"UPDATE `track_insight` SET `track_id`=? WHERE track_id = 0 AND LOWER(artist) = LOWER(?) AND LOWER(album) = LOWER(?) AND LOWER(track) = LOWER(?)",
+		),
+	).
+		WithArgs(int64(301), "Track Artist", "Compilation Album", "Featured Song").
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(
+		regexp.QuoteMeta(
+			"UPDATE `track_lyrics` SET `track_id`=? WHERE track_id = 0 AND LOWER(artist) = LOWER(?) AND LOWER(album) = LOWER(?) AND LOWER(track) = LOWER(?)",
+		),
+	).
+		WithArgs(int64(301), "Track Artist", "Compilation Album", "Featured Song").
+		WillReturnResult(sqlmock.NewResult(0, 0))
 
 	track, err := GetOrCreateTrackByIdentityTx(
 		GetDB(),

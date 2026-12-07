@@ -166,6 +166,12 @@ type WsInsightJobData struct {
 	ClientPlatform      string                    `json:"client_platform"`
 	ResultInsightID     *int64                    `json:"result_insight_id,omitempty"`
 	ResultAvailable     bool                      `json:"result_available"`
+	CurrentStepCode     common.InsightJobStepCode `json:"current_step_code,omitempty"`
+	CurrentStep         string                    `json:"current_step,omitempty"`
+	CurrentStepIndex    int                       `json:"current_step_index,omitempty"`
+	TotalSteps          int                       `json:"total_steps,omitempty"`
+	Progress            int                       `json:"progress"`
+	Steps               []common.InsightJobStep   `json:"steps,omitempty"`
 	ErrorMessage        string                    `json:"error_message"`
 	StartedAt           string                    `json:"started_at,omitempty"`
 	FinishedAt          string                    `json:"finished_at,omitempty"`
@@ -214,6 +220,38 @@ type WsTrackData struct {
 // 向所有连接的客户端广播消息
 func BroadcastMessage(ctx context.Context, message *WsInfo) {
 	broadcastJSON(ctx, message)
+}
+
+// SendToClient 向指定 WebSocket 连接单播一条消息，用于新建连接时的状态首帧同步。
+func SendToClient(ctx context.Context, conn *websocket.Conn, message any) {
+	if conn == nil || message == nil {
+		return
+	}
+
+	data, err := json.Marshal(message)
+	if err != nil {
+		if log.Logger != nil {
+			log.Error(ctx, "WebSocket 序列化单播消息失败", zap.Error(err))
+		}
+		return
+	}
+
+	clientsMutex.RLock()
+	client := clients[conn]
+	clientsMutex.RUnlock()
+	if client == nil {
+		return
+	}
+
+	select {
+	case <-client.done:
+		return
+	case client.send <- data:
+	default:
+		if log.Logger != nil {
+			log.Warn(ctx, "WebSocket 单播发送缓冲已满，跳过首帧同步")
+		}
+	}
 }
 
 func BroadcastLibraryUpdate(ctx context.Context, entityType string, entityID int64, operation string, version int64) {

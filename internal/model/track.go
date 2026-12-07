@@ -67,7 +67,44 @@ func (Track) TableName() string {
 }
 
 func (t *Track) AfterCreate(tx *gorm.DB) error {
-	return appendLibraryChangeTx(tx, LibraryEntityTrack, t.ID, LibraryOpUpsert)
+	if err := appendLibraryChangeTx(tx, LibraryEntityTrack, t.ID, LibraryOpUpsert); err != nil {
+		return err
+	}
+	return BackfillTrackDerivedReferencesTx(tx, t)
+}
+
+// BackfillTrackDerivedReferencesTx 在新曲目实体落库后，统一回填历史未绑定 track_id 的派生记录。
+func BackfillTrackDerivedReferencesTx(tx *gorm.DB, track *Track) error {
+	if _, err := BackfillTrackInsightTrackIDTx(tx, track); err != nil {
+		return err
+	}
+	if _, err := BackfillTrackLyricsTrackIDTx(tx, track); err != nil {
+		return err
+	}
+	return nil
+}
+
+func backfillTrackIDByTripleTx(tx *gorm.DB, modelPtr any, track *Track) (int64, error) {
+	if tx == nil || track == nil || track.ID <= 0 {
+		return 0, nil
+	}
+	artist := strings.TrimSpace(track.Artist)
+	album := strings.TrimSpace(track.Album)
+	title := strings.TrimSpace(track.Track)
+	if artist == "" || album == "" || title == "" {
+		return 0, nil
+	}
+	if tx.Dialector != nil && tx.Dialector.Name() == "sqlite" && !tx.Migrator().HasTable(modelPtr) {
+		return 0, nil
+	}
+	result := tx.Session(&gorm.Session{NewDB: true, SkipHooks: true}).
+		Model(modelPtr).
+		Where(
+			"track_id = 0 AND LOWER(artist) = LOWER(?) AND LOWER(album) = LOWER(?) AND LOWER(track) = LOWER(?)",
+			artist, album, title,
+		).
+		Update("track_id", track.ID)
+	return result.RowsAffected, result.Error
 }
 
 func (t *Track) AfterUpdate(tx *gorm.DB) error {

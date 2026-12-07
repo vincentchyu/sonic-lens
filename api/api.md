@@ -6,8 +6,8 @@
 
 ## 1. 接口总览
 
-- HTTP 路由总数：`59`
-- 其中 API 路由（`/api/*`）：`53`
+- HTTP 路由总数：`60`
+- 其中 API 路由（`/api/*`）：`54`
 - 页面路由：`4`（`/`、`/admin`、`/lyrics-live`、`/playCounts`）
 - 实时路由：`1`（`/ws`）
 - 健康检查：`1`（`/health`）
@@ -74,9 +74,9 @@
 |---|---|---|---|---|---|---|
 | 可用平台列表 | GET | `/api/ai-models` | 无 | `platforms` | Redis 默认 5m | `insightService.GetAvailableAIPlatforms` |
 | 平台模型列表 | GET | `/api/ai-models/:platform/models` | `:platform` | `models` | 无 | `insightService.GetPlatformModels` |
-| 创建音眸异步任务 | POST | `/api/insight-jobs` | `target_type(track/album)`, 曲目身份或 `album_id`, `provider`, `model`, `client_platform` | `job`, `existing`；终态 `job` 会携带 `result_insight_id` | 无 | `insightService.CreateInsightJob` -> `model.CreateInsightJob` + 后台 `GetOrCreateInsight/GetOrCreateAlbumInsight` |
-| 查询音眸任务列表 | GET | `/api/insight-jobs` | `limit`, `offset`, `keyword`, `status`, `analysis_target_type` | `jobs`, `total` | 无 | `insightService.ListInsightJobs` -> `model.ListInsightJobs` |
-| 查询音眸任务状态 | GET | `/api/insight-jobs/:id` | `:id` | `job`, `call_logs`；终态优先通过 `result_insight_id` 闭环读取正文，并返回关联调用流水 | 无 | `insightService.GetInsightJob` + `insightService.GetInsightJobCallLogs` |
+| 创建音眸异步任务 | POST | `/api/insight-jobs` | `target_type(track/album)`, 曲目身份或 `album_id`, `provider`, `model`, `client_platform` | `job`, `existing`；`job` 含 `progress`、`current_step`、`current_step_index`、`total_steps`、`steps[]` 等多轮进度字段，终态会携带 `result_insight_id` | 无 | `insightService.CreateInsightJob` -> `model.CreateInsightJob` + 后台 `GetOrCreateTrackInsight/GetOrCreateAlbumInsight` |
+| 查询音眸任务列表 | GET | `/api/insight-jobs` | `limit`, `offset`, `keyword`, `status`, `analysis_target_type` | `jobs`（每项含 `progress`、`current_step`、`current_step_index`、`total_steps`、`steps[]`）, `total` | 无 | `insightService.ListInsightJobs` -> `model.ListInsightJobs` |
+| 查询音眸任务状态 | GET | `/api/insight-jobs/:id` | `:id` | `job`（含结构化多轮步骤进度 `steps[]`）, `call_logs`；终态优先通过 `result_insight_id` 闭环读取正文，并返回关联调用流水 | 无 | `insightService.GetInsightJob` + `insightService.GetInsightJobCallLogs` |
 | 取消音眸任务 | POST | `/api/insight-jobs/:id/cancel` | `:id` | `job` | 无 | `insightService.CancelInsightJob` -> `model.CancelInsightJob` |
 | 删除音眸任务 | DELETE | `/api/insight-jobs/:id` | `:id` | `status` | 仅 `failed` / `canceled` | `insightService.DeleteInsightJob` -> `model.DeleteInsightJob`（同步清理关联 `llm_call_logs`） |
 | 重试音眸任务 | POST | `/api/insight-jobs/:id/retry` | `:id` | `job`, `existing` | 无 | `insightService.RetryInsightJob` -> `insightService.CreateInsightJob` |
@@ -105,7 +105,7 @@
 
 | 功能 | 方法 | 路径 | 核心参数 | 返回 | 后端关联 |
 |---|---|---|---|---|---|
-| 待归因分组 | GET | `/api/pending-albums` | `limit`, `filter` (`all`/`uncreated`/`created`) | `groups` | `pendingAlbumService.GetPendingAlbumGroupsWithOptions` |
+| 待归因分组 | GET | `/api/pending-albums` | `limit`, `offset`, `filter` (`all`/`uncreated`/`created`), `keyword`, `sort` (`priority`/`latest_play`/`play_count`) | `groups`, `total`, `limit`, `offset` | `pendingAlbumService.GetPendingAlbumGroupsPageWithOptions` |
 | 创建/获取工作项 | POST | `/api/pending-albums/work-items` | `identity_key` | work item | `CreateOrGetPendingAlbumWorkItem` |
 | 工作项列表 | GET | `/api/pending-albums/work-items` | `limit`, `offset`, `keyword`, `status_group` | `items`, `total` | `ListWorkItems` |
 | 工作项详情 | GET | `/api/pending-albums/work-items/:id` | `:id` | detail（含冻结上下文） | `GetPendingAlbumWorkItemDetail` |
@@ -136,12 +136,13 @@
 | 批量补同步 | POST | `/api/unscrobbled-records/sync` | `ids` | `success_count`, `failed_*` | `trackService.SyncSelectedUnscrobbledRecords` -> `core/lastfm.PushTrackScrobble` + `model.BatchUpdateScrobbledStatus` |
 | 移动端离线播放批量补录 | POST | `/api/scrobbler/mobile/batch` | `device_id`, `device_name`, `records[]`（`idempotency_key`, `title`, `artist`, `album_artist`, `album`, `genre`, `composer`, `track_number`, `disc_number`, `duration`, `played_at`, `unique_id`） | `status`, `accepted_count`, `duplicate_count`, `scrobbled_count`, `failed_count`, `accepted_keys`, `failed_keys` | `trackService.IngestAppleMusicPlaybackBatch` -> 60s 窗口去重 -> `HandleTrackPlaybackThreshold`（Last.fm 历史时间戳补推 + `track_play_records` 落库 + 归因 + WS 广播） |
 | 收藏双写 | POST | `/api/favorite` | `artist`, `album`, `track`, `source`, `favorite`（可带曲目位置信息） | `apple_music`, `lastfm`, `apple_music_state`, `lastfm_state`, `favorite_state` | `trackService.SetTrackFavorite` -> AppleMusic + Last.fm + favorite projection（稳定态 + pending 事件态） |
+| 播放器远程控制 | POST | `/api/player/control` | `action`（`play` / `pause` / `toggle_play_pause`，默认 `toggle_play_pause`），`source`（可选监听源名） | 200: `controlled`, `source`, `action`, `state`, `message`；409: `controlled=false`, `reason`（`no_active_player`/`not_running`/`focus_mismatch`/`unsupported`）, `active_bundle_id`, `error` | `scrobbler.ControlPlayback` -> 多源目标裁决 + Apple Music / Audirvana / `media-control`（带 `bundleIdentifier` 焦点守卫）+ 检查器即时唤醒 |
 
 ## 2.9 实时连接与运维
 
 | 功能 | 方法 | 路径 | 核心参数 | 返回 | 后端关联 |
 |---|---|---|---|---|---|
-| WebSocket 实时通道 | GET | `/ws` | 无 | WS 连接升级；`now_playing` 会携带 `apple_music`, `lastfm`, `apple_music_state`, `lastfm_state`, `favorite_state`, `sample_rate`，资料库增量同步会广播 `library_updated(version)`，最近播放刷新会广播 `recent_plays_updated`，音眸长任务会广播 `insight_job_updated`（终态附带 `result_insight_id`），歌词异步抓取完成会广播 `track_lyrics_updated`（携带 `status`, `lyrics`, `has_lrc`） | `core/websocket.UpgradeConnection/AddClient/HandleWebSocketMessages` |
+| WebSocket 实时通道 | GET | `/ws` | 无 | WS 连接升级后立即单播权威首帧快照：存在活跃/暂停状态时推送 `now_playing` 或 `paused`，服务端处于空闲态时推送 `{"type":"stop"}` 以完成重连/重启后状态对账；`now_playing` 携带播放曲目及收藏/采样率字段；`paused` 携带暂停瞬间曲目快照供前端冻结进度与保留恢复上下文；`stop` 表示所有监听源均已停止；`library_updated(version)` / `recent_plays_updated` / `insight_job_updated`（含多轮步骤进度 `progress`、`current_step_index`、`total_steps`、`steps[]`） / `track_lyrics_updated` | `core/websocket.UpgradeConnection/AddClient/SendToClient/HandleWebSocketMessages` |
 | 健康检查 | GET | `/health` | 无 | `status=ok`, `scrobbler_async`（播放器异步通道健康快照；Apple Music 可附带 `collector` 采集器模式与健康统计：`mode=helper|fallback`, `connected`, `running`, `restart_count`, `event_count`, `last_event_at`） | 进程存活探针与异步状态观测 |
 
 ## 3. 功能接口调用的功能关联树
@@ -200,6 +201,7 @@ graph TD
     F --> F3[POST /api/unscrobbled-records/sync]
     F --> F3a[POST /api/scrobbler/mobile/batch]
     F --> F4[POST /api/favorite]
+    F --> F5[POST /api/player/control]
 
     G --> G1[GET /api/dashboard/stats]
     G --> G2[GET /api/dashboard/trend]
@@ -238,6 +240,7 @@ graph TD
 - 待归因手动维护：`POST /api/pending-albums/work-items/:id/manual-maintenance` -> `pendingalbum.ManualMaintainPendingAlbumWorkItem` -> 统一草稿结构维护 `album/track/track_album`，事务后 `ReplayTrackPlayRecords` + `ApplyTrackFavoriteEventsByIDs`。
 - MB 专辑维护：`POST /api/musicbrainz/deep-maintenance/:album_id` -> `musicbrainz.DeepingMaintenance` -> MB 拉取+本地 `album/track_album` 修正。
 - 收藏双写：`POST /api/favorite` -> `trackService.SetTrackFavorite` -> AppleMusic/Last.fm API + `model.SetAppleMusicFavorite/SetLastFmFavorite` -> `buildFavoriteProjection` 统一返回稳定收藏态与 pending 收藏态。
+- 播放器远程控制：`POST /api/player/control` -> `scrobbler.ControlPlayback` -> 多源目标裁决 + Apple Music / Audirvana / `media-control`（带 `bundleIdentifier` 焦点守卫）+ `BasePlayerChecker.TriggerImmediateCheck`。
 - 未上报补同步：`POST /api/unscrobbled-records/sync` -> `trackService.SyncSelectedUnscrobbledRecords` -> `lastfm.PushTrackScrobble` -> `model.BatchUpdateScrobbledStatus`。
 - 移动端离线播放补录：`POST /api/scrobbler/mobile/batch` -> `trackService.IngestAppleMusicPlaybackBatch` -> `BuildAppleMusicPlaybackEventInput` -> 60 秒窗口去重 -> `HandleTrackPlaybackThreshold`（按原始播放时间戳推送 Last.fm + 写入 `track_play_records` + 归因 + 广播 `recent_plays_updated`）。
 - 封面解析：`GET /api/artwork/resolve` -> `artworklogic.Resolve` -> `model` 专辑封面字段优先 + `objectstorage` 回源。

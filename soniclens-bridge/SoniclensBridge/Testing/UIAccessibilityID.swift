@@ -34,5 +34,11 @@ enum UIAccessibilityID {
     static let nowPlayingInsightGenerateButton = "nowPlaying.insight.generateButton"
     static let nowPlayingInsightRegenerateButton = "nowPlaying.insight.regenerateButton"
     static let nowPlayingFollowButton = "nowPlaying.followButton"
+    static let nowPlayingPlayPauseButton = "nowPlaying.playPauseButton"
     static let nowPlayingCloseButton = "nowPlaying.closeButton"
+    static let playbackBarFavoriteButton = "playbackBar.favoriteButton"
+    static let playbackBarPlayPauseButton = "playbackBar.playPauseButton"
+    static let insightJobProgressCard = "insightJob.progressCard"
+    static let insightJobProgressBar = "insightJob.progressBar"
+    static let insightJobStepList = "insightJob.stepList"
 }

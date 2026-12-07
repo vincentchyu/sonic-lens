@@ -311,4 +311,115 @@ final class NowPlayingStageLayoutTests: XCTestCase {
             "gemini-2.5-flash"
         )
     }
+
+    @MainActor
+    func testInsightJobMultiStepProgressDecodingAndMonotonicMerge() async throws {
+        let legacyJSON = """
+        {
+          "id": "job-legacy-1",
+          "analysis_target_type": "track",
+          "artist": "周杰伦",
+          "album": "七里香",
+          "track": "七里香",
+          "provider": "gemini",
+          "model": "gemini-2.5-pro",
+          "status": "running",
+          "result_available": false
+        }
+        """
+        let legacyJob = try JSONDecoder().decode(InsightAnalysisJob.self, from: Data(legacyJSON.utf8))
+        XCTAssertFalse(legacyJob.progressSummary.hasStructuredProgress)
+        XCTAssertEqual(legacyJob.progressSummary.percent, 0)
+        XCTAssertNil(legacyJob.progressSummary.stepRatioText)
+
+        let stepJSON = """
+        {
+          "id": "job-multi-1",
+          "analysis_target_type": "track",
+          "artist": "周杰伦",
+          "album": "七里香",
+          "track": "七里香",
+          "track_number": 2,
+          "disc_number": 1,
+          "provider": "gemini",
+          "model": "gemini-4-hydrogen",
+          "provider_display_name": "Gemini",
+          "model_display_name": "Gemini 4 Hydrogen",
+          "status": "running",
+          "result_available": false,
+          "current_step_code": "step2_appreciation",
+          "current_step": "分段赏析解读",
+          "current_step_index": 3,
+          "total_steps": 5,
+          "progress": 47,
+          "steps": [
+            {"index": 1, "code": "prepare_track", "label": "准备曲目与歌词", "status": "completed", "duration_ms": 1200},
+            {"index": 2, "code": "step1_translation", "label": "歌词翻译与整理", "status": "skipped", "note": "纯中文歌词"},
+            {"index": 3, "code": "step2_appreciation", "label": "分段赏析解读", "status": "running", "attempt": 1},
+            {"index": 4, "code": "step3_deep_analysis", "label": "深度综合与元数据", "status": "pending"},
+            {"index": 5, "code": "persist_result", "label": "保存解析结果", "status": "pending"}
+          ]
+        }
+        """
+        let stepJob = try JSONDecoder().decode(InsightAnalysisJob.self, from: Data(stepJSON.utf8))
+        XCTAssertTrue(stepJob.progressSummary.hasStructuredProgress)
+        XCTAssertEqual(stepJob.progressSummary.percent, 47)
+        XCTAssertEqual(stepJob.progressSummary.stepRatioText, "3/5")
+        XCTAssertEqual(stepJob.progressSummary.remainingSteps, 3)
+        XCTAssertEqual(stepJob.progressSummary.remainingText, "还剩 3 步")
+        XCTAssertEqual(stepJob.progressSummary.steps.count, 5)
+        XCTAssertEqual(stepJob.progressSummary.steps[0].formattedDuration, "1.2s")
+
+        // 单调保护：迟到的低进度快照不应覆盖高进度
+        let staleLowerJSON = """
+        {
+          "id": "job-multi-1",
+          "analysis_target_type": "track",
+          "artist": "周杰伦",
+          "album": "七里香",
+          "track": "七里香",
+          "provider": "gemini",
+          "model": "gemini-4-hydrogen",
+          "status": "running",
+          "result_available": false,
+          "current_step": "准备曲目与歌词",
+          "current_step_index": 1,
+          "total_steps": 5,
+          "progress": 7
+        }
+        """
+        let staleLowerJob = try JSONDecoder().decode(InsightAnalysisJob.self, from: Data(staleLowerJSON.utf8))
+        let merged = staleLowerJob.merged(withPrevious: stepJob)
+        XCTAssertEqual(merged.progress, 47)
+        XCTAssertEqual(merged.steps?.count, 5)
+        XCTAssertEqual(merged.currentStep, "分段赏析解读")
+
+        // PlayerViewModel 同步展示实时步数文案
+        let server = ServerConfig(name: "Test", host: "127.0.0.1", port: 8082)
+        let coordinator = InsightAnalysisCoordinator()
+        let vm = PlayerViewModel()
+        let nowPlaying = NowPlaying(
+            artist: "周杰伦",
+            album: "七里香",
+            albumSubtitle: nil,
+            track: "七里香",
+            duration: 299,
+            position: 30,
+            positionMs: 30_000,
+            sampleRate: nil,
+            artwork: nil,
+            isAppleMusicFav: true,
+            isLastFmFav: true,
+            appleMusicState: .favorited,
+            lastfmState: .favorited,
+            favoriteState: .favorited,
+            trackNumber: 2,
+            discNumber: 1
+        )
+        await vm.syncInsightJob(stepJob, using: server, nowPlaying: nowPlaying, coordinator: coordinator)
+        XCTAssertEqual(vm.activeInsightJob?.id, "job-multi-1")
+        XCTAssertEqual(vm.insightGenerationState, .generating)
+        XCTAssertEqual(vm.generationStatusMessage, "第 3/5 步 · 分段赏析解读 · 还剩 3 步")
+        XCTAssertFalse(vm.generationStatusMessage?.contains("灵动岛") ?? true)
+    }
 }

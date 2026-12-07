@@ -21,6 +21,13 @@ enum QuickFavoriteNowPlayingOutcome: Equatable {
     case unfavoritePendingSync
 }
 
+enum PlaybackControlOutcome: Equatable {
+    case succeeded(source: String, state: String, message: String)
+    case alreadyInFlight
+    case notConnected
+    case failed(message: String)
+}
+
 struct LibraryFavoriteChange {
     let artist: String
     let album: String
@@ -45,6 +52,11 @@ struct RecentPlaysUpdate {}
 final class PlaybackStore {
     var nowPlaying: NowPlaying?
     var nowPlayingSource: String?
+    var isPlaybackControlInFlight: Bool = false
+
+    var isPaused: Bool {
+        nowPlaying?.isPaused == true
+    }
 
     var hasActiveNowPlaying: Bool {
         guard let nowPlaying else { return false }
@@ -59,6 +71,7 @@ final class PlaybackStore {
     func reset() {
         nowPlaying = nil
         nowPlayingSource = nil
+        isPlaybackControlInFlight = false
     }
 }
 
@@ -134,14 +147,20 @@ final class AppStore: ObservableObject {
     private let autoRestoreLastSuccessfulConnectionKey = "soniclens.autoRestoreLastSuccessfulConnection"
     private var hasAttemptedBootstrapRestore = false
     private let favoriteRequestHandler: (URL, FavoriteRequest) async throws -> FavoriteResponse
+    private let playbackControlRequestHandler: (URL, PlaybackControlRequest) async throws -> PlaybackControlResponse
 
     init(
         favoriteRequestHandler: @escaping (URL, FavoriteRequest) async throws -> FavoriteResponse = { baseURL, request in
             let client = APIClient(baseURL: baseURL)
             return try await client.postJSON(path: APIPath.favorite, body: request)
+        },
+        playbackControlRequestHandler: @escaping (URL, PlaybackControlRequest) async throws -> PlaybackControlResponse = { baseURL, request in
+            let client = APIClient(baseURL: baseURL)
+            return try await client.postJSON(path: APIPath.playerControl, body: request)
         }
     ) {
         self.favoriteRequestHandler = favoriteRequestHandler
+        self.playbackControlRequestHandler = playbackControlRequestHandler
         recentServers = recentStore.load()
         mobileScrobbleCoordinator.onPendingItemsEnqueued = { [weak self] in
             guard let self, self.isConnectionHealthy, let server = self.currentServer else { return }
@@ -809,6 +828,57 @@ final class AppStore: ObservableObject {
     }
 
     @MainActor
+    @discardableResult
+    func controlPlayback(
+        action: PlaybackControlAction = .togglePlayPause,
+        source: String? = nil
+    ) async -> PlaybackControlOutcome {
+        guard let server = currentServer else {
+            return .notConnected
+        }
+        guard !playbackStore.isPlaybackControlInFlight else {
+            return .alreadyInFlight
+        }
+
+        playbackStore.isPlaybackControlInFlight = true
+        defer { playbackStore.isPlaybackControlInFlight = false }
+
+        let targetSource = source ?? playbackStore.nowPlayingSource
+        let request = PlaybackControlRequest(action: action, source: targetSource)
+        do {
+            let response = try await playbackControlRequestHandler(server.baseURL, request)
+            guard response.controlled else {
+                let message = Self.playbackControlFailureMessage(response.error ?? response.message)
+                return .failed(message: message)
+            }
+
+            let nextState = response.state ?? ""
+            let resolvedSource = response.source ?? targetSource ?? ""
+            let isPaused = nextState.caseInsensitiveCompare("Paused") == .orderedSame
+            if let current = playbackStore.nowPlaying {
+                var updated = current.withPaused(isPaused)
+                if !isPaused {
+                    updated.receivedAt = Date()
+                }
+                playbackStore.update(
+                    nowPlaying: updated,
+                    source: resolvedSource.isEmpty ? playbackStore.nowPlayingSource : resolvedSource
+                )
+            }
+
+            let message = response.message?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .succeeded(
+                source: resolvedSource,
+                state: nextState,
+                message: (message?.isEmpty == false ? message! : (isPaused ? "已暂停" : "已继续播放"))
+            )
+        } catch {
+            logger.error("播放控制请求失败 \(error.localizedDescription, privacy: .public)")
+            return .failed(message: Self.playbackControlFailureMessage(error.localizedDescription))
+        }
+    }
+
+    @MainActor
     func setFavorite(
         artist: String,
         album: String?,
@@ -967,7 +1037,8 @@ final class AppStore: ObservableObject {
             trackNumber: nowPlaying.trackNumber,
             discNumber: nowPlaying.discNumber,
             genre: nowPlaying.genre,
-            receivedAt: nowPlaying.receivedAt
+            receivedAt: nowPlaying.receivedAt,
+            isPaused: nowPlaying.isPaused
         )
     }
 
@@ -1055,10 +1126,16 @@ final class AppStore: ObservableObject {
                     trackNumber: current.trackNumber,
                     discNumber: current.discNumber,
                     genre: current.genre,
-                    receivedAt: current.receivedAt
+                    receivedAt: current.receivedAt,
+                    isPaused: current.isPaused
                 )
             }
         }
+    }
+
+    private static func playbackControlFailureMessage(_ raw: String?) -> String {
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? "当前没有可控制的播放器" : trimmed
     }
 
     private static func favoriteActionSuccessMessage(

@@ -279,3 +279,41 @@ func (a *AppleMusicPlayerController) IsFavorite(ctx context.Context) bool {
 	}
 	return favorite
 }
+
+// Play 恢复或开始 Apple Music 播放。
+func (a *AppleMusicPlayerController) Play(ctx context.Context) error {
+	return a.controlPlayback(ctx, "play", applemusic.Play)
+}
+
+// Pause 暂停 Apple Music 当前播放。
+func (a *AppleMusicPlayerController) Pause(ctx context.Context) error {
+	return a.controlPlayback(ctx, "pause", applemusic.Pause)
+}
+
+// TogglePlayPause 切换 Apple Music 播放/暂停状态。
+func (a *AppleMusicPlayerController) TogglePlayPause(ctx context.Context) error {
+	return a.controlPlayback(ctx, "toggle_play_pause", applemusic.PlayPause)
+}
+
+func (a *AppleMusicPlayerController) controlPlayback(
+	ctx context.Context,
+	operation string,
+	action func(context.Context) error,
+) error {
+	spanCtx, span := startPlayerControllerSpan(ctx, common.PlayerAppleMusic, operation)
+	defer span.End()
+
+	if !a.IsRunning(spanCtx) {
+		err := &common.PlaybackControlError{
+			Reason:  common.PlaybackControlFailureNotRunning,
+			Source:  common.PlayerAppleMusic,
+			Message: "Apple Music 未运行",
+		}
+		markPlayerSpanError(span, err)
+		return err
+	}
+
+	err := action(spanCtx)
+	markPlayerSpanError(span, err)
+	return err
+}

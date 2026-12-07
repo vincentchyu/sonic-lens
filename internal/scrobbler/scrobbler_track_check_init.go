@@ -2,6 +2,7 @@ package scrobbler
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -21,9 +22,13 @@ var (
 	one             sync.Once
 
 	// 共享状态变量
-	pushCount           = atomic.Uint32{} // 多渠道上报
-	atomicPlaying       = atomic.Bool{}   // 并发播放状态
-	currentPlayingCache = sync.Map{}      // 本地缓存当前播放信息
+	pushCount           = atomic.Uint32{}                     // 多渠道上报
+	atomicPlaying       = atomic.Bool{}                       // 并发播放状态
+	currentPlayingCache = sync.Map{}                          // 本地缓存当前正在播放信息
+	pausedPlayingCache  = sync.Map{}                          // 本地缓存当前暂停播放信息
+	lastActiveSource    = atomic.Pointer[common.PlayerType]{} // 最近一次活跃播放源
+	enabledSourcesMu    sync.RWMutex
+	enabledPlayerTypes  []common.PlayerType
 
 	// 播放器检查器实例
 	audirvanaChecker  *BasePlayerChecker
@@ -103,6 +108,17 @@ func Init(
 				common.PlayerRoon:       roonChecker,
 				common.PlayerAppleMusic: appleMusicChecker,
 			}
+			for _, checker := range []*BasePlayerChecker{
+				audirvanaChecker,
+				foobar2000Checker,
+				netEaseChecker,
+				roonChecker,
+				appleMusicChecker,
+			} {
+				if checker != nil {
+					checker.attachSharedPlaybackState(&pausedPlayingCache, &lastActiveSource)
+				}
+			}
 
 			// 初始化检查器
 			var playerTypes []common.PlayerType
@@ -110,6 +126,9 @@ func Init(
 			for _, player := range scrobblers {
 				playerTypes = append(playerTypes, common.PlayerType(player))
 			}
+			enabledSourcesMu.Lock()
+			enabledPlayerTypes = append([]common.PlayerType(nil), playerTypes...)
+			enabledSourcesMu.Unlock()
 			_CheckPlayingTrack(ctx, playerTypes, c)
 		},
 	)
@@ -149,6 +168,100 @@ func GetCurrentPlayingTrack(source common.PlayerType) (*websocket.WsInfo, bool) 
 		return nil, false
 	}
 	return trackInfo, true
+}
+
+// GetCurrentPlaybackSnapshot 返回当前活跃或最近暂停的播放快照，用于 WebSocket 新建连接首帧同步。
+func GetCurrentPlaybackSnapshot() *websocket.WsInfo {
+	return resolvePlaybackSnapshot(&currentPlayingCache, &pausedPlayingCache, &lastActiveSource)
+}
+
+func resolvePlaybackSnapshot(
+	playingCache *sync.Map,
+	pausedCache *sync.Map,
+	lastSource *atomic.Pointer[common.PlayerType],
+) *websocket.WsInfo {
+	var preferred common.PlayerType
+	if lastSource != nil {
+		if ptr := lastSource.Load(); ptr != nil {
+			preferred = *ptr
+		}
+	}
+
+	if playingCache != nil {
+		if preferred != "" {
+			if snap, ok := loadWsInfoFromCache(playingCache, preferred); ok {
+				return snap
+			}
+		}
+		for _, source := range allKnownPlayerTypes() {
+			if snap, ok := loadWsInfoFromCache(playingCache, source); ok {
+				return snap
+			}
+		}
+	}
+
+	if pausedCache != nil {
+		if preferred != "" {
+			if snap, ok := loadWsInfoFromCache(pausedCache, preferred); ok {
+				return snap
+			}
+		}
+		for _, source := range allKnownPlayerTypes() {
+			if snap, ok := loadWsInfoFromCache(pausedCache, source); ok {
+				return snap
+			}
+		}
+	}
+
+	return nil
+}
+
+func loadWsInfoFromCache(cache *sync.Map, source common.PlayerType) (*websocket.WsInfo, bool) {
+	if cache == nil || source == "" {
+		return nil, false
+	}
+	value, ok := cache.Load(source)
+	if !ok {
+		return nil, false
+	}
+	info, ok := value.(*websocket.WsInfo)
+	if !ok || info == nil {
+		return nil, false
+	}
+	return cloneWsInfo(info), true
+}
+
+// GetPausedPlayingTrack 返回指定播放器当前缓存的暂停曲目快照。
+func GetPausedPlayingTrack(source common.PlayerType) (*websocket.WsInfo, bool) {
+	return loadWsInfoFromCache(&pausedPlayingCache, source)
+}
+
+// GetLastActiveSource 返回最近一次记录到的活跃播放源。
+func GetLastActiveSource() (common.PlayerType, bool) {
+	ptr := lastActiveSource.Load()
+	if ptr == nil || *ptr == "" {
+		return "", false
+	}
+	return *ptr, true
+}
+
+func getEnabledPlayerTypesSnapshot() []common.PlayerType {
+	enabledSourcesMu.RLock()
+	defer enabledSourcesMu.RUnlock()
+	return slices.Clone(enabledPlayerTypes)
+}
+
+func allKnownPlayerTypes() []common.PlayerType {
+	if enabled := getEnabledPlayerTypesSnapshot(); len(enabled) > 0 {
+		return enabled
+	}
+	return []common.PlayerType{
+		common.PlayerAppleMusic,
+		common.PlayerAudirvana,
+		common.PlayerRoon,
+		common.PlayerNetEase,
+		common.PlayerFoobar2000,
+	}
 }
 
 // GetAsyncHealthSnapshots 返回已注册播放器检查器的异步副作用通道健康快照。

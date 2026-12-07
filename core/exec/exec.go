@@ -48,15 +48,21 @@ const (
 	MRMediaNowPlayingUniqueIdentifier = "uniqueIdentifier"
 
 	// MediaControlCmd MediaControl commands
-	MediaControlCmd      = "media-control"
-	MediaControlGet      = "get"
-	MediaControlNowFlag  = "--now"
-	MediaControlHelpFlag = "-h"
+	MediaControlCmd             = "media-control"
+	MediaControlGet             = "get"
+	MediaControlPlay            = "play"
+	MediaControlPause           = "pause"
+	MediaControlTogglePlayPause = "toggle-play-pause"
+	MediaControlNowFlag         = "--now"
+	MediaControlHelpFlag        = "-h"
 )
 
 const tracerName = "sonic-lens/core/exec"
 
-var execCommand = exec.Command
+var (
+	execCommand              = exec.Command
+	runMediaControlCommandFn = runCommand
+)
 
 // MediaControlArtworkData 兼容 media-control 返回的多种封面字段格式。
 type MediaControlArtworkData []byte
@@ -819,6 +825,12 @@ func GetMediaControlNowPlaying(ctx context.Context) (*MediaControlNowPlayingInfo
 	}
 
 	return &info, nil
+}
+
+// ControlMediaControl 调用 media-control CLI 执行系统当前 MediaRemote 播放控制动作。
+func ControlMediaControl(ctx context.Context, command string) error {
+	_, err := runMediaControlCommandFn(ctx, MediaControlCmd, command)
+	return err
 }
 
 // GetMediaControlNowPlayingImg executes media-control command to get current playing track info

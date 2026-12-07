@@ -165,6 +165,11 @@ func UpdateTrackInsight(ctx context.Context, insight *TrackInsight) error {
 	return GetDB().WithContext(ctx).Save(insight).Error
 }
 
+// BackfillTrackInsightTrackIDTx 将历史未绑定曲目（track_id = 0）的音眸记录回填到新入库的 track.id。
+func BackfillTrackInsightTrackIDTx(tx *gorm.DB, track *Track) (int64, error) {
+	return backfillTrackIDByTripleTx(tx, &TrackInsight{}, track)
+}
+
 func GetTrackInsightsByLookup(ctx context.Context, lookup TrackInsightLookup) ([]*TrackInsight, error) {
 	var insights []*TrackInsight
 	base := GetDB().WithContext(ctx).Where("is_disabled = ?", false).Order("created_at DESC")

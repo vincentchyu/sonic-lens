@@ -248,3 +248,122 @@ func TestGetLyricsAsyncNegativeCacheAndForceBypass(t *testing.T) {
 
 	require.Equal(t, int32(2), providerCalls.Load())
 }
+
+type fakeLyricsNegativeStore struct {
+	mu          sync.Mutex
+	entries     map[string]lyricsNegativeEntry
+	lastTTL     map[string]time.Duration
+	deleteCount int
+}
+
+func newFakeLyricsNegativeStore() *fakeLyricsNegativeStore {
+	return &fakeLyricsNegativeStore{
+		entries: make(map[string]lyricsNegativeEntry),
+		lastTTL: make(map[string]time.Duration),
+	}
+}
+
+func (f *fakeLyricsNegativeStore) Get(_ context.Context, key string) (lyricsNegativeEntry, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	entry, ok := f.entries[key]
+	if !ok {
+		return lyricsNegativeEntry{}, false, nil
+	}
+	return entry, true, nil
+}
+
+func (f *fakeLyricsNegativeStore) Set(_ context.Context, key string, entry lyricsNegativeEntry, ttl time.Duration) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.entries[key] = entry
+	f.lastTTL[key] = ttl
+	return nil
+}
+
+func (f *fakeLyricsNegativeStore) Delete(_ context.Context, key string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.deleteCount++
+	delete(f.entries, key)
+	return nil
+}
+
+func TestGetLyricsAsyncUsesTieredNegativeCacheTTLAndPersistsAcrossRestart(t *testing.T) {
+	store := newFakeLyricsNegativeStore()
+	var providerCalls atomic.Int32
+	svc, broadcastCh := setupLyricsAsyncTestEnv(
+		t,
+		&mockLyricsProvider{
+			name: "LrcAPI",
+			fn: func(ctx context.Context, artist, album, track string) (string, error) {
+				call := providerCalls.Add(1)
+				if track == "FailTrack" {
+					return "", errors.New("network timeout")
+				}
+				if call >= 3 {
+					return "[00:02.00]Found after force", nil
+				}
+				return "", nil
+			},
+		},
+	)
+	svc.lyricsCoordinator.store = store
+
+	ctx := t.Context()
+
+	// 1. not_found 写入 7 天长 TTL
+	res1, err := svc.GetLyricsAsync(ctx, "Artist B", "Album B", "Instrumental", 1, 1, false)
+	require.NoError(t, err)
+	require.Equal(t, common.TrackLyricsStatusPending, res1.Status)
+	select {
+	case msg := <-broadcastCh:
+		require.Equal(t, common.TrackLyricsStatusNotFound, msg.Status)
+	case <-time.After(2 * time.Second):
+		t.Fatal("等待 not_found 广播超时")
+	}
+	notFoundKey := normalizedLyricsKey("Artist B", "Album B", "Instrumental")
+	store.mu.Lock()
+	require.Equal(t, lyricsNotFoundCacheTTL, store.lastTTL[notFoundKey])
+	store.mu.Unlock()
+
+	// 2. failed 写入 3 分钟短 TTL
+	res2, err := svc.GetLyricsAsync(ctx, "Artist B", "Album B", "FailTrack", 2, 1, false)
+	require.NoError(t, err)
+	require.Equal(t, common.TrackLyricsStatusPending, res2.Status)
+	select {
+	case msg := <-broadcastCh:
+		require.Equal(t, common.TrackLyricsStatusFailed, msg.Status)
+	case <-time.After(2 * time.Second):
+		t.Fatal("等待 failed 广播超时")
+	}
+	failedKey := normalizedLyricsKey("Artist B", "Album B", "FailTrack")
+	store.mu.Lock()
+	require.Equal(t, lyricsFailedCacheTTL, store.lastTTL[failedKey])
+	store.mu.Unlock()
+
+	// 3. 模拟服务重启：替换一个新的空白内存 coordinator，仅共享 store
+	restartedCoordinator := newLyricsFetchCoordinator()
+	restartedCoordinator.store = store
+	svc.lyricsCoordinator = restartedCoordinator
+
+	resAfterRestart, err := svc.GetLyricsAsync(ctx, "Artist B", "Album B", "Instrumental", 1, 1, false)
+	require.NoError(t, err)
+	require.Equal(t, common.TrackLyricsStatusNotFound, resAfterRestart.Status)
+	require.Equal(t, int32(2), providerCalls.Load())
+
+	// 4. force=true 同步清理外部负缓存并重新抓取成功
+	resForced, err := svc.GetLyricsAsync(ctx, "Artist B", "Album B", "Instrumental", 1, 1, true)
+	require.NoError(t, err)
+	require.Equal(t, common.TrackLyricsStatusPending, resForced.Status)
+	select {
+	case msg := <-broadcastCh:
+		require.Equal(t, common.TrackLyricsStatusReady, msg.Status)
+		require.Equal(t, "[00:02.00]Found after force", msg.Lyrics)
+	case <-time.After(2 * time.Second):
+		t.Fatal("等待 force 抓取广播超时")
+	}
+	store.mu.Lock()
+	require.GreaterOrEqual(t, store.deleteCount, 1)
+	store.mu.Unlock()
+}

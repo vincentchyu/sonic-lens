@@ -159,14 +159,19 @@ struct LyricTimelineAnchor: Equatable {
     }
 }
 
-/// 播放静默状态，用于区分“仍在更新”“已暂停/已停止更新”和“无活动播放”。
+/// 播放活动状态，用于区分“仍在更新”“已显式暂停”“已暂停/已停止更新”和“无活动播放”。
 enum PlaybackActivityState: Equatable {
     case active
+    case paused
     case pausedStale
     case inactive
 
     var isActive: Bool {
         self == .active
+    }
+
+    var isPaused: Bool {
+        self == .paused || self == .pausedStale
     }
 
     var isTransportVisible: Bool {
@@ -177,6 +182,8 @@ enum PlaybackActivityState: Equatable {
         switch self {
         case .active:
             return nil
+        case .paused:
+            return "已暂停"
         case .pausedStale:
             return "已暂停/已停止更新"
         case .inactive:
@@ -189,12 +196,51 @@ enum PlaybackActivityState: Equatable {
     }
 }
 
+enum PlaybackControlAction: String, Encodable, Equatable {
+    case play
+    case pause
+    case togglePlayPause = "toggle_play_pause"
+}
+
+struct PlaybackControlRequest: Encodable, Equatable {
+    let action: String
+    let source: String?
+
+    init(action: PlaybackControlAction = .togglePlayPause, source: String? = nil) {
+        self.action = action.rawValue
+        self.source = source
+    }
+}
+
+struct PlaybackControlResponse: Decodable, Equatable {
+    let controlled: Bool
+    let source: String?
+    let action: String?
+    let state: String?
+    let reason: String?
+    let activeBundleID: String?
+    let message: String?
+    let error: String?
+
+    enum CodingKeys: String, CodingKey {
+        case controlled
+        case source
+        case action
+        case state
+        case reason
+        case activeBundleID = "active_bundle_id"
+        case message
+        case error
+    }
+}
+
 /// 收敛播放进度同步触发键，避免同一条 WS 更新被 position / positionMs 重复驱动两次。
 struct PlaybackProgressSyncToken: Equatable {
     let trackKey: String
     let position: Int?
     let positionMs: Int?
     let receivedAt: Date?
+    let isPaused: Bool
 
     init(nowPlaying: NowPlaying?) {
         trackKey = [
@@ -206,6 +252,7 @@ struct PlaybackProgressSyncToken: Equatable {
         position = nowPlaying?.position
         positionMs = nowPlaying?.positionMs
         receivedAt = nowPlaying?.receivedAt
+        isPaused = nowPlaying?.isPaused ?? false
     }
 }
 

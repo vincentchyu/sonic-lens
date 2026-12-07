@@ -28,6 +28,7 @@ struct NowPlaying: Decodable {
     let discNumber: Int?
     let genre: String?
     var receivedAt: Date = Date()
+    var isPaused: Bool = false
 
     enum CodingKeys: String, CodingKey {
         case artist
@@ -78,6 +79,9 @@ struct NowPlaying: Decodable {
     }
 
     func playbackActivityState(at date: Date = Date()) -> PlaybackActivityState {
+        if isPaused {
+            return .paused
+        }
         let silence = date.timeIntervalSince(receivedAt)
         if silence >= Self.inactiveTimeout {
             return .inactive
@@ -86,6 +90,30 @@ struct NowPlaying: Decodable {
             return .pausedStale
         }
         return .active
+    }
+
+    func withPaused(_ paused: Bool) -> NowPlaying {
+        NowPlaying(
+            artist: artist,
+            album: album,
+            albumSubtitle: albumSubtitle,
+            track: track,
+            duration: duration,
+            position: position,
+            positionMs: positionMs,
+            sampleRate: sampleRate,
+            artwork: artwork,
+            isAppleMusicFav: isAppleMusicFav,
+            isLastFmFav: isLastFmFav,
+            appleMusicState: appleMusicState,
+            lastfmState: lastfmState,
+            favoriteState: favoriteState,
+            trackNumber: trackNumber,
+            discNumber: discNumber,
+            genre: genre,
+            receivedAt: receivedAt,
+            isPaused: paused
+        )
     }
 
     init(
@@ -106,7 +134,8 @@ struct NowPlaying: Decodable {
         trackNumber: Int?,
         discNumber: Int?,
         genre: String? = nil,
-        receivedAt: Date = Date()
+        receivedAt: Date = Date(),
+        isPaused: Bool = false
     ) {
         self.artist = artist
         self.album = album
@@ -126,5 +155,6 @@ struct NowPlaying: Decodable {
         self.discNumber = discNumber
         self.genre = genre
         self.receivedAt = receivedAt
+        self.isPaused = isPaused
     }
 }

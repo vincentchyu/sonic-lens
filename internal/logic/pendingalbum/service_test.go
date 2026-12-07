@@ -999,3 +999,28 @@ func TestServiceGetPendingAlbumGroupsWithOptions(t *testing.T) {
 	require.Equal(t, "AlbumA", created[0].Album)
 	require.Greater(t, created[0].OpenWorkItemID, int64(0))
 }
+
+func TestServiceGetPendingAlbumGroupsPageWithOptions(t *testing.T) {
+	db := newPendingAlbumServiceTestDB(t, "service_pending_album_page_options")
+	svc := NewService()
+	ctx := t.Context()
+
+	now := time.Date(2026, 12, 5, 22, 0, 0, 0, time.UTC)
+	require.NoError(t, db.Create(&model.TrackPlayRecord{
+		ID: 1, Artist: "白象", AlbumArtist: "白象", Album: "如意里", Track: "洞", PlayTime: now,
+	}).Error)
+	require.NoError(t, db.Create(&model.TrackPlayRecord{
+		ID: 2, Artist: "ArtistB", AlbumArtist: "ArtistB", Album: "AlbumB", Track: "Track2", PlayTime: now.Add(-time.Hour),
+	}).Error)
+
+	groups, total, err := svc.GetPendingAlbumGroupsPageWithOptions(ctx, model.PendingAlbumGroupQueryOptions{
+		Keyword: "如意",
+		Sort:    "latest_play",
+		Limit:   10,
+		Offset:  0,
+	})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), total)
+	require.Len(t, groups, 1)
+	require.Equal(t, "如意里", groups[0].Album)
+}

@@ -219,3 +219,34 @@ func TestAppleMusicGetNowPlayingTrackInfoV2(t *testing.T) {
 		assert.Nil(t, GetNowPlayingTrackInfoV2(t.Context()))
 	})
 }
+
+func TestAppleMusicPlaybackControl(t *testing.T) {
+	orig := runAppleScriptFn
+	defer func() { runAppleScriptFn = orig }()
+
+	t.Run("Play下发play指令", func(t *testing.T) {
+		runAppleScriptFn = func(ctx context.Context, command string) (string, error) {
+			assert.Equal(t, `tell application "Music" to play`, command)
+			return "", nil
+		}
+		require.NoError(t, Play(t.Context()))
+	})
+
+	t.Run("Pause下发pause指令", func(t *testing.T) {
+		runAppleScriptFn = func(ctx context.Context, command string) (string, error) {
+			assert.Equal(t, `tell application "Music" to pause`, command)
+			return "", nil
+		}
+		require.NoError(t, Pause(t.Context()))
+	})
+
+	t.Run("PlayPause下发playpause指令并透传错误", func(t *testing.T) {
+		runAppleScriptFn = func(ctx context.Context, command string) (string, error) {
+			assert.Equal(t, `tell application "Music" to playpause`, command)
+			return "", errors.New("script failed")
+		}
+		err := PlayPause(t.Context())
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "script failed")
+	})
+}

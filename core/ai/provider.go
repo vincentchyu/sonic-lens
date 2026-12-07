@@ -105,6 +105,20 @@ type RawChatClient interface {
 	GetModelName() string
 }
 
+// mapRawStepToProgressCode 将底层步骤名映射为结构化任务步骤代码。
+func mapRawStepToProgressCode(step string) common.InsightJobStepCode {
+	switch step {
+	case "sync_step1":
+		return common.InsightJobStepTranslateLyrics
+	case "sync_step2":
+		return common.InsightJobStepAppreciateLyrics
+	case "sync_step3":
+		return common.InsightJobStepDeepAnalysis
+	default:
+		return ""
+	}
+}
+
 // executeStepWithRetry 封装单步 LLM 请求与 JSON 解析，带有退避重试机制（最多重试 maxRetries 次）
 func executeStepWithRetry(
 	ctx context.Context, client RawChatClient, req TrackAnalysisRequest,
@@ -112,9 +126,20 @@ func executeStepWithRetry(
 ) error {
 	const maxRetries = 2
 	var lastErr error
+	stepCode := mapRawStepToProgressCode(step)
 
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		if attempt > 0 {
+			if stepCode != "" {
+				common.ReportInsightJobProgress(
+					ctx, common.InsightJobProgressEvent{
+						StepCode: stepCode,
+						Status:   common.InsightJobStepStatusRunning,
+						Attempt:  attempt,
+						Note:     fmt.Sprintf("第 %d 次重试中", attempt),
+					},
+				)
+			}
 			time.Sleep(time.Duration(attempt*500) * time.Millisecond)
 			log.Warn(
 				ctx, "AI 单步分析请求失败，触发自动重试",
@@ -159,12 +184,32 @@ func multiStepAnalyzeTrack(ctx context.Context, client RawChatClient, req TrackA
 	if isInstrumental {
 		log.Info(ctx, "检测到纯音乐/无歌词曲目，自动跳过 Step 1 翻译 LLM 调用", zap.String("track", req.Title))
 		lyricsTranslation = "[纯音乐 / 无歌词曲目]"
+		common.ReportInsightJobProgress(
+			ctx, common.InsightJobProgressEvent{
+				StepCode: common.InsightJobStepTranslateLyrics,
+				Status:   common.InsightJobStepStatusSkipped,
+				Note:     "纯音乐/无歌词，已跳过",
+			},
+		)
 	} else if isChinese {
 		log.Info(
 			ctx, "检测到纯中文歌词，自动跳过 Step 1 翻译 LLM 调用，使用本地格式化结果", zap.String("track", req.Title),
 		)
 		lyricsTranslation = FormatChineseLyricsTranslation(req.Lyrics)
+		common.ReportInsightJobProgress(
+			ctx, common.InsightJobProgressEvent{
+				StepCode: common.InsightJobStepTranslateLyrics,
+				Status:   common.InsightJobStepStatusSkipped,
+				Note:     "纯中文歌词，本地格式化完成",
+			},
+		)
 	} else {
+		common.ReportInsightJobProgress(
+			ctx, common.InsightJobProgressEvent{
+				StepCode: common.InsightJobStepTranslateLyrics,
+				Status:   common.InsightJobStepStatusRunning,
+			},
+		)
 		sys1 := buildTrackInsightStep1SystemPrompt(req)
 		schema1 := GetTrackInsightStep1Schema()
 		usr1 := buildTrackInsightUserPrompt(req)
@@ -174,8 +219,21 @@ func multiStepAnalyzeTrack(ctx context.Context, client RawChatClient, req TrackA
 		if err := executeStepWithRetry(ctx, client, req, sys1, usr1, schema1, "sync_step1", &res1); err != nil {
 			log.Warn(ctx, "Step 1 歌词翻译多次重试后仍失败，触发优雅降级", zap.Error(err))
 			lyricsTranslation = "[歌词翻译暂时缺失]"
+			common.ReportInsightJobProgress(
+				ctx, common.InsightJobProgressEvent{
+					StepCode: common.InsightJobStepTranslateLyrics,
+					Status:   common.InsightJobStepStatusDegraded,
+					Note:     "重试后降级继续",
+				},
+			)
 		} else {
 			lyricsTranslation = res1.LyricsTranslation
+			common.ReportInsightJobProgress(
+				ctx, common.InsightJobProgressEvent{
+					StepCode: common.InsightJobStepTranslateLyrics,
+					Status:   common.InsightJobStepStatusCompleted,
+				},
+			)
 		}
 	}
 
@@ -183,7 +241,20 @@ func multiStepAnalyzeTrack(ctx context.Context, client RawChatClient, req TrackA
 	if isInstrumental {
 		log.Info(ctx, "检测到纯音乐/无歌词曲目，自动跳过 Step 2 分段赏析 LLM 调用", zap.String("track", req.Title))
 		appreciateAnalysis = "[纯音乐曲目，无需逐句歌词赏析，详见下文风格与编曲分析]"
+		common.ReportInsightJobProgress(
+			ctx, common.InsightJobProgressEvent{
+				StepCode: common.InsightJobStepAppreciateLyrics,
+				Status:   common.InsightJobStepStatusSkipped,
+				Note:     "纯音乐曲目，已跳过",
+			},
+		)
 	} else {
+		common.ReportInsightJobProgress(
+			ctx, common.InsightJobProgressEvent{
+				StepCode: common.InsightJobStepAppreciateLyrics,
+				Status:   common.InsightJobStepStatusRunning,
+			},
+		)
 		sys2 := buildTrackInsightStep2SystemPrompt(req, lyricsTranslation)
 		schema2 := GetTrackInsightStep2Schema()
 		usr2 := buildTrackInsightUserPrompt(req)
@@ -193,12 +264,31 @@ func multiStepAnalyzeTrack(ctx context.Context, client RawChatClient, req TrackA
 		if err := executeStepWithRetry(ctx, client, req, sys2, usr2, schema2, "sync_step2", &res2); err != nil {
 			log.Warn(ctx, "Step 2 分段解读多次重试后仍失败，触发优雅降级", zap.Error(err))
 			appreciateAnalysis = "[分段解读暂时缺失]"
+			common.ReportInsightJobProgress(
+				ctx, common.InsightJobProgressEvent{
+					StepCode: common.InsightJobStepAppreciateLyrics,
+					Status:   common.InsightJobStepStatusDegraded,
+					Note:     "重试后降级继续",
+				},
+			)
 		} else {
 			appreciateAnalysis = res2.AppreciateAnalysis
+			common.ReportInsightJobProgress(
+				ctx, common.InsightJobProgressEvent{
+					StepCode: common.InsightJobStepAppreciateLyrics,
+					Status:   common.InsightJobStepStatusCompleted,
+				},
+			)
 		}
 	}
 
 	// Step 3: Deep Analysis & Metadata
+	common.ReportInsightJobProgress(
+		ctx, common.InsightJobProgressEvent{
+			StepCode: common.InsightJobStepDeepAnalysis,
+			Status:   common.InsightJobStepStatusRunning,
+		},
+	)
 	sys3 := buildTrackInsightStep3SystemPrompt(req, lyricsTranslation, appreciateAnalysis)
 	schema3 := GetTrackInsightStep3Schema()
 	usr3 := buildTrackInsightUserPrompt(req)
@@ -212,9 +302,30 @@ func multiStepAnalyzeTrack(ctx context.Context, client RawChatClient, req TrackA
 					"literary_analysis": "综合文学分析生成失败或超时。",
 				},
 			}
+			common.ReportInsightJobProgress(
+				ctx, common.InsightJobProgressEvent{
+					StepCode: common.InsightJobStepDeepAnalysis,
+					Status:   common.InsightJobStepStatusDegraded,
+					Note:     "超时降级合成",
+				},
+			)
 		} else {
+			common.ReportInsightJobProgress(
+				ctx, common.InsightJobProgressEvent{
+					StepCode: common.InsightJobStepDeepAnalysis,
+					Status:   common.InsightJobStepStatusFailed,
+					Note:     err.Error(),
+				},
+			)
 			return nil, fmt.Errorf("多步分析全部步骤均失败: %w", err)
 		}
+	} else {
+		common.ReportInsightJobProgress(
+			ctx, common.InsightJobProgressEvent{
+				StepCode: common.InsightJobStepDeepAnalysis,
+				Status:   common.InsightJobStepStatusCompleted,
+			},
+		)
 	}
 
 	// Merge all steps

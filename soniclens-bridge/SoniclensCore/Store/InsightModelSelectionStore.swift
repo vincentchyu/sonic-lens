@@ -25,6 +25,7 @@ final class InsightModelSelectionStore {
     private let preferredPlatformStoragePrefix = "soniclens.bridge.preferred_ai_platform."
     private let preferredModelStoragePrefix = "soniclens.bridge.preferred_ai_model."
     private let legacyPreferredModelStoragePrefix = "soniclens.bridge.preferred_ai_model_legacy."
+    private let modelCatalogRequestTimeout: TimeInterval = 20
 
     init(userDefaults: UserDefaults = .standard) {
         self.userDefaults = userDefaults
@@ -37,7 +38,10 @@ final class InsightModelSelectionStore {
         }
 
         let client = APIClient(baseURL: server.baseURL)
-        let response: AIPlatformListResponse = try await client.getJSON(path: APIPath.aiModels)
+        let response: AIPlatformListResponse = try await client.getJSON(
+            path: APIPath.aiModels,
+            timeout: modelCatalogRequestTimeout
+        )
         let platforms = response.platforms
         aiPlatformCache[cacheKey] = platforms
         return platforms
@@ -50,7 +54,10 @@ final class InsightModelSelectionStore {
         }
 
         let client = APIClient(baseURL: server.baseURL)
-        let response: AIModelListResponse = try await client.getJSON(path: APIPath.aiPlatformModels(platformID: platformID))
+        let response: AIModelListResponse = try await client.getJSON(
+            path: APIPath.aiPlatformModels(platformID: platformID),
+            timeout: modelCatalogRequestTimeout
+        )
         let models = response.models
         var scopedCache = aiModelCache[cacheKey] ?? [:]
         scopedCache[platformID] = models

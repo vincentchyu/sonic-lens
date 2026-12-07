@@ -43,12 +43,35 @@ func NewBasePlayerChecker(
 		scrobbledTracks:     make(map[string]bool),
 		nowPlayingCh:        make(chan nowPlayingTask, 1),
 		scrobbleCh:          make(chan scrobbleTask, scrobbleQueueSize),
+		wakeCh:              make(chan struct{}, 1),
 		workerStopCh:        make(chan struct{}),
 		healthChannels:      newInitialHealthChannels(),
 		pushCount:           pushCount,
 		atomicPlaying:       atomicPlaying,
 		currentPlayingCache: currentPlayingCache,
 		trackService:        trackService,
+	}
+}
+
+func (b *BasePlayerChecker) attachSharedPlaybackState(
+	pausedCache *sync.Map,
+	lastActive *atomic.Pointer[common.PlayerType],
+) {
+	if b == nil {
+		return
+	}
+	b.pausedPlayingCache = pausedCache
+	b.lastActiveSource = lastActive
+}
+
+// TriggerImmediateCheck 唤醒处于等待或慢轮询的检查器，立即执行一次状态采集与推送对账。
+func (b *BasePlayerChecker) TriggerImmediateCheck() {
+	if b == nil || b.wakeCh == nil {
+		return
+	}
+	select {
+	case b.wakeCh <- struct{}{}:
+	default:
 	}
 }
 
@@ -159,7 +182,12 @@ func (b *BasePlayerChecker) CheckPlayingTrack(ctx context.Context, stop <-chan s
 	b.controllerFavoriteTrackKey = ""
 	b.activePlaying = false
 	b.latestWsInfo = nil
+	b.pausedWsInfo = nil
 	b.stateMu.Unlock()
+
+	if b.wakeCh == nil {
+		b.wakeCh = make(chan struct{}, 1)
+	}
 
 	var eventCh <-chan struct{}
 	if ed, ok := b.controller.(eventDrivenPlayerController); ok {
@@ -173,6 +201,13 @@ func (b *BasePlayerChecker) CheckPlayingTrack(ctx context.Context, stop <-chan s
 	b.trackChanged = true // 第一次启动
 	for {
 		select {
+		case <-b.wakeCh:
+			if b.isLongCheck {
+				b.isLongCheck = false
+				b.timer.Reset(b.defaultSleep)
+			}
+			b.tmpCount = 0
+			b.checkCycle(ctx)
 		case <-eventCh:
 			if b.isLongCheck {
 				b.isLongCheck = false
@@ -245,19 +280,27 @@ func (b *BasePlayerChecker) checkCycle(ctx context.Context) {
 			if playerInfo == nil {
 				log.Warn(ctx, string(b.source)+" 当前处于播放态但未获取到曲目信息")
 			}
+		} else if state == common.PlayerStatePaused {
+			playerInfo = nil
+			b.stateMu.Lock()
+			alreadyPaused := b.pausedWsInfo != nil
+			b.stateMu.Unlock()
+			_, playingCached := b.currentPlayingCache.Load(b.source)
+			if playingCached || !alreadyPaused && b.hasCachedTrackForPause() {
+				log.Info(ctx, string(b.source)+" 检测到播放已暂停", zap.String("state", state))
+				b.handlePauseEvent(ctx)
+			}
 		} else {
 			playerInfo = nil
-			if _, ok := b.currentPlayingCache.Load(b.source); ok {
-				log.Info(ctx, string(b.source)+" 检测到播放停止或暂停", zap.String("state", state))
-				b.currentPlayingCache.Delete(b.source)
+			if b.clearCachedPlaybackState() {
+				log.Info(ctx, string(b.source)+" 检测到播放已停止", zap.String("state", state))
 				b.handleStopEvent(ctx)
 			}
 		}
 	} else {
 		playerInfo = nil
-		if _, ok := b.currentPlayingCache.Load(b.source); ok {
+		if b.clearCachedPlaybackState() {
 			log.Info(ctx, string(b.source)+" 检测到播放器已退出")
-			b.currentPlayingCache.Delete(b.source)
 			b.handleStopEvent(ctx)
 		}
 	}
@@ -265,6 +308,128 @@ func (b *BasePlayerChecker) checkCycle(ctx context.Context) {
 	if playerInfo != nil {
 		// todo 怎么解耦 现在只是暂时拆去service，后续考虑异步分发
 		b.processPlayingTrack(ctx, playerInfo)
+	}
+}
+
+func (b *BasePlayerChecker) hasCachedTrackForPause() bool {
+	b.stateMu.Lock()
+	defer b.stateMu.Unlock()
+	return b.latestWsInfo != nil
+}
+
+func (b *BasePlayerChecker) clearCachedPlaybackState() bool {
+	_, playingCached := b.currentPlayingCache.Load(b.source)
+	if playingCached {
+		b.currentPlayingCache.Delete(b.source)
+	}
+	pausedCached := false
+	if b.pausedPlayingCache != nil {
+		_, pausedCached = b.pausedPlayingCache.Load(b.source)
+		if pausedCached {
+			b.pausedPlayingCache.Delete(b.source)
+		}
+	}
+	b.stateMu.Lock()
+	hadLocalSnapshot := b.latestWsInfo != nil || b.pausedWsInfo != nil
+	b.stateMu.Unlock()
+	return playingCached || pausedCached || hadLocalSnapshot
+}
+
+func (b *BasePlayerChecker) hasOtherActivePlaying() bool {
+	for _, src := range []common.PlayerType{
+		common.PlayerAudirvana,
+		common.PlayerFoobar2000,
+		common.PlayerNetEase,
+		common.PlayerRoon,
+		common.PlayerAppleMusic,
+	} {
+		if src == b.source {
+			continue
+		}
+		if _, ok := b.currentPlayingCache.Load(src); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *BasePlayerChecker) findOtherPausedSnapshot() *websocket.WsInfo {
+	if b.pausedPlayingCache == nil {
+		return nil
+	}
+	if b.lastActiveSource != nil {
+		if ptr := b.lastActiveSource.Load(); ptr != nil && *ptr != "" && *ptr != b.source {
+			if raw, ok := b.pausedPlayingCache.Load(*ptr); ok {
+				if info, ok := raw.(*websocket.WsInfo); ok && info != nil {
+					return cloneWsInfo(info)
+				}
+			}
+		}
+	}
+	for _, src := range []common.PlayerType{
+		common.PlayerAppleMusic,
+		common.PlayerAudirvana,
+		common.PlayerRoon,
+		common.PlayerNetEase,
+		common.PlayerFoobar2000,
+	} {
+		if src == b.source {
+			continue
+		}
+		if raw, ok := b.pausedPlayingCache.Load(src); ok {
+			if info, ok := raw.(*websocket.WsInfo); ok && info != nil {
+				return cloneWsInfo(info)
+			}
+		}
+	}
+	return nil
+}
+
+// handlePauseEvent 处理暂停事件：保留最近曲目与快照并向外广播 paused，供客户端冻结进度并在二次触发时恢复。
+func (b *BasePlayerChecker) handlePauseEvent(ctx context.Context) {
+	pauseCtx := ctx
+	if b.currentTrackCtx != nil {
+		pauseCtx = b.currentTrackCtx
+	}
+
+	var cachedPlaying *websocket.WsInfo
+	if raw, ok := b.currentPlayingCache.Load(b.source); ok {
+		if ws, ok := raw.(*websocket.WsInfo); ok && ws != nil {
+			cachedPlaying = cloneWsInfo(ws)
+		}
+		b.currentPlayingCache.Delete(b.source)
+	}
+
+	b.stateMu.Lock()
+	b.sessionSeq++
+	b.activePlaying = false
+	var pausedWS *websocket.WsInfo
+	switch {
+	case b.latestWsInfo != nil:
+		pausedWS = cloneWsInfo(b.latestWsInfo)
+	case cachedPlaying != nil:
+		pausedWS = cloneWsInfo(cachedPlaying)
+	default:
+		pausedWS = &websocket.WsInfo{Source: string(b.source)}
+	}
+	pausedWS.Type = "paused"
+	pausedWS.Source = string(b.source)
+	b.pausedWsInfo = cloneWsInfo(pausedWS)
+	b.stateMu.Unlock()
+
+	if b.pausedPlayingCache != nil {
+		b.pausedPlayingCache.Store(b.source, cloneWsInfo(pausedWS))
+	}
+
+	if !b.hasOtherActivePlaying() {
+		addTrackPlaybackEvent(
+			b.currentTrackSpan,
+			"player_paused",
+			attribute.String("player.source", string(b.source)),
+		)
+		websocket.BroadcastMessage(pauseCtx, pausedWS)
+		b.atomicPlaying.Store(false)
+		log.Info(ctx, string(b.source)+" 已广播暂停播放事件")
 	}
 }
 
@@ -280,45 +445,35 @@ func (b *BasePlayerChecker) handleStopEvent(ctx context.Context) {
 	b.sessionSeq++
 	b.activePlaying = false
 	b.latestWsInfo = nil
+	b.pausedWsInfo = nil
 	b.stateMu.Unlock()
 
-	// 检查是否还有其他播放器在播放
-	_, audirvanaPlaying := b.currentPlayingCache.Load(common.PlayerAudirvana)
-	_, foobarPlaying := b.currentPlayingCache.Load(common.PlayerFoobar2000)
-	_, netEasePlaying := b.currentPlayingCache.Load(common.PlayerNetEase)
-	_, roonPlaying := b.currentPlayingCache.Load(common.PlayerRoon)
-	_, appleMusicPlaying := b.currentPlayingCache.Load(common.PlayerAppleMusic)
-
-	// 如果没有其他播放器在播放，则发送停止消息
-	shouldStop := false
-	switch b.source {
-	case common.PlayerAudirvana:
-		shouldStop = !foobarPlaying && !netEasePlaying && !roonPlaying && !appleMusicPlaying
-	case common.PlayerFoobar2000:
-		shouldStop = !audirvanaPlaying && !netEasePlaying && !roonPlaying && !appleMusicPlaying
-	case common.PlayerNetEase:
-		shouldStop = !audirvanaPlaying && !foobarPlaying && !roonPlaying && !appleMusicPlaying
-	case common.PlayerRoon:
-		shouldStop = !audirvanaPlaying && !foobarPlaying && !netEasePlaying && !appleMusicPlaying
-	case common.PlayerAppleMusic:
-		shouldStop = !audirvanaPlaying && !foobarPlaying && !netEasePlaying && !roonPlaying
+	if b.pausedPlayingCache != nil {
+		b.pausedPlayingCache.Delete(b.source)
 	}
 
-	if shouldStop {
-		addTrackPlaybackEvent(
-			b.currentTrackSpan,
-			"player_stopped",
-			attribute.String("player.source", string(b.source)),
-		)
-		websocket.BroadcastMessage(
-			stopCtx,
-			&websocket.WsInfo{
-				Type:   "stop",
-				Source: string(b.source),
-			},
-		)
-		b.atomicPlaying.Store(false)
-		log.Info(ctx, string(b.source)+" 已广播停止播放事件")
+	// 如果没有其他播放器在播放，则检查是否还有其他处于暂停态的监听源
+	if !b.hasOtherActivePlaying() {
+		if otherPaused := b.findOtherPausedSnapshot(); otherPaused != nil {
+			websocket.BroadcastMessage(stopCtx, otherPaused)
+			b.atomicPlaying.Store(false)
+			log.Info(ctx, string(b.source)+" 已停止，保留其他暂停中监听源状态", zap.String("paused_source", otherPaused.Source))
+		} else {
+			addTrackPlaybackEvent(
+				b.currentTrackSpan,
+				"player_stopped",
+				attribute.String("player.source", string(b.source)),
+			)
+			websocket.BroadcastMessage(
+				stopCtx,
+				&websocket.WsInfo{
+					Type:   "stop",
+					Source: string(b.source),
+				},
+			)
+			b.atomicPlaying.Store(false)
+			log.Info(ctx, string(b.source)+" 已广播停止播放事件")
+		}
 	}
 
 	b.endCurrentTrackPlaybackSpan()
@@ -349,7 +504,13 @@ func (b *BasePlayerChecker) processPlayingTrack(ctx context.Context, playerInfo 
 	setTrackPlaybackSpanAttributes(b.currentTrackSpan, b.source, snapshot)
 
 	// 热路径第一时间更新本地缓存并广播 now_playing，绝不等待 Last.fm / 对象存储 / AppleScript
+	if b.pausedPlayingCache != nil {
+		b.pausedPlayingCache.Delete(b.source)
+	}
 	b.currentPlayingCache.Store(b.source, wsInfo)
+	if b.lastActiveSource != nil {
+		b.lastActiveSource.Store(new(b.source))
+	}
 	b.atomicPlaying.Store(true)
 	websocket.BroadcastMessage(trackCtx, wsInfo)
 
@@ -411,6 +572,7 @@ func (b *BasePlayerChecker) prepareLocalPlayingSnapshot(
 		b.controllerFavoriteTrackKey = ""
 	}
 	b.activePlaying = true
+	b.pausedWsInfo = nil
 	sessionSeq := b.sessionSeq
 
 	coverArtURL := ""

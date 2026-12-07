@@ -122,8 +122,9 @@ final class InsightAnalysisCoordinator: ObservableObject {
         let route = resolvedRoute(for: job)
         apply(job: job, route: route, eventDate: Date(), shouldQueueRoute: false)
         #if os(iOS)
+        let syncedJob = activeJob ?? job
         Task {
-            await liveActivityManager.startOrUpdate(for: job, route: route, using: server)
+            await liveActivityManager.startOrUpdate(for: syncedJob, route: route, using: server)
         }
         #endif
     }
@@ -139,7 +140,7 @@ final class InsightAnalysisCoordinator: ObservableObject {
             let route = resolvedRoute(for: response.job)
             apply(job: response.job, route: route, eventDate: Date(), shouldQueueRoute: false)
             #if os(iOS)
-            await liveActivityManager.startOrUpdate(for: response.job, route: route, using: server)
+            await liveActivityManager.startOrUpdate(for: self.activeJob ?? response.job, route: route, using: server)
             #endif
         } catch {
             logger.error("对账音眸任务状态失败 id=\(activeJob.id, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
@@ -187,14 +188,15 @@ final class InsightAnalysisCoordinator: ObservableObject {
         eventDate: Date?,
         shouldQueueRoute: Bool
     ) {
-        activeJob = job
+        let resolvedJob = job.merged(withPrevious: activeJob)
+        activeJob = resolvedJob
         if let eventDate {
             lastInsightJobEventAt = eventDate
         }
         currentRoute = route ?? currentRoute
         pendingRoute = shouldQueueRoute ? (route ?? currentRoute) : nil
         logger.debug(
-            "更新音眸任务状态 id=\(job.id, privacy: .public) phase=\(job.phase.rawValue, privacy: .public) 封面=\(self.describeArtworkURL((route ?? self.currentRoute)?.artworkDescriptor?.remoteURL), privacy: .public)"
+            "更新音眸任务状态 id=\(resolvedJob.id, privacy: .public) phase=\(resolvedJob.phase.rawValue, privacy: .public) progress=\(resolvedJob.progressSummary.percent, privacy: .public)% step=\(resolvedJob.progressSummary.currentStepLabel, privacy: .public) 封面=\(self.describeArtworkURL((route ?? self.currentRoute)?.artworkDescriptor?.remoteURL), privacy: .public)"
         )
         persist(routeOverride: route)
     }

@@ -128,6 +128,9 @@ type Service interface {
 	GetPendingAlbumGroupsWithOptions(
 		ctx context.Context, opts model.PendingAlbumGroupQueryOptions,
 	) ([]*model.PendingAlbumGroup, error)
+	GetPendingAlbumGroupsPageWithOptions(
+		ctx context.Context, opts model.PendingAlbumGroupQueryOptions,
+	) ([]*model.PendingAlbumGroup, int64, error)
 	CreateOrGetPendingAlbumWorkItem(ctx context.Context, identityKey string) (*model.PendingAlbumWorkItem, error)
 	GetPendingAlbumWorkItemDetail(ctx context.Context, workItemID int64) (*model.PendingAlbumWorkItemDetail, error)
 	RefreshPendingAlbumWorkItemContext(ctx context.Context, workItemID int64) (*model.PendingAlbumWorkItem, error)
@@ -202,6 +205,13 @@ func (s *serviceImpl) GetPendingAlbumGroupsWithOptions(
 	ctx context.Context, opts model.PendingAlbumGroupQueryOptions,
 ) ([]*model.PendingAlbumGroup, error) {
 	return model.GetPendingAlbumGroupsWithOptions(ctx, opts)
+}
+
+// GetPendingAlbumGroupsPageWithOptions 按指定条件分页获取待归因专辑分组及总数。
+func (s *serviceImpl) GetPendingAlbumGroupsPageWithOptions(
+	ctx context.Context, opts model.PendingAlbumGroupQueryOptions,
+) ([]*model.PendingAlbumGroup, int64, error) {
+	return model.GetPendingAlbumGroupsPageWithOptions(ctx, opts)
 }
 
 func (s *serviceImpl) CreateOrGetPendingAlbumWorkItem(

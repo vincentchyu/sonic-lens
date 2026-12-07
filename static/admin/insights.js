@@ -561,9 +561,23 @@ async function handleAiInsightClick() {
         if (actionFooter) actionFooter.style.display = "none";
         if (!streamContent) return;
 
-        const progress = Math.max(0, Math.min(100, Number(job.progress || 0)));
-        const statusText = job.status === 'queued' ? '任务排队中...' : '深度音眸解析中...';
-        const stepText = job.current_step || (job.status === 'queued' ? '等待任务调度' : '正在执行多步意境解析与翻译');
+        const meta = typeof window.deriveInsightJobProgressMeta === 'function'
+            ? window.deriveInsightJobProgressMeta(job)
+            : {
+                percent: Math.max(0, Math.min(100, Number(job.progress || 0))),
+                stepRatioText: Number(job.total_steps || 0) > 0 ? `${Math.max(1, Number(job.current_step_index || 1))}/${job.total_steps}` : '',
+                remainingText: '',
+                currentStepLabel: job.current_step || (job.status === 'queued' ? '等待任务调度' : '正在执行多步意境解析与翻译')
+            };
+        const stepPillsHtml = typeof window.renderInsightJobStepPills === 'function'
+            ? window.renderInsightJobStepPills(job)
+            : '';
+        const statusText = job.status === 'queued'
+            ? '任务排队中...'
+            : meta.stepRatioText
+                ? `深度音眸解析中 · 第 ${meta.stepRatioText} 步`
+                : '深度音眸解析中...';
+        const stepLine = [meta.currentStepLabel, meta.remainingText].filter(Boolean).join(' · ');
         const provider = job.provider || 'AI';
         const model = job.model || '';
         const modelBadge = model ? `${provider} · ${model}` : provider;
@@ -571,17 +585,19 @@ async function handleAiInsightClick() {
         streamContent.innerHTML = `
             <div class="ai-job-progress-card" style="padding: 24px 16px; text-align: center; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 220px;">
                 <div class="ai-ripple" style="margin-bottom: 16px;"><div></div><div></div></div>
-                <div style="font-size: 1.1em; font-weight: 600; color: var(--text-primary); margin-bottom: 6px;">${statusText}</div>
-                <div style="font-size: 0.9em; color: var(--text-secondary); margin-bottom: 16px;">${escapeHtmlText(stepText)}</div>
+                <div style="font-size: 1.1em; font-weight: 600; color: var(--text-primary); margin-bottom: 6px;">${escapeHtmlText(statusText)}</div>
+                <div style="font-size: 0.9em; color: var(--text-secondary); margin-bottom: 16px;">${escapeHtmlText(stepLine)}</div>
                 
-                <div style="width: 80%; max-width: 320px; background: rgba(125, 125, 125, 0.2); border-radius: 999px; height: 8px; overflow: hidden; margin-bottom: 12px;">
-                    <div style="width: ${progress}%; height: 100%; background: linear-gradient(90deg, #3b82f6, #8b5cf6); border-radius: 999px; transition: width 0.3s ease;"></div>
+                <div style="width: 80%; max-width: 360px; background: rgba(125, 125, 125, 0.2); border-radius: 999px; height: 8px; overflow: hidden; margin-bottom: 12px;">
+                    <div style="width: ${meta.percent}%; height: 100%; background: linear-gradient(90deg, #3b82f6, #8b5cf6); border-radius: 999px; transition: width 0.3s ease;"></div>
                 </div>
-                <div style="font-size: 0.8em; color: var(--text-secondary); display: flex; gap: 12px; align-items: center;">
-                    <span>进度: ${progress}%</span>
+                <div style="font-size: 0.8em; color: var(--text-secondary); display: flex; gap: 12px; align-items: center; flex-wrap: wrap; justify-content: center;">
+                    <span>进度: ${meta.percent}%</span>
+                    ${meta.stepRatioText ? `<span>·</span><span>步骤 ${escapeHtmlText(meta.stepRatioText)}</span>` : ''}
                     <span>·</span>
                     <span class="queue-chip queue-chip-job" style="font-size: 0.85em; padding: 2px 8px;">${escapeHtmlText(modelBadge)}</span>
                 </div>
+                ${stepPillsHtml}
                 <div style="margin-top: 18px; display: flex; gap: 10px;">
                     <button class="time-filter" style="font-size: 0.8em; padding: 4px 12px; border-radius: 6px;" onclick="cancelActiveTrackInsightJob('${contextType}', '${escapeHtmlText(job.id)}')">取消任务</button>
                     ${typeof showInsightJobDetails === 'function' ? `<button class="time-filter" style="font-size: 0.8em; padding: 4px 12px; border-radius: 6px;" onclick="showInsightJobDetails('${escapeHtmlText(job.id)}')">查看详情</button>` : ''}
@@ -1491,26 +1507,39 @@ async function handleAiInsightClick() {
 
         if (albumInsightState.generating) {
             const job = albumInsightState.activeJob;
-            const progress = job ? Math.max(0, Math.min(100, Number(job.progress || 0))) : 0;
-            const stepText = job?.current_step || "正在按曲序聚合已有曲目音眸，生成整张专辑的主题与结构...";
+            const meta = job && typeof window.deriveInsightJobProgressMeta === 'function'
+                ? window.deriveInsightJobProgressMeta(job)
+                : {
+                    percent: job ? Math.max(0, Math.min(100, Number(job.progress || 0))) : 0,
+                    stepRatioText: job && Number(job.total_steps || 0) > 0 ? `${Math.max(1, Number(job.current_step_index || 1))}/${job.total_steps}` : '',
+                    remainingText: '',
+                    currentStepLabel: job?.current_step || "正在按曲序聚合已有曲目音眸，生成整张专辑的主题与结构..."
+                };
+            const stepPillsHtml = job && typeof window.renderInsightJobStepPills === 'function'
+                ? window.renderInsightJobStepPills(job)
+                : '';
+            const titleText = meta.stepRatioText ? `正在生成专辑音眸 · 第 ${meta.stepRatioText} 步` : "正在生成专辑音眸";
+            const stepLine = [meta.currentStepLabel, meta.remainingText].filter(Boolean).join(' · ');
             const provider = job?.provider || 'AI';
             const model = job?.model || '';
             const modelBadge = model ? `${provider} · ${model}` : provider;
             container.innerHTML = `
                 <div class="album-insight-status" style="text-align: center; padding: 32px 16px;">
                     <div class="ai-ripple" style="margin-bottom: 16px;"><div></div><div></div></div>
-                    <div style="font-size: 1.1em; font-weight: 600; color: var(--text-primary); margin-bottom: 6px;">正在生成专辑音眸</div>
-                    <div style="font-size: 0.9em; color: var(--text-secondary); margin-bottom: 16px;">${escapeHtmlText(stepText)}</div>
-                    <div style="width: 80%; max-width: 320px; margin: 0 auto 12px; background: rgba(125, 125, 125, 0.2); border-radius: 999px; height: 8px; overflow: hidden;">
-                        <div style="width: ${progress}%; height: 100%; background: linear-gradient(90deg, #3b82f6, #8b5cf6); border-radius: 999px; transition: width 0.3s ease;"></div>
+                    <div style="font-size: 1.1em; font-weight: 600; color: var(--text-primary); margin-bottom: 6px;">${escapeHtmlText(titleText)}</div>
+                    <div style="font-size: 0.9em; color: var(--text-secondary); margin-bottom: 16px;">${escapeHtmlText(stepLine)}</div>
+                    <div style="width: 80%; max-width: 360px; margin: 0 auto 12px; background: rgba(125, 125, 125, 0.2); border-radius: 999px; height: 8px; overflow: hidden;">
+                        <div style="width: ${meta.percent}%; height: 100%; background: linear-gradient(90deg, #3b82f6, #8b5cf6); border-radius: 999px; transition: width 0.3s ease;"></div>
                     </div>
-                    <div style="font-size: 0.8em; color: var(--text-secondary); display: flex; gap: 12px; align-items: center; justify-content: center; margin-bottom: 14px;">
-                        <span>进度: ${progress}%</span>
+                    <div style="font-size: 0.8em; color: var(--text-secondary); display: flex; gap: 12px; align-items: center; justify-content: center; flex-wrap: wrap; margin-bottom: 14px;">
+                        <span>进度: ${meta.percent}%</span>
+                        ${meta.stepRatioText ? `<span>·</span><span>步骤 ${escapeHtmlText(meta.stepRatioText)}</span>` : ''}
                         <span>·</span>
                         <span class="queue-chip queue-chip-job" style="font-size: 0.85em; padding: 2px 8px;">${escapeHtmlText(modelBadge)}</span>
                     </div>
+                    ${stepPillsHtml}
                     ${job?.id ? `
-                        <div style="display: flex; gap: 10px; justify-content: center;">
+                        <div style="margin-top: 16px; display: flex; gap: 10px; justify-content: center;">
                             <button class="time-filter" style="font-size: 0.8em; padding: 4px 12px; border-radius: 6px;" onclick="cancelActiveAlbumInsightJob('${escapeHtmlText(job.id)}')">取消任务</button>
                             ${typeof showInsightJobDetails === 'function' ? `<button class="time-filter" style="font-size: 0.8em; padding: 4px 12px; border-radius: 6px;" onclick="showInsightJobDetails('${escapeHtmlText(job.id)}')">查看流水</button>` : ''}
                         </div>

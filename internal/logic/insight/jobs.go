@@ -3,6 +3,8 @@ package insight
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -216,6 +218,7 @@ func (s *serviceImpl) buildInsightJob(
 		return nil, err
 	}
 
+	initialSteps := buildInitialInsightJobSteps(req.TargetType, selection.Platform)
 	job := &model.InsightJob{
 		ID:                  uuid.NewString(),
 		AnalysisTargetType:  req.TargetType,
@@ -225,6 +228,11 @@ func (s *serviceImpl) buildInsightJob(
 		ProviderDisplayName: providerDisplayName,
 		ModelDisplayName:    modelDisplayName,
 		ClientPlatform:      strings.TrimSpace(req.ClientPlatform),
+		CurrentStep:         "等待任务调度",
+		TotalSteps:          len(initialSteps),
+		Progress:            0,
+		StepsJSON:           model.MarshalInsightJobSteps(initialSteps),
+		Steps:               initialSteps,
 	}
 
 	switch req.TargetType {
@@ -270,6 +278,9 @@ func (s *serviceImpl) processInsightJob(ctx context.Context, job *model.InsightJ
 
 	ctx = context.WithValue(ctx, common.ContextKeyJobID, job.ID)
 
+	tracker := newInsightJobProgressTracker(job)
+	ctx = common.WithInsightJobProgressReporter(ctx, tracker.HandleEvent)
+
 	startedAt := time.Now()
 	if err := model.UpdateInsightJobFields(
 		ctx,
@@ -278,6 +289,9 @@ func (s *serviceImpl) processInsightJob(ctx context.Context, job *model.InsightJ
 			"status":        common.InsightJobPhaseRunning,
 			"started_at":    startedAt,
 			"error_message": "",
+			"current_step":  "初始化分析任务",
+			"total_steps":   job.TotalSteps,
+			"steps_json":    job.StepsJSON,
 		},
 	); err != nil {
 		log.Error(ctx, "更新音眸任务运行态失败", zap.String("job_id", job.ID), zap.Error(err))
@@ -287,6 +301,7 @@ func (s *serviceImpl) processInsightJob(ctx context.Context, job *model.InsightJ
 	job.Status = common.InsightJobPhaseRunning
 	job.StartedAt = &startedAt
 	job.ErrorMessage = ""
+	job.CurrentStep = "初始化分析任务"
 	job.UpdatedAt = startedAt
 	websocket.BroadcastInsightJobUpdate(ctx, buildInsightJobWSData(job))
 
@@ -358,6 +373,7 @@ func (s *serviceImpl) processInsightJob(ctx context.Context, job *model.InsightJ
 
 	job.FinishedAt = &finishedAt
 	job.UpdatedAt = finishedAt
+	maps.Copy(fields, tracker.FinalizeFields(runErr, finishedAt))
 	if err := model.UpdateInsightJobFields(ctx, job.ID, fields); err != nil {
 		log.Error(ctx, "更新音眸任务终态失败", zap.String("job_id", job.ID), zap.Error(err))
 	}
@@ -439,6 +455,7 @@ func buildInsightJobWSData(job *model.InsightJob) *websocket.WsInsightJobData {
 	if job == nil {
 		return nil
 	}
+	job.HydrateSteps()
 
 	data := &websocket.WsInsightJobData{
 		ID:                  job.ID,
@@ -457,6 +474,12 @@ func buildInsightJobWSData(job *model.InsightJob) *websocket.WsInsightJobData {
 		ClientPlatform:      job.ClientPlatform,
 		ResultInsightID:     job.ResultInsightID,
 		ResultAvailable:     job.ResultAvailable,
+		CurrentStepCode:     job.CurrentStepCode,
+		CurrentStep:         job.CurrentStep,
+		CurrentStepIndex:    job.CurrentStepIndex,
+		TotalSteps:          job.TotalSteps,
+		Progress:            job.Progress,
+		Steps:               slices.Clone(job.Steps),
 		ErrorMessage:        job.ErrorMessage,
 	}
 	if job.StartedAt != nil {

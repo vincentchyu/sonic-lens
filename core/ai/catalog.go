@@ -25,6 +25,8 @@ import (
 const (
 	modelCatalogCacheTTL      = 10 * time.Minute
 	modelCatalogEmptyCacheTTL = 30 * time.Second
+	modelCatalogFetchTimeout  = 15 * time.Second
+	modelCatalogRedisTimeout  = 2 * time.Second
 )
 
 // ModelOption 表示某个平台上的可选模型。
@@ -295,7 +297,11 @@ func getCachedModels(ctx context.Context, factory providerFactory) ([]ModelOptio
 		}
 	}
 
-	models, err := factory.ListModels(ctx)
+	// 脱离客户端请求取消传播，避免客户端短超时断开导致公网回源与缓存回写被连带中断
+	fetchCtx, cancelFetch := context.WithTimeout(context.WithoutCancel(ctx), modelCatalogFetchTimeout)
+	defer cancelFetch()
+
+	models, err := factory.ListModels(fetchCtx)
 	if err != nil {
 		if fallbackModels, fallback := fallbackModelCatalog(factory, err); fallback {
 			log.Warn(
@@ -318,7 +324,9 @@ func getCachedModels(ctx context.Context, factory providerFactory) ([]ModelOptio
 		if len(models) == 0 {
 			cacheTTL = modelCatalogEmptyCacheTTL
 		}
-		if err := writeModelCatalogCache(ctx, client, cacheKey, models, cacheTTL); err != nil {
+		cacheCtx, cancelCache := context.WithTimeout(context.WithoutCancel(ctx), modelCatalogRedisTimeout)
+		defer cancelCache()
+		if err := writeModelCatalogCache(cacheCtx, client, cacheKey, models, cacheTTL); err != nil {
 			log.Warn(ctx, "写入 AI 模型目录缓存失败", zap.Error(err), zap.String("cache_key", cacheKey))
 		}
 	}

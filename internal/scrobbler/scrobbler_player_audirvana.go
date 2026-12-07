@@ -349,6 +349,36 @@ func (a *AudirvanaPlayerController) IsFavorite(ctx context.Context) bool {
 	return false
 }
 
+// Play 恢复 Audirvana 播放。
+func (a *AudirvanaPlayerController) Play(ctx context.Context) error {
+	spanCtx, span := startPlayerControllerSpan(ctx, common.PlayerAudirvana, "play")
+	defer span.End()
+
+	err := audirvana.Play(spanCtx)
+	markPlayerSpanError(span, err)
+	return err
+}
+
+// Pause 暂停 Audirvana 播放。
+func (a *AudirvanaPlayerController) Pause(ctx context.Context) error {
+	spanCtx, span := startPlayerControllerSpan(ctx, common.PlayerAudirvana, "pause")
+	defer span.End()
+
+	err := audirvana.Pause(spanCtx)
+	markPlayerSpanError(span, err)
+	return err
+}
+
+// TogglePlayPause 切换 Audirvana 播放/暂停状态。
+func (a *AudirvanaPlayerController) TogglePlayPause(ctx context.Context) error {
+	spanCtx, span := startPlayerControllerSpan(ctx, common.PlayerAudirvana, "toggle_play_pause")
+	defer span.End()
+
+	err := audirvana.PlayPause(spanCtx)
+	markPlayerSpanError(span, err)
+	return err
+}
+
 // 网易云
 /* {
   "playbackRate" : 1,

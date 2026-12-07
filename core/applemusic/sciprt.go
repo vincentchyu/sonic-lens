@@ -666,6 +666,24 @@ func SetFavorite(ctx context.Context, favorited bool) error {
 	alog.Info(ctx, "apple music. Track loved successfully")
 	return nil
 }
+
+// Play 恢复或开始 Apple Music 播放。
+func Play(ctx context.Context) error {
+	_, err := run(ctx, `tell application "Music" to play`)
+	return err
+}
+
+// Pause 暂停 Apple Music 当前播放。
+func Pause(ctx context.Context) error {
+	_, err := run(ctx, `tell application "Music" to pause`)
+	return err
+}
+
+// PlayPause 切换 Apple Music 播放/暂停状态。
+func PlayPause(ctx context.Context) error {
+	_, err := run(ctx, `tell application "Music" to playpause`)
+	return err
+}
 func parseTrackInfo(output string) (*tmp, error) {
 	var info tmp
 	err := json.Unmarshal([]byte(output), &info)

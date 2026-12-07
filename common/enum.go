@@ -146,3 +146,79 @@ const (
 	TrackLyricsStatusNotFound TrackLyricsFetchStatus = "not_found"
 	TrackLyricsStatusFailed   TrackLyricsFetchStatus = "failed"
 )
+
+// PlaybackControlAction 定义播放器控制动作。
+type PlaybackControlAction string
+
+const (
+	PlaybackControlActionPlay            PlaybackControlAction = "play"
+	PlaybackControlActionPause           PlaybackControlAction = "pause"
+	PlaybackControlActionTogglePlayPause PlaybackControlAction = "toggle_play_pause"
+)
+
+// ParsePlaybackControlAction 解析并验证外部传入的播放控制动作，空值默认映射为 toggle_play_pause。
+func ParsePlaybackControlAction(value string) (PlaybackControlAction, bool) {
+	normalized := PlaybackControlAction(strings.ToLower(strings.TrimSpace(value)))
+	if normalized == "" {
+		return PlaybackControlActionTogglePlayPause, true
+	}
+	switch normalized {
+	case PlaybackControlActionPlay, PlaybackControlActionPause, PlaybackControlActionTogglePlayPause:
+		return normalized, true
+	default:
+		return "", false
+	}
+}
+
+// PlaybackControlFailureReason 定义播放控制失败的结构化原因码。
+type PlaybackControlFailureReason string
+
+const (
+	PlaybackControlFailureNoActivePlayer PlaybackControlFailureReason = "no_active_player"
+	PlaybackControlFailureNotRunning     PlaybackControlFailureReason = "not_running"
+	PlaybackControlFailureFocusMismatch  PlaybackControlFailureReason = "focus_mismatch"
+	PlaybackControlFailureUnsupported    PlaybackControlFailureReason = "unsupported"
+	PlaybackControlFailureExecution      PlaybackControlFailureReason = "execution_failed"
+)
+
+// PendingAlbumGroupFilter 定义待归因专辑分组过滤条件。
+type PendingAlbumGroupFilter string
+
+const (
+	PendingAlbumGroupFilterAll       PendingAlbumGroupFilter = "all"
+	PendingAlbumGroupFilterUncreated PendingAlbumGroupFilter = "uncreated"
+	PendingAlbumGroupFilterCreated   PendingAlbumGroupFilter = "created"
+)
+
+// ParsePendingAlbumGroupFilter 将外部过滤参数归一化为合法过滤枚举，未知值回退为 all。
+func ParsePendingAlbumGroupFilter(value string) PendingAlbumGroupFilter {
+	switch PendingAlbumGroupFilter(strings.ToLower(strings.TrimSpace(value))) {
+	case PendingAlbumGroupFilterUncreated:
+		return PendingAlbumGroupFilterUncreated
+	case PendingAlbumGroupFilterCreated:
+		return PendingAlbumGroupFilterCreated
+	default:
+		return PendingAlbumGroupFilterAll
+	}
+}
+
+// PendingAlbumGroupSort 定义待归因专辑分组排序方式。
+type PendingAlbumGroupSort string
+
+const (
+	PendingAlbumGroupSortPriority   PendingAlbumGroupSort = "priority"
+	PendingAlbumGroupSortLatestPlay PendingAlbumGroupSort = "latest_play"
+	PendingAlbumGroupSortPlayCount  PendingAlbumGroupSort = "play_count"
+)
+
+// ParsePendingAlbumGroupSort 将外部排序参数归一化为合法排序枚举，未知值回退为 priority。
+func ParsePendingAlbumGroupSort(value string) PendingAlbumGroupSort {
+	switch PendingAlbumGroupSort(strings.ToLower(strings.TrimSpace(value))) {
+	case PendingAlbumGroupSortLatestPlay:
+		return PendingAlbumGroupSortLatestPlay
+	case PendingAlbumGroupSortPlayCount:
+		return PendingAlbumGroupSortPlayCount
+	default:
+		return PendingAlbumGroupSortPriority
+	}
+}

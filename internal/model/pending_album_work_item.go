@@ -1,10 +1,12 @@
 package model
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -72,6 +74,7 @@ type PendingAlbumGroup struct {
 	FavoriteEventIDs   []int64   `json:"favorite_event_ids"`
 	EarliestPlayTime   time.Time `json:"earliest_play_time"`
 	LatestPlayTime     time.Time `json:"latest_play_time"`
+	LatestActivityTime time.Time `json:"latest_activity_time"`
 	OpenWorkItemID     int64     `json:"open_work_item_id"`
 	OpenWorkItemStatus string    `json:"open_work_item_status"`
 }
@@ -96,15 +99,46 @@ type PendingAlbumWorkItemDetail struct {
 	ContextStale   bool                        `json:"context_stale"`
 }
 
+func normalizePendingAlbumSearchText(value string) string {
+	return strings.ToLower(common.ConversionSimplifiedFx(common.UnityFixAll(strings.TrimSpace(value))))
+}
+
 func normalizePendingAlbumIdentity(artist, albumArtist, album, albumSubtitle string) string {
 	owner := strings.TrimSpace(albumArtist)
 	if owner == "" {
 		owner = strings.TrimSpace(artist)
 	}
-	owner = strings.ToLower(common.ConversionSimplifiedFx(common.UnityFixAll(owner)))
-	album = strings.ToLower(common.ConversionSimplifiedFx(common.UnityFixAll(strings.TrimSpace(album))))
-	albumSubtitle = strings.ToLower(common.ConversionSimplifiedFx(common.UnityFixAll(strings.TrimSpace(albumSubtitle))))
-	return owner + "||" + album + "||" + albumSubtitle
+	return normalizePendingAlbumSearchText(owner) + "||" +
+		normalizePendingAlbumSearchText(album) + "||" +
+		normalizePendingAlbumSearchText(albumSubtitle)
+}
+
+func matchesPendingAlbumGroupKeyword(group *PendingAlbumGroup, normalizedKeyword string) bool {
+	if normalizedKeyword == "" {
+		return true
+	}
+	if strings.Contains(group.IdentityKey, normalizedKeyword) {
+		return true
+	}
+	for _, field := range []string{group.Artist, group.AlbumArtist, group.Album, group.AlbumSubtitle} {
+		if strings.Contains(normalizePendingAlbumSearchText(field), normalizedKeyword) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(group.TrackNames, func(title string) bool {
+		return strings.Contains(normalizePendingAlbumSearchText(title), normalizedKeyword)
+	})
+}
+
+func comparePendingAlbumTimeDesc(a, b time.Time) int {
+	switch {
+	case a.After(b):
+		return -1
+	case a.Before(b):
+		return 1
+	default:
+		return 0
+	}
 }
 
 func encodeInt64Slice(values []int64) string {
@@ -138,10 +172,13 @@ func sameInt64SliceSet(a, b []int64) bool {
 	return slices.Equal(left, right)
 }
 
-// PendingAlbumGroupQueryOptions 定义待归因专辑分组的查询与过滤条件。
+// PendingAlbumGroupQueryOptions 定义待归因专辑分组的查询、搜索、排序与分页条件。
 type PendingAlbumGroupQueryOptions struct {
-	Limit  int    // 最大返回条数，0 表示不限制
-	Filter string // 过滤模式：""/"all"（全部），"uncreated"（仅未建单），"created"（仅已建单）
+	Limit   int    // 最大返回条数，0 表示不限制
+	Offset  int    // 分页偏移量，小于 0 时按 0 处理
+	Filter  string // 过滤模式：""/"all"（全部），"uncreated"（仅未建单），"created"（仅已建单）
+	Keyword string // 分组级关键词（匹配艺术家、专辑名、版本副标题或组内曲名）
+	Sort    string // 排序方式："priority"（默认点赞优先），"latest_play"（最近活跃/播放），"play_count"（播放次数）
 }
 
 func listPendingAlbumPlayRecords(ctx context.Context) ([]*TrackPlayRecord, error) {
@@ -219,19 +256,23 @@ func getOpenPendingAlbumWorkItemsByKeys(ctx context.Context, keys []string) (map
 	return results, nil
 }
 
-// GetPendingAlbumGroupsWithOptions 按指定过滤与分页选项获取待归因专辑分组列表。
-func GetPendingAlbumGroupsWithOptions(ctx context.Context, opts PendingAlbumGroupQueryOptions) ([]*PendingAlbumGroup, error) {
+// GetPendingAlbumGroupsPageWithOptions 按指定过滤、搜索、排序与分页选项获取待归因专辑分组列表及匹配总数。
+func GetPendingAlbumGroupsPageWithOptions(
+	ctx context.Context, opts PendingAlbumGroupQueryOptions,
+) ([]*PendingAlbumGroup, int64, error) {
 	playRecords, err := listPendingAlbumPlayRecords(ctx)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	favoriteEvents, err := listPendingAlbumFavoriteEvents(ctx)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
 	groupMap := make(map[string]*PendingAlbumGroup)
-	trackNameSets := make(map[string]map[string]struct{})
+	playRecordIDSets := make(map[string]map[int64]struct{})
+	favoriteEventIDSets := make(map[string]map[int64]struct{})
+	trackNameMaps := make(map[string]map[string]string)
 	sourceSets := make(map[string]map[string]struct{})
 
 	getGroup := func(key, artist, albumArtist, album, albumSubtitle string) *PendingAlbumGroup {
@@ -250,52 +291,72 @@ func GetPendingAlbumGroupsWithOptions(ctx context.Context, opts PendingAlbumGrou
 			AlbumSubtitle: albumSubtitle,
 		}
 		groupMap[key] = group
-		trackNameSets[key] = make(map[string]struct{})
+		playRecordIDSets[key] = make(map[int64]struct{})
+		favoriteEventIDSets[key] = make(map[int64]struct{})
+		trackNameMaps[key] = make(map[string]string)
 		sourceSets[key] = make(map[string]struct{})
 		return group
+	}
+
+	addTrackName := func(key, rawTitle string) {
+		title := strings.TrimSpace(rawTitle)
+		if title == "" {
+			return
+		}
+		normTitle := cmp.Or(normalizePendingAlbumSearchText(title), title)
+		if _, exists := trackNameMaps[key][normTitle]; !exists {
+			trackNameMaps[key][normTitle] = title
+		}
 	}
 
 	for _, record := range playRecords {
 		key := normalizePendingAlbumIdentity(record.Artist, record.AlbumArtist, record.Album, record.AlbumSubtitle)
 		group := getGroup(key, record.Artist, record.AlbumArtist, record.Album, record.AlbumSubtitle)
-		group.PlayRecordCount++
-		group.PlayRecordIDs = append(group.PlayRecordIDs, record.ID)
+		if _, exists := playRecordIDSets[key][record.ID]; !exists {
+			playRecordIDSets[key][record.ID] = struct{}{}
+			group.PlayRecordCount++
+			group.PlayRecordIDs = append(group.PlayRecordIDs, record.ID)
+		}
 		if group.LatestPlayTime.IsZero() || record.PlayTime.After(group.LatestPlayTime) {
 			group.LatestPlayTime = record.PlayTime
 		}
 		if group.EarliestPlayTime.IsZero() || record.PlayTime.Before(group.EarliestPlayTime) {
 			group.EarliestPlayTime = record.PlayTime
 		}
+		if group.LatestActivityTime.IsZero() || record.PlayTime.After(group.LatestActivityTime) {
+			group.LatestActivityTime = record.PlayTime
+		}
 		if record.Source != "" {
 			sourceSets[key][record.Source] = struct{}{}
 		}
-		if title := strings.TrimSpace(record.Track); title != "" {
-			trackNameSets[key][title] = struct{}{}
-		}
+		addTrackName(key, record.Track)
 	}
 
 	for _, event := range favoriteEvents {
 		key := normalizePendingAlbumIdentity(event.Artist, event.AlbumArtist, event.Album, event.AlbumSubtitle)
 		group := getGroup(key, event.Artist, event.AlbumArtist, event.Album, event.AlbumSubtitle)
-		group.FavoriteEventCount++
-		group.FavoriteEventIDs = append(group.FavoriteEventIDs, event.ID)
+		if _, exists := favoriteEventIDSets[key][event.ID]; !exists {
+			favoriteEventIDSets[key][event.ID] = struct{}{}
+			group.FavoriteEventCount++
+			group.FavoriteEventIDs = append(group.FavoriteEventIDs, event.ID)
+		}
+		if !event.CreatedAt.IsZero() && (group.LatestActivityTime.IsZero() || event.CreatedAt.After(group.LatestActivityTime)) {
+			group.LatestActivityTime = event.CreatedAt
+		}
 		if event.Source != "" {
 			sourceSets[key][event.Source] = struct{}{}
 		}
-		if title := strings.TrimSpace(event.Track); title != "" {
-			trackNameSets[key][title] = struct{}{}
-		}
+		addTrackName(key, event.Track)
 	}
 
-	keys := make([]string, 0, len(groupMap))
-	for key := range groupMap {
-		keys = append(keys, key)
-	}
+	keys := slices.Collect(maps.Keys(groupMap))
 	openItems, err := getOpenPendingAlbumWorkItemsByKeys(ctx, keys)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 
+	filterMode := common.ParsePendingAlbumGroupFilter(opts.Filter)
+	normalizedKeyword := normalizePendingAlbumSearchText(opts.Keyword)
 	results := make([]*PendingAlbumGroup, 0, len(groupMap))
 	for _, key := range keys {
 		group := groupMap[key]
@@ -307,59 +368,74 @@ func GetPendingAlbumGroupsWithOptions(ctx context.Context, opts PendingAlbumGrou
 			group.OpenWorkItemStatus = item.Status
 		}
 
-		// 根据 Filter 进行精准前置过滤
-		switch opts.Filter {
-		case "uncreated":
+		// 先按建单状态过滤，再构建稳定排序后的来源与去重曲目摘要
+		switch filterMode {
+		case common.PendingAlbumGroupFilterUncreated:
 			if group.OpenWorkItemID > 0 {
 				continue
 			}
-		case "created":
+		case common.PendingAlbumGroupFilterCreated:
 			if group.OpenWorkItemID == 0 {
 				continue
 			}
 		}
 
-		for source := range sourceSets[key] {
-			group.Sources = append(group.Sources, source)
+		group.Sources = slices.Sorted(maps.Keys(sourceSets[key]))
+		group.TrackNames = slices.Sorted(maps.Values(trackNameMaps[key]))
+		if !matchesPendingAlbumGroupKeyword(group, normalizedKeyword) {
+			continue
 		}
-		slices.Sort(group.Sources)
-		for title := range trackNameSets[key] {
-			group.TrackNames = append(group.TrackNames, title)
-		}
-		slices.Sort(group.TrackNames)
 
 		results = append(results, group)
 	}
 
+	sortMode := common.ParsePendingAlbumGroupSort(opts.Sort)
 	slices.SortFunc(
 		results, func(a, b *PendingAlbumGroup) int {
-			if len(a.FavoriteEventIDs) != len(b.FavoriteEventIDs) {
-				if len(a.FavoriteEventIDs) > len(b.FavoriteEventIDs) {
-					return -1
-				}
-				return 1
-			}
-			if len(a.PlayRecordIDs) != len(b.PlayRecordIDs) {
-				if len(a.PlayRecordIDs) > len(b.PlayRecordIDs) {
-					return -1
-				}
-				return 1
-			}
-			switch {
-			case a.LatestPlayTime.After(b.LatestPlayTime):
-				return -1
-			case a.LatestPlayTime.Before(b.LatestPlayTime):
-				return 1
+			switch sortMode {
+			case common.PendingAlbumGroupSortLatestPlay:
+				return cmp.Or(
+					comparePendingAlbumTimeDesc(a.LatestActivityTime, b.LatestActivityTime),
+					comparePendingAlbumTimeDesc(a.LatestPlayTime, b.LatestPlayTime),
+					cmp.Compare(len(b.PlayRecordIDs), len(a.PlayRecordIDs)),
+					cmp.Compare(len(b.FavoriteEventIDs), len(a.FavoriteEventIDs)),
+					cmp.Compare(a.IdentityKey, b.IdentityKey),
+				)
+			case common.PendingAlbumGroupSortPlayCount:
+				return cmp.Or(
+					cmp.Compare(len(b.PlayRecordIDs), len(a.PlayRecordIDs)),
+					cmp.Compare(len(b.FavoriteEventIDs), len(a.FavoriteEventIDs)),
+					comparePendingAlbumTimeDesc(a.LatestActivityTime, b.LatestActivityTime),
+					cmp.Compare(a.IdentityKey, b.IdentityKey),
+				)
 			default:
-				return strings.Compare(a.IdentityKey, b.IdentityKey)
+				return cmp.Or(
+					cmp.Compare(len(b.FavoriteEventIDs), len(a.FavoriteEventIDs)),
+					cmp.Compare(len(b.PlayRecordIDs), len(a.PlayRecordIDs)),
+					comparePendingAlbumTimeDesc(a.LatestPlayTime, b.LatestPlayTime),
+					comparePendingAlbumTimeDesc(a.LatestActivityTime, b.LatestActivityTime),
+					cmp.Compare(a.IdentityKey, b.IdentityKey),
+				)
 			}
 		},
 	)
 
+	total := int64(len(results))
+	offset := max(opts.Offset, 0)
+	if offset >= len(results) {
+		return []*PendingAlbumGroup{}, total, nil
+	}
+	results = results[offset:]
 	if opts.Limit > 0 && len(results) > opts.Limit {
 		results = results[:opts.Limit]
 	}
-	return results, nil
+	return results, total, nil
+}
+
+// GetPendingAlbumGroupsWithOptions 按指定过滤与分页选项获取待归因专辑分组列表。
+func GetPendingAlbumGroupsWithOptions(ctx context.Context, opts PendingAlbumGroupQueryOptions) ([]*PendingAlbumGroup, error) {
+	groups, _, err := GetPendingAlbumGroupsPageWithOptions(ctx, opts)
+	return groups, err
 }
 
 // GetPendingAlbumGroups 获取按专辑维度聚合的待归因上下文列表。

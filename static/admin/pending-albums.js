@@ -9,21 +9,86 @@ function escJs(s) {
         .replace(/>/g, '&gt;');   // 转义 >
 }
 
-async function loadPendingAlbumList() {
-        if (currentPendingWorkTab === 'pending_groups' || currentPendingWorkTab === 'uncreated_groups') {
+function isPendingGroupTab(tab) {
+    return tab === 'pending_groups' || tab === 'uncreated_groups';
+}
+
+function updatePendingWorkToolbarLayout() {
+    const searchContainer = document.getElementById('pendingWorkSearchContainer');
+    const paginationContainer = document.getElementById('pendingWorkPagination');
+    const sortSelect = document.getElementById('pendingGroupSortSelect');
+    const isGroupTab = isPendingGroupTab(currentPendingWorkTab);
+
+    if (searchContainer) {
+        searchContainer.style.display = 'flex';
+    }
+    if (paginationContainer) {
+        paginationContainer.style.display = 'flex';
+    }
+    if (sortSelect) {
+        sortSelect.style.display = isGroupTab ? 'inline-block' : 'none';
+        sortSelect.value = currentPendingGroupSort;
+    }
+}
+
+function deduplicatePendingAlbumGroups(groups) {
+    const seen = new Set();
+    const unique = [];
+    (groups || []).forEach(group => {
+        if (!group) return;
+        const key = String(group.identity_key || '').trim();
+        if (key) {
+            if (seen.has(key)) return;
+            seen.add(key);
+        }
+        unique.push(group);
+    });
+    return unique;
+}
+
+function formatPendingAlbumTime(rawTime) {
+    if (!rawTime) return '';
+    const d = new Date(rawTime);
+    if (Number.isNaN(d.getTime()) || d.getUTCFullYear() <= 1970) return '';
+    return d.toLocaleString();
+}
+
+async function loadPendingAlbumList(page = currentPendingWorkPage) {
+        updatePendingWorkToolbarLayout();
+        if (isPendingGroupTab(currentPendingWorkTab)) {
+            currentPendingWorkPage = Math.max(1, Number(page) || 1);
+            const requestSeq = ++pendingAlbumListRequestSeq;
             const content = document.getElementById('pendingAlbumListContent');
             renderAdminLoading(content);
             try {
                 const filter = currentPendingWorkTab === 'uncreated_groups' ? 'uncreated' : '';
-                const resp = await fetch(`/api/pending-albums?limit=100&filter=${filter}`);
+                const offset = (currentPendingWorkPage - 1) * pendingGroupPageSize;
+                const params = new URLSearchParams({
+                    limit: String(pendingGroupPageSize),
+                    offset: String(offset),
+                    filter,
+                    keyword: currentPendingWorkKeyword || '',
+                    sort: currentPendingGroupSort || 'priority'
+                });
+                const resp = await fetch(`/api/pending-albums?${params.toString()}`);
                 const data = await resp.json();
-                pendingAlbumGroups = data.groups || [];
+                if (requestSeq !== pendingAlbumListRequestSeq) {
+                    return;
+                }
+                if (!resp.ok) {
+                    throw new Error(data.error || `请求失败 (${resp.status})`);
+                }
+                pendingAlbumGroups = deduplicatePendingAlbumGroups(data.groups || []);
+                totalPendingWorkCount = Number(data.total || 0);
                 renderPendingAlbumList(pendingAlbumGroups);
+                updatePendingWorkPagination(pendingGroupPageSize);
             } catch (err) {
-                renderAdminError(content, err);
+                if (requestSeq === pendingAlbumListRequestSeq) {
+                    renderAdminError(content, err);
+                }
             }
         } else {
-            loadPendingWorkItems(1);
+            loadPendingWorkItems(page);
         }
     }
 
@@ -45,40 +110,38 @@ async function loadPendingAlbumList() {
         };
         document.getElementById(tabIdMap[tab]).classList.add('active');
         
-        // 控制搜索栏和分页容器显示
-        const searchContainer = document.getElementById('pendingWorkSearchContainer');
-        const paginationContainer = document.getElementById('pendingWorkPagination');
-        
-        if (tab === 'pending_groups' || tab === 'uncreated_groups') {
-            searchContainer.style.display = 'none';
-            paginationContainer.style.display = 'none';
-            loadPendingAlbumList();
-        } else {
-            searchContainer.style.display = 'flex';
-            paginationContainer.style.display = 'flex';
-            currentPendingWorkPage = 1;
-            loadPendingWorkItems(1);
-        }
+        currentPendingWorkPage = 1;
+        updatePendingWorkToolbarLayout();
+        loadPendingAlbumList(1);
     }
 
     async function loadPendingWorkItems(page = 1) {
-        currentPendingWorkPage = page;
+        currentPendingWorkPage = Math.max(1, Number(page) || 1);
+        const requestSeq = ++pendingAlbumListRequestSeq;
         const content = document.getElementById('pendingAlbumListContent');
         renderAdminLoading(content);
         
         const statusGroup = currentPendingWorkTab === 'working_items' ? 'open' : 'completed';
-        const offset = (page - 1) * pendingWorkPageSize;
+        const offset = (currentPendingWorkPage - 1) * pendingWorkPageSize;
         
         try {
             const url = `/api/pending-albums/work-items?limit=${pendingWorkPageSize}&offset=${offset}&status_group=${statusGroup}&keyword=${encodeURIComponent(currentPendingWorkKeyword)}`;
             const resp = await fetch(url);
             const data = await resp.json();
+            if (requestSeq !== pendingAlbumListRequestSeq) {
+                return;
+            }
+            if (!resp.ok) {
+                throw new Error(data.error || `请求失败 (${resp.status})`);
+            }
             
             totalPendingWorkCount = data.total || 0;
             renderPendingWorkItems(data.items || []);
-            updatePendingWorkPagination();
+            updatePendingWorkPagination(pendingWorkPageSize);
         } catch (err) {
-            renderAdminError(content, err);
+            if (requestSeq === pendingAlbumListRequestSeq) {
+                renderAdminError(content, err);
+            }
         }
     }
 
@@ -136,8 +199,9 @@ async function loadPendingAlbumList() {
         hydrateArtworkSlots(content);
     }
 
-    function updatePendingWorkPagination() {
-        const totalPages = Math.ceil(totalPendingWorkCount / pendingWorkPageSize);
+    function updatePendingWorkPagination(pageSize = pendingWorkPageSize) {
+        const effectiveSize = Math.max(1, Number(pageSize) || pendingWorkPageSize);
+        const totalPages = Math.ceil(totalPendingWorkCount / effectiveSize);
         document.getElementById('pendingWorkPageInfo').textContent = `第 ${currentPendingWorkPage} 页 / 共 ${totalPages} 页 (总计 ${totalPendingWorkCount})`;
         document.getElementById('pendingWorkPrevPage').disabled = currentPendingWorkPage <= 1;
         document.getElementById('pendingWorkNextPage').disabled = currentPendingWorkPage >= totalPages || totalPages === 0;
@@ -199,15 +263,21 @@ function renderPendingAlbumSubtitleBadge(subtitle) {
 
     function renderPendingAlbumList(groups) {
         const content = document.getElementById('pendingAlbumListContent');
-        if (!groups || groups.length === 0) {
-            renderAdminEmpty(content, "当前没有待归因专辑");
+        const uniqueGroups = deduplicatePendingAlbumGroups(groups);
+        if (!uniqueGroups || uniqueGroups.length === 0) {
+            const emptyText = currentPendingWorkKeyword
+                ? `未找到匹配 "${currentPendingWorkKeyword}" 的待归因专辑`
+                : "当前没有待归因专辑";
+            renderAdminEmpty(content, emptyText);
             return;
         }
 
         let html = '<div style="display: flex; flex-direction: column; gap: 14px;">';
-        groups.forEach(group => {
+        uniqueGroups.forEach(group => {
             const sourceText = (group.sources || []).join(' / ') || '-';
             const trackPreview = (group.track_names || []).slice(0, 4).join('、');
+            const latestTimeText = formatPendingAlbumTime(group.latest_activity_time || group.latest_play_time);
+            const latestTimeSegment = latestTimeText ? ` · 最近活跃 ${esc(latestTimeText)}` : '';
             const workItemText = group.open_work_item_id
                 ? `工作项 #${group.open_work_item_id} · ${renderPendingAlbumWorkItemStatusBadge(group.open_work_item_status)}`
                 : `${renderPendingAlbumWorkItemStatusBadge('not_created')}`;
@@ -232,7 +302,7 @@ function renderPendingAlbumSubtitleBadge(subtitle) {
                             </div>
                             <div style="margin-top: 4px; opacity: 0.65; color: var(--text-secondary);">${group.album_artist || group.artist || '-'}</div>
                             <div style="margin-top: 10px; font-size: 0.82em; color: var(--text-secondary);">
-                                待处理播放 ${group.play_record_count} 条 · 点赞事件 ${group.favorite_event_count} 条 · 来源 ${sourceText}
+                                待处理播放 ${group.play_record_count} 条 · 点赞事件 ${group.favorite_event_count} 条 · 来源 ${sourceText}${latestTimeSegment}
                             </div>
                             <div style="margin-top: 6px; font-size: 0.8em; opacity: 0.6; color: var(--text-secondary);">${workItemText}</div>
                             <div style="margin-top: 8px; font-size: 0.85em; color: var(--text-primary);">${trackPreview || '暂无曲目摘要'}</div>
@@ -546,6 +616,16 @@ function renderPendingAlbumSubtitleBadge(subtitle) {
         };
     }
 
+    async function applyCompletedPendingWorkItemRefresh(report) {
+        await Promise.all([
+            loadPendingAlbumWorkItemDetail({
+                skipCandidateSearch: true,
+                preservedReport: report || null,
+            }),
+            loadPendingAlbumList(),
+        ]);
+    }
+
     async function submitPendingManualMaintenance() {
         if (!currentPendingAlbumWorkItemID) return;
         const button = document.getElementById('pendingManualSubmitBtn');
@@ -569,9 +649,12 @@ function renderPendingAlbumSubtitleBadge(subtitle) {
             if (!resp.ok) {
                 throw new Error(data.error || '执行失败');
             }
-            document.getElementById('pendingAlbumExecutionReport').innerHTML = renderPendingMaintenanceReport(data.report || {});
-            await loadPendingAlbumWorkItemDetail();
-            await loadPendingAlbumList();
+            const report = data.report || {};
+            document.getElementById('pendingAlbumExecutionReport').innerHTML = renderPendingMaintenanceReport(report);
+            await applyCompletedPendingWorkItemRefresh(report);
+            if (typeof showToast === 'function') {
+                showToast(`✨ 手动创建专辑成功（专辑 #${report.resolved_album_id || '-'}）`);
+            }
         } catch (err) {
             document.getElementById('pendingAlbumExecutionReport').innerHTML = `<span style="color: #e74c3c;">${esc(err.message || '执行失败')}</span>`;
         } finally {
@@ -602,7 +685,7 @@ function renderPendingAlbumSubtitleBadge(subtitle) {
         await loadPendingAlbumWorkItemDetail();
     }
 
-    async function loadPendingAlbumWorkItemDetail() {
+    async function loadPendingAlbumWorkItemDetail(options = {}) {
         if (!currentPendingAlbumWorkItemID) return;
         const staleBanner = document.getElementById('pendingAlbumContextStaleBanner');
         if (staleBanner) {
@@ -687,7 +770,9 @@ function renderPendingAlbumSubtitleBadge(subtitle) {
         resetPendingManualFormFromContext();
 
         let resultText = '尚未执行';
-        if (workItem.status === 'staged') {
+        if (options.preservedReport && options.preservedReport.resolved_album_id) {
+            resultText = renderPendingMaintenanceReport(options.preservedReport);
+        } else if (workItem.status === 'staged') {
             resultText = `
                 <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 4px;">
                     <span style="color: #e67e22; font-weight: 700;">预审草稿就绪（待管理员审核确认）</span>
@@ -695,7 +780,8 @@ function renderPendingAlbumSubtitleBadge(subtitle) {
                 </div>
             `;
         } else if (workItem.status === 'completed') {
-            resultText = '<span style="color: #27ae60; font-weight: 700;">维护完成落库</span>';
+            const albumInfo = workItem.resolved_album_id > 0 ? `（目标专辑 #${workItem.resolved_album_id}）` : '';
+            resultText = `<span style="color: #27ae60; font-weight: 700;">维护完成落库${albumInfo}</span>`;
         } else if (workItem.last_error) {
             resultText = `<span style="color: #e74c3c;">最近错误: ${esc(workItem.last_error)}</span>`;
         }
@@ -705,7 +791,23 @@ function renderPendingAlbumSubtitleBadge(subtitle) {
         document.getElementById('pendingAlbumDeepBtn').disabled = false;
         document.getElementById('pendingManualSubmitBtn').disabled = isCompleted;
 
-        // 自动装载候选版本列表
+        // 已完成归因落库或显式跳过时，不阻塞请求外网 MusicBrainz 候选
+        if (isCompleted || options.skipCandidateSearch) {
+            const candidatesEl = document.getElementById('pendingAlbumCandidates');
+            if (candidatesEl) {
+                const msg = workItem.selected_mbid
+                    ? `已完成归因落库（已绑定候选 ${workItem.selected_mbid}），如需重新检索可点击右上角“搜索候选”`
+                    : '当前工作项已完成归因落库，如需补充检索可点击右上角“搜索候选”';
+                renderAdminEmpty(candidatesEl, msg);
+            }
+            const accordion = document.getElementById('pendingManualAccordion');
+            if (accordion && isCompleted) {
+                accordion.open = false;
+            }
+            return;
+        }
+
+        // 仅未完成工单自动装载候选版本列表
         await loadPendingAlbumCandidates();
     }
 
@@ -736,14 +838,18 @@ function renderPendingAlbumSubtitleBadge(subtitle) {
         if (!currentPendingAlbumWorkItemID) return;
         const container = document.getElementById('pendingAlbumCandidates');
         renderAdminLoading(container, "搜索候选中...");
-        const resp = await fetch(`/api/pending-albums/work-items/${currentPendingAlbumWorkItemID}/musicbrainz/candidates`);
-        const data = await resp.json();
-        if (!resp.ok) {
-            renderAdminError(container, data.error || '未知错误', "搜索失败");
-            return;
+        try {
+            const resp = await fetch(`/api/pending-albums/work-items/${currentPendingAlbumWorkItemID}/musicbrainz/candidates`);
+            const data = await resp.json();
+            if (!resp.ok) {
+                renderAdminError(container, data.error || '未知错误', "搜索失败");
+                return;
+            }
+            currentPendingCandidates = data || [];
+            renderPendingAlbumCandidates(currentPendingCandidates);
+        } catch (err) {
+            renderAdminError(container, err, "搜索失败");
         }
-        currentPendingCandidates = data || [];
-        renderPendingAlbumCandidates(currentPendingCandidates);
     }
 
     function renderPendingAlbumCandidates(candidates) {
@@ -1238,10 +1344,12 @@ window.setPendingDiffReleaseType = setPendingDiffReleaseType;
                     throw new Error(data.error || '执行失败');
                 }
                 hideModal('pendingAlbumDiffPreviewModal');
-                document.getElementById('pendingAlbumExecutionReport').innerHTML = renderPendingMaintenanceReport(data.report || {});
-                await loadPendingAlbumWorkItemDetail();
-                await loadPendingAlbumList();
-                alert('审核落库成功！');
+                const report = data.report || {};
+                document.getElementById('pendingAlbumExecutionReport').innerHTML = renderPendingMaintenanceReport(report);
+                await applyCompletedPendingWorkItemRefresh(report);
+                if (typeof showToast === 'function') {
+                    showToast(`✨ 审核落库成功（专辑 #${report.resolved_album_id || '-'}）`);
+                }
             }
         } catch (err) {
             alert('应用失败: ' + err.message);

@@ -3,6 +3,8 @@ package model
 import (
 	"context"
 	"time"
+
+	"gorm.io/gorm"
 )
 
 // TrackLyrics 存储歌曲歌词数据
@@ -104,4 +106,9 @@ func GetOrCreateTrackLyrics(ctx context.Context, lyrics *TrackLyrics) (*TrackLyr
 	}
 
 	return lyrics, nil
+}
+
+// BackfillTrackLyricsTrackIDTx 将历史未绑定曲目（track_id = 0）的歌词记录回填到新入库的 track.id。
+func BackfillTrackLyricsTrackIDTx(tx *gorm.DB, track *Track) (int64, error) {
+	return backfillTrackIDByTripleTx(tx, &TrackLyrics{}, track)
 }

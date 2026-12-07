@@ -215,3 +215,36 @@ func parseAudirvanaDuration(raw string) (int64, error) {
 
 	return int64(math.Round(parseFloat)), nil
 }
+
+// Play 恢复正在运行的 Audirvana 播放（兼容 Studio 与 Origin）。
+func Play(ctx context.Context) error {
+	return runPlaybackCommand(ctx, "resume")
+}
+
+// Pause 暂停正在运行的 Audirvana 播放（兼容 Studio 与 Origin）。
+func Pause(ctx context.Context) error {
+	return runPlaybackCommand(ctx, "pause")
+}
+
+// PlayPause 切换正在运行的 Audirvana 播放/暂停状态（兼容 Studio 与 Origin）。
+func PlayPause(ctx context.Context) error {
+	return runPlaybackCommand(ctx, "playpause")
+}
+
+func runPlaybackCommand(ctx context.Context, command string) error {
+	app := CurrentOrResolveRunningApp(ctx)
+	if app == "" {
+		return &common.PlaybackControlError{
+			Reason:  common.PlaybackControlFailureNotRunning,
+			Source:  common.PlayerAudirvana,
+			Message: "Audirvana 未运行",
+		}
+	}
+
+	if _, err := tellFn(ctx, app, command); err != nil {
+		ClearRunningAppCache()
+		alog.Warn(ctx, "Audirvana 播放控制失败", zap.String("app", app), zap.String("command", command), zap.Error(err))
+		return err
+	}
+	return nil
+}

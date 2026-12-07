@@ -15,6 +15,14 @@ function connectWebSocket() {
             if (data.type === "now_playing") {
                 // 更新正在播放的信息
                 updateNowPlaying(data.source, data.data);
+            } else if (data.type === "paused") {
+                if (data.data && data.data.title) {
+                    updateNowPlaying(data.source, data.data);
+                }
+                if (progressInterval) {
+                    clearInterval(progressInterval);
+                    progressInterval = null;
+                }
             } else if (data.type === "stop") {
                 // 隐藏正在播放的悬浮窗
                 document.getElementById("nowPlaying").style.display = "none";

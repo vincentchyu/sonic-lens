@@ -146,6 +146,7 @@
 		694B87773AAB3E5AEDD99309 /* PadNowPlayingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E10647BF0823AFC352E97A6F /* PadNowPlayingView.swift */; };
 		69F300F8C085CF0D252E87E5 /* SoniclensActivities.appex in Embed Dependencies */ = {isa = PBXBuildFile; fileRef = 1480A22597B3C5079F109AC3 /* SoniclensActivities.appex */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		6ABF3956648E2E534920F0C0 /* UIAccessibilityID.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73A998D1B44309E3F8278647 /* UIAccessibilityID.swift */; };
+		6AE96BDF28EB6550B5369FF9 /* InsightJobProgressView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8D93C9902146BFEA721D447 /* InsightJobProgressView.swift */; };
 		6BA35352FB09C7DDB9F43AA4 /* ButtonStyles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49B1BB3496A4AD79B2C5FBED /* ButtonStyles.swift */; };
 		6BC64BB45998C39A660AC77A /* InsightModelPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5933EEC6046AC29597F4E048 /* InsightModelPickerView.swift */; };
 		6C467972886A5211C8E0BB3F /* AppStoreFavoriteActionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94A008689AAAB25EE33EE164 /* AppStoreFavoriteActionTests.swift */; };
@@ -174,6 +175,7 @@
 		7AE5BB097580CCCD244FD5AE /* MobileScrobbleStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E134D0A4D7D6983F7ED76E5C /* MobileScrobbleStore.swift */; };
 		7B19B7B3DB270F4EFF4E10E5 /* SharePosterShell.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC6608A734F53CC7E7EE0211 /* SharePosterShell.swift */; };
 		7B871AD37223432EB3BFF545 /* ConnectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55173802523FEC1D0C64C5B0 /* ConnectionView.swift */; };
+		7BCBBFB7FB5D574E7A2C3F8C /* InsightJobProgressView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8D93C9902146BFEA721D447 /* InsightJobProgressView.swift */; };
 		7C25FF3384B7F4A0526F5063 /* AlbumDetailModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA36F80EB020FEC61492F264 /* AlbumDetailModels.swift */; };
 		7C484659975F12624A5AC7F4 /* DashboardModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 251CFB8540620BC7246E7DF1 /* DashboardModels.swift */; };
 		7EC05E51F81C67D892D055CA /* InsightLiveActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = A790E11BB1E9AE9DA48263DB /* InsightLiveActivityAttributes.swift */; };
@@ -223,6 +225,7 @@
 		9CDCDD0E22C94A530F62185F /* MiniPlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E015D6578BA697FDB4D66641 /* MiniPlayerView.swift */; };
 		9D671E3F2414F413E0CE5280 /* PlayerModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = F608D8086871705D8239E3D6 /* PlayerModels.swift */; };
 		9E909E3220AB7403352ED40F /* HomeHotModulePresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9D6EE5141125E69C9EE4D4E /* HomeHotModulePresentation.swift */; };
+		9ED71C8DFDBABAE09439EAAC /* InsightJobProgressSnapshotTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F575435C4536355E182D487 /* InsightJobProgressSnapshotTests.swift */; };
 		9EF93ACBEC1D3322FD1575C7 /* ConnectionRecoveryViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAF9759C719BF61DA9A2FC3B /* ConnectionRecoveryViews.swift */; };
 		9F5A3A43F676153059DC1650 /* BonjourDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B07BABF61B211B60E61FB9E /* BonjourDiscovery.swift */; };
 		9F7BBE47E888C4C2DCA6630C /* SharePayloadPaginator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34267BD0116B57097C1C9D35 /* SharePayloadPaginator.swift */; };
@@ -301,6 +304,7 @@
 		D45EA6D0B3657FC895987834 /* SharePayloadBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57FE274140C93DB60BC0A1EE /* SharePayloadBuilder.swift */; };
 		D52174F34B7CE0D4F91035C1 /* ResolvedArtworkResource.swift in Sources */ = {isa = PBXBuildFile; fileRef = 250A48A089169AF6F24C35EA /* ResolvedArtworkResource.swift */; };
 		D61AA71A1D02C394A6110B84 /* NukeUI in Frameworks */ = {isa = PBXBuildFile; productRef = 40CE00649344D9F2EA4F854A /* NukeUI */; };
+		D701320BC520F67225999D6D /* InsightJobProgressView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C8D93C9902146BFEA721D447 /* InsightJobProgressView.swift */; };
 		D75F32C8AA8E97AF8C583D48 /* ShareMetadataFormatter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27D4948435026925FF8C214F /* ShareMetadataFormatter.swift */; };
 		D7DF840510952AC42F360EFB /* NowPlayingService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B193250B29E92A6568DF940B /* NowPlayingService.swift */; };
 		D7F654C264D0C23949F438A3 /* AppleMusicScrobbleCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 244CFB5DA4ABCC8AD1B9720B /* AppleMusicScrobbleCoordinator.swift */; };
@@ -479,6 +483,7 @@
 		761FF8EA2B5D299FB778F04A /* SoniclensBridgeMacTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SoniclensBridgeMacTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		7B5973765DBF52C95B0FD493 /* ShareRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareRenderer.swift; sourceTree = "<group>"; };
 		7BDE46CA9821A5AC73A6F625 /* AlbumDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlbumDetailView.swift; sourceTree = "<group>"; };
+		7F575435C4536355E182D487 /* InsightJobProgressSnapshotTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InsightJobProgressSnapshotTests.swift; sourceTree = "<group>"; };
 		7FFD5740F9C279F8BEF6A884 /* ServerConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerConfig.swift; sourceTree = "<group>"; };
 		80D6624AAE762F49BD611AE1 /* InsightFeedbackViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InsightFeedbackViews.swift; sourceTree = "<group>"; };
 		823B6FC23CFC4555B0CE08CE /* SharePosterViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharePosterViews.swift; sourceTree = "<group>"; };
@@ -517,6 +522,7 @@
 		C2F0B6A1E67D1325074F09D7 /* InsightAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InsightAPI.swift; sourceTree = "<group>"; };
 		C3578F13A37665F8AF823DBD /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
 		C814945BBF6AADFBF594D0BA /* SoniclensBridge.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = SoniclensBridge.entitlements; sourceTree = "<group>"; };
+		C8D93C9902146BFEA721D447 /* InsightJobProgressView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InsightJobProgressView.swift; sourceTree = "<group>"; };
 		CA36F80EB020FEC61492F264 /* AlbumDetailModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlbumDetailModels.swift; sourceTree = "<group>"; };
 		CD8BF4D85A14116E87B2AE73 /* NowPlaying.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NowPlaying.swift; sourceTree = "<group>"; };
 		D2012ADAB60E7057D93856E5 /* APIClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIClient.swift; sourceTree = "<group>"; };
@@ -757,6 +763,7 @@
 		7E3417A624876F9B43C3045D /* SoniclensBridgeMacTests */ = {
 			isa = PBXGroup;
 			children = (
+				7F575435C4536355E182D487 /* InsightJobProgressSnapshotTests.swift */,
 				178D0AB5AB063A1D58E42004 /* ListeningProfileSnapshotTests.swift */,
 				189423F9D3E2A846A53AF193 /* NowPlayingLyricsSnapshotTests.swift */,
 				F9C924E2B16D99B8DE2A34DE /* NowPlayingQuickFavoriteShortcutTests.swift */,
@@ -837,6 +844,7 @@
 			isa = PBXGroup;
 			children = (
 				B80934AD3191961BA52F8409 /* ImmersiveLyricsView.swift */,
+				C8D93C9902146BFEA721D447 /* InsightJobProgressView.swift */,
 				02C14E9FD7A5EB67655F5FD8 /* NowPlayingStageLayout.swift */,
 			);
 			path = Components;
@@ -1226,6 +1234,7 @@
 				B096E49C377119EE8F1C03D2 /* InsightFeedbackViews.swift in Sources */,
 				05E1643490AE37A648F53E84 /* InsightJobModels.swift in Sources */,
 				6C8FDAA511FAB77C081E3D8E /* InsightJobPhase.swift in Sources */,
+				7BCBBFB7FB5D574E7A2C3F8C /* InsightJobProgressView.swift in Sources */,
 				7EC05E51F81C67D892D055CA /* InsightLiveActivityAttributes.swift in Sources */,
 				A1CEF03E2602D6CAE2183F7D /* InsightLiveActivityManager.swift in Sources */,
 				94B96E563616D55DE1F52D73 /* InsightModelPickerView.swift in Sources */,
@@ -1339,6 +1348,7 @@
 				3627234A5DA283F8615592D6 /* InsightFeedbackViews.swift in Sources */,
 				778CEE5F02B15C41DF365A24 /* InsightJobModels.swift in Sources */,
 				D14E5C1F782A74F3B8A9D362 /* InsightJobPhase.swift in Sources */,
+				6AE96BDF28EB6550B5369FF9 /* InsightJobProgressView.swift in Sources */,
 				F7E41475414B10D96D5B19B9 /* InsightLiveActivityAttributes.swift in Sources */,
 				CC8E6CFFCB6A34287AAB9156 /* InsightLiveActivityManager.swift in Sources */,
 				6BC64BB45998C39A660AC77A /* InsightModelPickerView.swift in Sources */,
@@ -1468,6 +1478,7 @@
 				92287CA6AB236CADAEF8362B /* InsightFeedbackViews.swift in Sources */,
 				ED7224C043A65BD3DB4E1896 /* InsightJobModels.swift in Sources */,
 				3565635B060F7D383A5331B1 /* InsightJobPhase.swift in Sources */,
+				D701320BC520F67225999D6D /* InsightJobProgressView.swift in Sources */,
 				53B9ACB9F29A197A590076CC /* InsightLiveActivityAttributes.swift in Sources */,
 				83BEB154D2058AF83B1A6DFD /* InsightLiveActivityManager.swift in Sources */,
 				098172361B4F64BCB087D2D3 /* InsightModelPickerView.swift in Sources */,
@@ -1567,6 +1578,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				9ED71C8DFDBABAE09439EAAC /* InsightJobProgressSnapshotTests.swift in Sources */,
 				BCFA63A5A67F22BA4DED4E88 /* ListeningProfileSnapshotTests.swift in Sources */,
 				9BE0750F00241B7A133F3DAE /* NowPlayingLyricsSnapshotTests.swift in Sources */,
 				B4DCAD7B0A052D3A53BBFEBB /* NowPlayingQuickFavoriteShortcutTests.swift in Sources */,

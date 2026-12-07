@@ -22,6 +22,7 @@ final class TrackDetailViewModel: ObservableObject {
     @Published var selectedAIModel: String = ""
     @Published var isModelPickerPresented: Bool = false
     @Published var generationStatusMessage: String?
+    @Published private(set) var activeInsightJob: InsightAnalysisJob?
     @Published var localLibraryTrack: Track?
 
     private struct ActiveLyricsContext {
@@ -500,17 +501,26 @@ final class TrackDetailViewModel: ObservableObject {
         forceRefresh: Bool = false
     ) async {
         guard let job, job.matches(track: track) else {
+            activeInsightJob = nil
             if insightGenerationState == .generating {
                 insightGenerationState = .idle
             }
             return
         }
 
+        activeInsightJob = job
         let phaseKey = "\(job.id)::\(job.phase.rawValue)"
         switch job.phase {
         case .queued, .running:
             insightGenerationState = .generating
-            generationStatusMessage = "音眸分析已进入后台任务，切到桌面后可在灵动岛查看进度。"
+            let summary = job.progressSummary
+            if summary.hasStructuredProgress {
+                let parts = [summary.stepRatioText.map { "第 \($0) 步" }, summary.currentStepLabel, summary.remainingText]
+                    .compactMap { $0 }
+                generationStatusMessage = parts.joined(separator: " · ")
+            } else {
+                generationStatusMessage = "音眸分析已进入后台任务，切到桌面后可在灵动岛查看进度。"
+            }
         case .completed:
             insightGenerationState = .success
             generationStatusMessage = job.resultAvailable ? "音眸解析已完成" : "音眸任务已完成，当前暂无可展示内容"

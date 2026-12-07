@@ -9,6 +9,7 @@ import UIKit
 #endif
 
 struct PlaybackBarView: View {
+    @EnvironmentObject private var store: AppStore
     @Environment(PlaybackStore.self) private var playbackStore
     @Environment(\.sonicPerformanceModeEnabled) private var performanceModeEnabled
     @Binding var isExpanded: Bool
@@ -36,7 +37,9 @@ struct PlaybackBarView: View {
             PlaybackBarContentView(
                 model: contentModel,
                 style: style,
-                onActivate: activatePlaybackBar
+                onActivate: activatePlaybackBar,
+                onFavorite: triggerFavorite,
+                onTogglePlayPause: togglePlayback
             )
         }
         .padding(.horizontal, style == .compact ? 12 : 16)
@@ -45,10 +48,12 @@ struct PlaybackBarView: View {
             // 隔离高频 WS 心跳与 PlaybackStore 读取，避免整条毛玻璃底板随每秒进度推送重求值
             PlaybackBarSyncBridge(
                 performanceModeEnabled: performanceModeEnabled,
-                onUpdate: { nowPlaying, perf in
+                onUpdate: { nowPlaying, perf, controlLoading, favoriteLoading in
                     contentModel.update(
                         nowPlaying: nowPlaying,
-                        performanceModeEnabled: perf
+                        performanceModeEnabled: perf,
+                        isPlaybackControlLoading: controlLoading,
+                        isFavoriteActionLoading: favoriteLoading
                     )
                 }
             )
@@ -68,6 +73,53 @@ struct PlaybackBarView: View {
         ) else { return }
         isExpanded = true
     }
+
+    private func togglePlayback() {
+        Task { @MainActor in
+            let outcome = await store.controlPlayback()
+            if case .failed(let message) = outcome {
+                ToastManager.shared.show(message, style: .info, duration: 2.5)
+            }
+        }
+    }
+
+    private func triggerFavorite() {
+        guard playbackStore.hasActiveNowPlaying,
+              let active = playbackStore.nowPlaying else {
+            return
+        }
+
+        let projection = active.favoriteProjection
+        if projection.allowsFavoriteAction,
+           !store.favoriteActionStore.state.isLoading(matching: active) {
+            ToastManager.shared.show("正在收藏「\(active.track)」…", style: .info, duration: 2.0)
+        }
+
+        Task { @MainActor in
+            let outcome = await store.favoriteActiveNowPlaying()
+            switch outcome {
+            case .triggered:
+                switch store.favoriteActionStore.state {
+                case .success(_, let message):
+                    ToastManager.shared.show("「\(active.track)」\(message)", style: .success, duration: 3.0)
+                    store.favoriteActionStore.clear()
+                case .failure(_, let message):
+                    ToastManager.shared.show("「\(active.track)」\(message)", style: .error, duration: 3.5)
+                    store.favoriteActionStore.clear()
+                case .loading, .idle:
+                    break
+                }
+            case .alreadyFavorited:
+                ToastManager.shared.show("「\(active.track)」已双端收藏", style: .info, duration: 2.0)
+            case .pendingSync:
+                ToastManager.shared.show("「\(active.track)」收藏已记录，等待归因", style: .info, duration: 2.0)
+            case .unfavoritePendingSync:
+                ToastManager.shared.show("「\(active.track)」取消收藏处理中", style: .info, duration: 2.0)
+            case .noActiveNowPlaying, .alreadyLoading:
+                break
+            }
+        }
+    }
 }
 
 enum PlaybackBarActivationPolicy {
@@ -82,11 +134,17 @@ enum PlaybackBarActivationPolicy {
 
 private struct PlaybackBarSyncBridge: View {
     @Environment(PlaybackStore.self) private var playbackStore
+    @Environment(FavoriteActionStore.self) private var favoriteActionStore
     let performanceModeEnabled: Bool
-    let onUpdate: (NowPlaying?, Bool) -> Void
+    let onUpdate: (NowPlaying?, Bool, Bool, Bool) -> Void
 
     private var playbackSyncToken: PlaybackProgressSyncToken {
         PlaybackProgressSyncToken(nowPlaying: playbackStore.nowPlaying)
+    }
+
+    private var currentFavoriteLoading: Bool {
+        guard let nowPlaying = playbackStore.nowPlaying else { return false }
+        return favoriteActionStore.state.isLoading(matching: nowPlaying)
     }
 
     var body: some View {
@@ -94,13 +152,52 @@ private struct PlaybackBarSyncBridge: View {
             .frame(width: 0, height: 0)
             .allowsHitTesting(false)
             .onAppear {
-                onUpdate(playbackStore.nowPlaying, performanceModeEnabled)
+                onUpdate(
+                    playbackStore.nowPlaying,
+                    performanceModeEnabled,
+                    playbackStore.isPlaybackControlInFlight,
+                    currentFavoriteLoading
+                )
             }
             .onChange(of: playbackSyncToken) { _, _ in
-                onUpdate(playbackStore.nowPlaying, performanceModeEnabled)
+                onUpdate(
+                    playbackStore.nowPlaying,
+                    performanceModeEnabled,
+                    playbackStore.isPlaybackControlInFlight,
+                    currentFavoriteLoading
+                )
+            }
+            .onChange(of: playbackStore.nowPlaying?.favoriteProjection) { _, _ in
+                onUpdate(
+                    playbackStore.nowPlaying,
+                    performanceModeEnabled,
+                    playbackStore.isPlaybackControlInFlight,
+                    currentFavoriteLoading
+                )
             }
             .onChange(of: performanceModeEnabled) { _, newValue in
-                onUpdate(playbackStore.nowPlaying, newValue)
+                onUpdate(
+                    playbackStore.nowPlaying,
+                    newValue,
+                    playbackStore.isPlaybackControlInFlight,
+                    currentFavoriteLoading
+                )
+            }
+            .onChange(of: playbackStore.isPlaybackControlInFlight) { _, newValue in
+                onUpdate(
+                    playbackStore.nowPlaying,
+                    performanceModeEnabled,
+                    newValue,
+                    currentFavoriteLoading
+                )
+            }
+            .onChange(of: favoriteActionStore.state) { _, _ in
+                onUpdate(
+                    playbackStore.nowPlaying,
+                    performanceModeEnabled,
+                    playbackStore.isPlaybackControlInFlight,
+                    currentFavoriteLoading
+                )
             }
     }
 }
@@ -116,6 +213,8 @@ private struct PlaybackBarDisplaySnapshot: Equatable {
     let track: String
     let duration: Int?
     let artwork: String?
+    let isPaused: Bool
+    let favoriteProjection: TrackFavoriteProjection
 
     init?(nowPlaying: NowPlaying?) {
         guard let nowPlaying else { return nil }
@@ -124,6 +223,8 @@ private struct PlaybackBarDisplaySnapshot: Equatable {
         self.track = nowPlaying.track
         self.duration = nowPlaying.duration
         self.artwork = nowPlaying.artwork
+        self.isPaused = nowPlaying.isPaused
+        self.favoriteProjection = nowPlaying.favoriteProjection
     }
 }
 
@@ -132,25 +233,43 @@ final class PlaybackBarContentModel: ObservableObject {
     @Published private(set) var nowPlaying: NowPlaying?
     @Published private(set) var performanceModeEnabled: Bool = false
     @Published private(set) var playbackState: PlaybackActivityState = .inactive
+    @Published private(set) var isPlaybackControlLoading: Bool = false
+    @Published private(set) var favoriteStatus: NowPlayingFavoriteStatus = .none
+    @Published private(set) var isFavoriteActionLoading: Bool = false
 
     fileprivate let progressModel = PlaybackBarProgressModel()
     private var lastIdentity: String = ""
     private var lastDisplaySnapshot: PlaybackBarDisplaySnapshot?
 
     init() {
-        // 仅在活动状态切换（active/pausedStale/inactive）时更新低频态，绝不把每秒进度跳变转发给整条毛玻璃底板
+        // 仅在活动状态切换（active/paused/pausedStale/inactive）时更新低频态，绝不把每秒进度跳变转发给整条毛玻璃底板
         progressModel.onPlaybackStateChange = { [weak self] nextState in
             guard let self, self.playbackState != nextState else { return }
             self.playbackState = nextState
         }
     }
 
-    func update(nowPlaying: NowPlaying?, performanceModeEnabled: Bool) {
+    func update(
+        nowPlaying: NowPlaying?,
+        performanceModeEnabled: Bool,
+        isPlaybackControlLoading: Bool = false,
+        isFavoriteActionLoading: Bool = false
+    ) {
         if self.performanceModeEnabled != performanceModeEnabled {
             self.performanceModeEnabled = performanceModeEnabled
         }
+        if self.isPlaybackControlLoading != isPlaybackControlLoading {
+            self.isPlaybackControlLoading = isPlaybackControlLoading
+        }
+        if self.isFavoriteActionLoading != isFavoriteActionLoading {
+            self.isFavoriteActionLoading = isFavoriteActionLoading
+        }
 
         let nextSnapshot = PlaybackBarDisplaySnapshot(nowPlaying: nowPlaying)
+        let nextFavoriteStatus = nowPlaying.map { NowPlayingFavoriteStatus(projection: $0.favoriteProjection) } ?? .none
+        if self.favoriteStatus != nextFavoriteStatus {
+            self.favoriteStatus = nextFavoriteStatus
+        }
         if nextSnapshot != lastDisplaySnapshot {
             lastDisplaySnapshot = nextSnapshot
             self.nowPlaying = nowPlaying
@@ -170,13 +289,15 @@ final class PlaybackBarContentModel: ObservableObject {
             progressModel.start(
                 position: nowPlaying.position,
                 positionMs: nowPlaying.positionMs,
-                receivedAt: nowPlaying.receivedAt
+                receivedAt: nowPlaying.receivedAt,
+                isPaused: nowPlaying.isPaused
             )
         } else {
             progressModel.sync(
                 position: nowPlaying.position,
                 positionMs: nowPlaying.positionMs,
-                receivedAt: nowPlaying.receivedAt
+                receivedAt: nowPlaying.receivedAt,
+                isPaused: nowPlaying.isPaused
             )
         }
     }
@@ -199,6 +320,8 @@ struct PlaybackBarContentView: View {
     @ObservedObject var model: PlaybackBarContentModel
     let style: PlaybackBarStyle
     let onActivate: () -> Void
+    var onFavorite: (() -> Void)? = nil
+    var onTogglePlayPause: (() -> Void)? = nil
 
     var body: some View {
         VStack(spacing: style == .compact ? 7 : 8) {
@@ -216,8 +339,7 @@ struct PlaybackBarContentView: View {
                 style: .continuous
             )
         )
-        .onTapGesture(perform: onActivate)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
     }
 
     @ViewBuilder
@@ -227,6 +349,7 @@ struct PlaybackBarContentView: View {
     ) -> some View {
         if nowPlaying == nil || playbackState.isInactive {
             inactivePlaybackContent
+                .onTapGesture(perform: onActivate)
         } else {
             activePlaybackContent(nowPlaying: nowPlaying, playbackState: playbackState)
         }
@@ -238,28 +361,54 @@ struct PlaybackBarContentView: View {
         playbackState: PlaybackActivityState
     ) -> some View {
         HStack(spacing: style == .compact ? 10 : 12) {
-            PlaybackArtworkView(
-                artworkURL: nowPlaying?.artwork,
-                fallbackTitle: nowPlaying?.album ?? nowPlaying?.track,
-                style: style
-            )
+            HStack(spacing: style == .compact ? 10 : 12) {
+                PlaybackArtworkView(
+                    artworkURL: nowPlaying?.artwork,
+                    fallbackTitle: nowPlaying?.album ?? nowPlaying?.track,
+                    style: style
+                )
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(nowPlaying?.track ?? "未播放")
-                    .font(style == .compact ? .subheadline.weight(.semibold) : .body.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(nowPlaying?.track ?? "未播放")
+                        .font(style == .compact ? .subheadline.weight(.semibold) : .body.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
 
-                Text([nowPlaying?.artist, nowPlaying?.album].compactMap { $0 }.joined(separator: " · "))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    Text([nowPlaying?.artist, nowPlaying?.album].compactMap { $0 }.joined(separator: " · "))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                if let bannerText = playbackState.bannerText {
+                    PlaybackStatusBanner(text: bannerText)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onActivate)
 
-            if let bannerText = playbackState.bannerText {
-                PlaybackStatusBanner(text: bannerText)
-                    .fixedSize(horizontal: true, vertical: false)
+            if onFavorite != nil || onTogglePlayPause != nil {
+                HStack(spacing: style == .compact ? 6 : 8) {
+                    if let onFavorite {
+                        PlaybackBarFavoriteButton(
+                            status: model.favoriteStatus,
+                            isLoading: model.isFavoriteActionLoading,
+                            style: style,
+                            action: onFavorite
+                        )
+                    }
+
+                    if let onTogglePlayPause {
+                        PlaybackBarPlayPauseButton(
+                            isPaused: playbackState.isPaused,
+                            isLoading: model.isPlaybackControlLoading,
+                            style: style,
+                            action: onTogglePlayPause
+                        )
+                    }
+                }
             }
         }
 
@@ -267,6 +416,8 @@ struct PlaybackBarContentView: View {
             progressModel: model.progressModel,
             duration: nowPlaying?.duration ?? 0
         )
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onActivate)
     }
 
     @ViewBuilder
@@ -286,6 +437,218 @@ struct PlaybackBarContentView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .contentShape(Rectangle())
+    }
+}
+
+private struct PlaybackBarFavoriteButton: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let status: NowPlayingFavoriteStatus
+    let isLoading: Bool
+    let style: PlaybackBarStyle
+    let action: () -> Void
+    @State private var isHovered = false
+
+    private var buttonSize: CGFloat {
+        style == .compact ? 28 : 32
+    }
+
+    private var isInteractive: Bool {
+        status.allowsFavoriteAction && !isLoading
+    }
+
+    private var iconName: String {
+        switch status {
+        case .full:
+            return "star.fill"
+        case .partial:
+            return "star.leadinghalf.filled"
+        case .pending, .unfavoritePending:
+            return "clock.fill"
+        case .none:
+            return "star"
+        }
+    }
+
+    private var iconColor: Color {
+        let isDark = colorScheme == .dark
+        if isLoading {
+            return isDark ? Color.orange : Color(red: 0.82, green: 0.44, blue: 0.04)
+        }
+        switch status {
+        case .none:
+            return isHovered ? .primary : .secondary
+        case .full:
+            return isDark
+                ? Color(red: 1.0, green: 0.82, blue: 0.24)
+                : Color(red: 0.78, green: 0.52, blue: 0.02)
+        case .partial, .pending:
+            return isDark ? Color.orange : Color(red: 0.82, green: 0.44, blue: 0.04)
+        case .unfavoritePending:
+            return .secondary
+        }
+    }
+
+    private var fillColor: Color {
+        let isDark = colorScheme == .dark
+        if isLoading {
+            return isDark ? Color.orange.opacity(0.16) : Color.orange.opacity(0.14)
+        }
+        switch status {
+        case .full:
+            return isDark ? Color.yellow.opacity(0.16) : Color.orange.opacity(0.14)
+        case .partial, .pending:
+            return isDark ? Color.orange.opacity(0.16) : Color.orange.opacity(0.12)
+        case .none, .unfavoritePending:
+            return SonicTheme.card.opacity(isHovered && isInteractive ? 0.98 : 0.88)
+        }
+    }
+
+    private var borderColor: Color {
+        let isDark = colorScheme == .dark
+        if isLoading {
+            return isDark ? Color.orange.opacity(0.42) : Color.orange.opacity(0.36)
+        }
+        switch status {
+        case .full:
+            return isDark ? Color.yellow.opacity(0.45) : Color.orange.opacity(0.38)
+        case .partial, .pending:
+            return isDark ? Color.orange.opacity(0.42) : Color.orange.opacity(0.34)
+        case .none, .unfavoritePending:
+            return SonicTheme.glassBorder.opacity(isHovered && isInteractive ? 0.95 : 0.72)
+        }
+    }
+
+    private var accessibilityLabelText: String {
+        switch status {
+        case .none:
+            return "收藏当前曲目"
+        case .partial:
+            return "补全双平台收藏"
+        case .full:
+            return "已双端收藏"
+        case .pending:
+            return "收藏已记录，等待归因"
+        case .unfavoritePending:
+            return "取消收藏处理中"
+        }
+    }
+
+    private var helpText: String {
+        switch status {
+        case .none:
+            return "收藏当前曲目（.）"
+        case .partial:
+            return "已在单平台收藏，点击补全（.）"
+        case .full:
+            return "已双端收藏"
+        case .pending:
+            return "收藏已记录，等待归因"
+        case .unfavoritePending:
+            return "取消收藏处理中"
+        }
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Group {
+                if isLoading {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .tint(iconColor)
+                } else {
+                    Image(systemName: iconName)
+                        .font(.system(size: style == .compact ? 11 : 12, weight: .semibold))
+                        .foregroundStyle(iconColor)
+                }
+            }
+            .frame(width: buttonSize, height: buttonSize)
+            .background(
+                Circle()
+                    .fill(fillColor)
+            )
+            .overlay(
+                Circle()
+                    .stroke(borderColor, lineWidth: 1)
+            )
+            .contentShape(Circle())
+        }
+        .buttonStyle(PlaybackBarActionButtonStyle())
+        .disabled(!isInteractive)
+        .onHover { hovering in
+            guard isInteractive else {
+                if isHovered {
+                    isHovered = false
+                }
+                return
+            }
+            withAnimation(.easeInOut(duration: 0.12)) {
+                isHovered = hovering
+            }
+        }
+        .accessibilityIdentifier(UIAccessibilityID.playbackBarFavoriteButton)
+        .accessibilityLabel(accessibilityLabelText)
+        .accessibilityValue(status.badgeTitle ?? "未收藏")
+        .help(helpText)
+    }
+}
+
+private struct PlaybackBarActionButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(isEnabled && configuration.isPressed ? 0.94 : 1.0)
+            .opacity(isEnabled && configuration.isPressed ? 0.85 : 1.0)
+            .animation(.easeOut(duration: 0.10), value: configuration.isPressed)
+    }
+}
+
+private struct PlaybackBarPlayPauseButton: View {
+    let isPaused: Bool
+    let isLoading: Bool
+    let style: PlaybackBarStyle
+    let action: () -> Void
+    @State private var isHovered = false
+
+    private var buttonSize: CGFloat {
+        style == .compact ? 28 : 32
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Group {
+                if isLoading {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else {
+                    Image(systemName: isPaused ? "play.fill" : "pause.fill")
+                        .font(.system(size: style == .compact ? 11 : 12, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .offset(x: isPaused ? 1 : 0)
+                }
+            }
+            .frame(width: buttonSize, height: buttonSize)
+            .background(
+                Circle()
+                    .fill(SonicTheme.card.opacity(isHovered ? 0.98 : 0.88))
+            )
+            .overlay(
+                Circle()
+                    .stroke(SonicTheme.glassBorder.opacity(isHovered ? 0.95 : 0.72), lineWidth: 1)
+            )
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isLoading)
+        .onHover { hovering in
+            withAnimation(.easeInOut(duration: 0.12)) {
+                isHovered = hovering
+            }
+        }
+        .accessibilityIdentifier(UIAccessibilityID.playbackBarPlayPauseButton)
+        .accessibilityLabel(isPaused ? "继续播放" : "暂停播放")
+        .help(isPaused ? "继续播放（空格）" : "暂停播放（空格）")
     }
 }
 
@@ -897,13 +1260,14 @@ fileprivate final class PlaybackBarProgressModel: ObservableObject {
     private var anchorTime: TimeInterval = 0
     private var lastSyncDate: Date?
 
-    func start(position: Int?, positionMs: Int?, receivedAt: Date = Date()) {
+    func start(position: Int?, positionMs: Int?, receivedAt: Date = Date(), isPaused: Bool = false) {
         stop()
         let startTime = resolvedTime(position: position, positionMs: positionMs)
         anchorTime = startTime
         anchorDate = Date()
         lastSyncDate = receivedAt
-        updatePlaybackState(activityState(for: receivedAt))
+        let nextState = isPaused ? .paused : activityState(for: receivedAt)
+        updatePlaybackState(nextState)
         currentTime = startTime
 
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -924,18 +1288,24 @@ fileprivate final class PlaybackBarProgressModel: ObservableObject {
         }
     }
 
-    func sync(position: Int?, positionMs: Int?, receivedAt: Date = Date()) {
+    func sync(position: Int?, positionMs: Int?, receivedAt: Date = Date(), isPaused: Bool = false) {
         lastSyncDate = receivedAt
         if timer == nil || playbackState.isInactive {
-            start(position: position, positionMs: positionMs, receivedAt: receivedAt)
+            start(position: position, positionMs: positionMs, receivedAt: receivedAt, isPaused: isPaused)
             return
         }
 
         let prevState = playbackState
-        let nextState = activityState(for: receivedAt)
+        let nextState = isPaused ? .paused : activityState(for: receivedAt)
         updatePlaybackState(nextState)
         let incoming = resolvedTime(position: position, positionMs: positionMs)
         let now = Date()
+        if nextState == .paused {
+            anchorTime = incoming
+            anchorDate = now
+            currentTime = incoming
+            return
+        }
         let expectedTime: TimeInterval
         if let anchorDate, prevState == .active {
             expectedTime = anchorTime + now.timeIntervalSince(anchorDate)
@@ -950,6 +1320,9 @@ fileprivate final class PlaybackBarProgressModel: ObservableObject {
     }
 
     private func tick() {
+        if playbackState == .paused {
+            return
+        }
         guard let anchorDate, let lastSyncDate else { return }
         let now = Date()
         let silence = now.timeIntervalSince(lastSyncDate)

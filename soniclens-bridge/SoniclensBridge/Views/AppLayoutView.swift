@@ -229,8 +229,10 @@ struct AppLayoutView: View {
                 MacWindowHostProbe { window in
                     quickFavoriteShortcutMonitor.start(
                         window: window,
-                        canTrigger: { store.playbackStore.hasActiveNowPlaying },
-                        onTrigger: triggerQuickFavoriteFromShortcut
+                        canTriggerQuickFavorite: { store.playbackStore.hasActiveNowPlaying },
+                        onTriggerQuickFavorite: triggerQuickFavoriteFromShortcut,
+                        canTriggerSpacePlayback: { store.currentServer != nil && (store.playbackStore.hasActiveNowPlaying || store.playbackStore.nowPlaying != nil) },
+                        onTriggerSpacePlayback: triggerPlaybackToggleFromShortcut
                     )
                 }
             }
@@ -289,6 +291,18 @@ struct AppLayoutView: View {
                 ToastManager.shared.show("「\(active.track)」取消收藏处理中", style: .info, duration: 2.0)
             case .noActiveNowPlaying, .alreadyLoading:
                 break
+            }
+        }
+    }
+
+    private func triggerPlaybackToggleFromShortcut() {
+        Task { @MainActor in
+            let outcome = await store.controlPlayback(action: .togglePlayPause)
+            switch outcome {
+            case .succeeded, .alreadyInFlight, .notConnected:
+                break
+            case .failed(let message):
+                ToastManager.shared.show(message, style: .info, duration: 2.5)
             }
         }
     }
@@ -1112,27 +1126,74 @@ enum MacNowPlayingQuickFavoriteShortcut {
     }
 }
 
+enum MacNowPlayingSpaceShortcut {
+    static let spaceKeyCode: UInt16 = 49
+
+    static func shouldTrigger(
+        keyCode: UInt16,
+        charactersIgnoringModifiers: String?,
+        modifierFlags: NSEvent.ModifierFlags,
+        isRepeat: Bool,
+        isAppActive: Bool,
+        isSameWindow: Bool,
+        isKeyWindow: Bool,
+        hasAttachedSheet: Bool,
+        hasModalWindow: Bool,
+        isTextInputFocused: Bool,
+        hasMarkedText: Bool,
+        isInteractiveControlFocused: Bool,
+        canControlPlayback: Bool
+    ) -> Bool {
+        guard canControlPlayback,
+              !isRepeat,
+              isAppActive,
+              isSameWindow,
+              isKeyWindow,
+              !hasAttachedSheet,
+              !hasModalWindow,
+              !isTextInputFocused,
+              !hasMarkedText,
+              !isInteractiveControlFocused else {
+            return false
+        }
+
+        let blockedModifiers: NSEvent.ModifierFlags = [.command, .control, .option, .shift, .function]
+        guard modifierFlags.intersection(blockedModifiers).isEmpty else {
+            return false
+        }
+
+        return keyCode == spaceKeyCode || charactersIgnoringModifiers == " "
+    }
+}
+
 @MainActor
 private final class MacNowPlayingShortcutMonitor {
     private weak var hostWindow: NSWindow?
     nonisolated(unsafe) private var monitor: Any?
-    private var canTrigger: (@MainActor () -> Bool)?
-    private var onTrigger: (@MainActor () -> Void)?
+    private var canTriggerQuickFavorite: (@MainActor () -> Bool)?
+    private var onTriggerQuickFavorite: (@MainActor () -> Void)?
+    private var canTriggerSpacePlayback: (@MainActor () -> Bool)?
+    private var onTriggerSpacePlayback: (@MainActor () -> Void)?
 
     func start(
         window: NSWindow?,
-        canTrigger: @escaping @MainActor () -> Bool,
-        onTrigger: @escaping @MainActor () -> Void
+        canTriggerQuickFavorite: @escaping @MainActor () -> Bool,
+        onTriggerQuickFavorite: @escaping @MainActor () -> Void,
+        canTriggerSpacePlayback: @escaping @MainActor () -> Bool,
+        onTriggerSpacePlayback: @escaping @MainActor () -> Void
     ) {
         if let window {
             hostWindow = window
         }
-        self.canTrigger = canTrigger
-        self.onTrigger = onTrigger
+        self.canTriggerQuickFavorite = canTriggerQuickFavorite
+        self.onTriggerQuickFavorite = onTriggerQuickFavorite
+        self.canTriggerSpacePlayback = canTriggerSpacePlayback
+        self.onTriggerSpacePlayback = onTriggerSpacePlayback
 
         guard monitor == nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard Thread.isMainThread else { return event }
+            let keyCode = event.keyCode
             let characters = event.charactersIgnoringModifiers
             let modifierRawValue = event.modifierFlags.rawValue
             let isRepeat = event.isARepeat
@@ -1141,6 +1202,7 @@ private final class MacNowPlayingShortcutMonitor {
             let shouldConsume = MainActor.assumeIsolated { [weak self] in
                 guard let self else { return false }
                 return self.handleKeyDown(
+                    keyCode: keyCode,
                     charactersIgnoringModifiers: characters,
                     modifierFlags: NSEvent.ModifierFlags(rawValue: modifierRawValue),
                     isRepeat: isRepeat,
@@ -1156,12 +1218,15 @@ private final class MacNowPlayingShortcutMonitor {
             NSEvent.removeMonitor(monitor)
             self.monitor = nil
         }
-        canTrigger = nil
-        onTrigger = nil
+        canTriggerQuickFavorite = nil
+        onTriggerQuickFavorite = nil
+        canTriggerSpacePlayback = nil
+        onTriggerSpacePlayback = nil
         hostWindow = nil
     }
 
     private func handleKeyDown(
+        keyCode: UInt16,
         charactersIgnoringModifiers: String?,
         modifierFlags: NSEvent.ModifierFlags,
         isRepeat: Bool,
@@ -1169,27 +1234,58 @@ private final class MacNowPlayingShortcutMonitor {
     ) -> Bool {
         let targetWindow = NSApp.window(withWindowNumber: eventWindowNumber) ?? NSApp.keyWindow
         let firstResponder = targetWindow?.firstResponder
-        let isTextInputFocused = (firstResponder is NSText) || (firstResponder is NSTextField)
+        let isTextInputFocused = (firstResponder is NSText)
+            || (firstResponder is NSTextField)
+            || (firstResponder is NSSearchField)
+        let isInteractiveControlFocused = !isTextInputFocused && (
+            (firstResponder is NSButton)
+            || (firstResponder is NSPopUpButton)
+            || (firstResponder is NSSegmentedControl)
+            || (firstResponder is NSSlider)
+        )
         let hasMarkedText = (firstResponder as? NSTextInputClient)?.hasMarkedText() ?? false
         let isSameWindow = (hostWindow == nil) ? (targetWindow != nil) : (targetWindow === hostWindow)
+        let isKeyWindow = targetWindow?.isKeyWindow ?? false
+        let hasAttachedSheet = targetWindow?.attachedSheet != nil
+        let hasModalWindow = NSApp.modalWindow != nil
 
-        let shouldHandle = MacNowPlayingQuickFavoriteShortcut.shouldTrigger(
+        if MacNowPlayingQuickFavoriteShortcut.shouldTrigger(
             charactersIgnoringModifiers: charactersIgnoringModifiers,
             modifierFlags: modifierFlags,
             isRepeat: isRepeat,
             isAppActive: NSApp.isActive,
             isSameWindow: isSameWindow,
-            isKeyWindow: targetWindow?.isKeyWindow ?? false,
-            hasAttachedSheet: targetWindow?.attachedSheet != nil,
-            hasModalWindow: NSApp.modalWindow != nil,
+            isKeyWindow: isKeyWindow,
+            hasAttachedSheet: hasAttachedSheet,
+            hasModalWindow: hasModalWindow,
             isTextInputFocused: isTextInputFocused,
             hasMarkedText: hasMarkedText,
-            hasActiveNowPlaying: canTrigger?() ?? false
-        )
-        guard shouldHandle else { return false }
+            hasActiveNowPlaying: canTriggerQuickFavorite?() ?? false
+        ) {
+            onTriggerQuickFavorite?()
+            return true
+        }
 
-        onTrigger?()
-        return true
+        if MacNowPlayingSpaceShortcut.shouldTrigger(
+            keyCode: keyCode,
+            charactersIgnoringModifiers: charactersIgnoringModifiers,
+            modifierFlags: modifierFlags,
+            isRepeat: isRepeat,
+            isAppActive: NSApp.isActive,
+            isSameWindow: isSameWindow,
+            isKeyWindow: isKeyWindow,
+            hasAttachedSheet: hasAttachedSheet,
+            hasModalWindow: hasModalWindow,
+            isTextInputFocused: isTextInputFocused,
+            hasMarkedText: hasMarkedText,
+            isInteractiveControlFocused: isInteractiveControlFocused,
+            canControlPlayback: canTriggerSpacePlayback?() ?? false
+        ) {
+            onTriggerSpacePlayback?()
+            return true
+        }
+
+        return false
     }
 
     deinit {

@@ -281,19 +281,25 @@
                 </div>
             </div>
 
-            <div id="pendingWorkSearchContainer" style="padding: 10px 20px; display: none; gap: 10px; align-items: center;">
-                <div style="position: relative; flex: 1;">
-                    <input type="text" id="pendingWorkSearchInput" placeholder="搜索艺术家或专辑..." 
+            <div id="pendingWorkSearchContainer" style="padding: 10px 20px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+                <div style="position: relative; flex: 1; min-width: 220px;">
+                    <input type="text" id="pendingWorkSearchInput" placeholder="搜索艺术家、专辑或曲目..." 
                         style="padding: 6px 12px 6px 32px; border-radius: 20px; border: 1px solid var(--border-color); background: var(--bg-card); color: var(--text-main); font-size: 0.9em; width: 100%; outline: none;">
                     <span style="position: absolute; left: 10px; top: 50%; transform: translateY(-50%); opacity: 0.5;">🔍</span>
                 </div>
+                <select id="pendingGroupSortSelect" aria-label="待归因专辑排序方式"
+                    style="padding: 6px 12px; border-radius: 20px; border: 1px solid var(--border-color); background: var(--bg-card); color: var(--text-main); font-size: 0.88em; outline: none; cursor: pointer;">
+                    <option value="priority">按点赞优先</option>
+                    <option value="latest_play">按最近播放</option>
+                    <option value="play_count">按播放次数</option>
+                </select>
             </div>
 
             <div id="pendingAlbumListContent" class="list-view-content">
                 <div class="loading">加载中...</div>
             </div>
 
-            <div id="pendingWorkPagination" class="pagination-container" style="display: none; justify-content: center; margin: 20px 0;">
+            <div id="pendingWorkPagination" class="pagination-container" style="display: flex; justify-content: center; margin: 20px 0;">
                 <button id="pendingWorkPrevPage" class="time-filter" disabled>上一页</button>
                 <span id="pendingWorkPageInfo" style="margin: 0 15px; line-height: 36px"></span>
                 <button id="pendingWorkNextPage" class="time-filter">下一页</button>
