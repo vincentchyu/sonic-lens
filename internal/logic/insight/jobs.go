@@ -1,6 +1,7 @@
 package insight
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -258,18 +259,37 @@ func (s *serviceImpl) buildInsightJob(
 			return nil, errors.New("artist 和 track 不能为空")
 		}
 		cleanAlbum := normalizeInsightAlbumTitle(req.Album)
+		trackNumber := req.TrackNumber
+		discNumber := req.DiscNumber
+		if model.GetDB() != nil {
+			if trackObj, err := model.GetTrackByIdentity(
+				ctx, artist, cleanAlbum, track, trackNumber, discNumber,
+			); err == nil && trackObj != nil {
+				artist = cmp.Or(strings.TrimSpace(trackObj.Artist), artist)
+				if normalizedAlbum := normalizeInsightAlbumTitle(trackObj.Album); normalizedAlbum != "" {
+					cleanAlbum = normalizedAlbum
+				}
+				track = cmp.Or(strings.TrimSpace(trackObj.Track), track)
+				if trackObj.TrackNumber > 0 {
+					trackNumber = trackObj.TrackNumber
+				}
+				if trackObj.DiscNumber > 0 {
+					discNumber = trackObj.DiscNumber
+				}
+			}
+		}
 		job.TargetKey = model.BuildTrackInsightJobTargetKey(
 			artist,
 			cleanAlbum,
 			track,
-			req.TrackNumber,
-			req.DiscNumber,
+			trackNumber,
+			discNumber,
 		)
 		job.Artist = artist
 		job.Album = cleanAlbum
 		job.Track = track
-		job.TrackNumber = req.TrackNumber
-		job.DiscNumber = req.DiscNumber
+		job.TrackNumber = trackNumber
+		job.DiscNumber = discNumber
 	}
 
 	return job, nil

@@ -204,4 +204,89 @@ final class InsightJobProgressSnapshotTests: XCTestCase {
             ]
         )
     }
+
+    @MainActor
+    func testTrackJobMatchesNormalizedIdentityAndCoordinatorAdoptsNewJobAfterTerminal() async {
+        let zeroNumberJob = InsightAnalysisJob(
+            id: "job-zero-track-number",
+            targetType: .track,
+            artist: "声音玩具",
+            album: "劳动之余",
+            track: "你的城市",
+            trackNumber: 0,
+            discNumber: 0,
+            provider: "gemini",
+            model: "models/gemini-4-hydrogen",
+            phase: .running
+        )
+        let nilTrack = Track(
+            id: 225,
+            artist: "声音玩具",
+            album: "劳动之余",
+            track: "你的城市",
+            playCount: 18,
+            trackNumber: nil,
+            discNumber: nil,
+            duration: nil
+        )
+        let libraryTrack = Track(
+            id: 225,
+            artist: "声音玩具",
+            album: "劳动之余 - EP",
+            track: "你的城市",
+            playCount: 18,
+            trackNumber: 2,
+            discNumber: 1,
+            duration: nil
+        )
+        XCTAssertTrue(zeroNumberJob.matches(track: nilTrack))
+        XCTAssertTrue(zeroNumberJob.matches(track: libraryTrack))
+
+        let specificJob = InsightAnalysisJob(
+            id: "job-specific-track-number",
+            targetType: .track,
+            artist: "声音玩具",
+            album: "劳动之余",
+            track: "你的城市",
+            trackNumber: 2,
+            discNumber: 1,
+            provider: "gemini",
+            model: "models/gemini-4-hydrogen",
+            phase: .running
+        )
+        let mismatchedTrack = Track(
+            id: 226,
+            artist: "声音玩具",
+            album: "劳动之余",
+            track: "你的城市",
+            playCount: 1,
+            trackNumber: 3,
+            discNumber: 1,
+            duration: nil
+        )
+        XCTAssertFalse(specificJob.matches(track: mismatchedTrack))
+
+        let suiteName = "InsightJobProgressSnapshotTests.\(UUID().uuidString)"
+        let testDefaults = UserDefaults(suiteName: suiteName)!
+        addTeardownBlock {
+            testDefaults.removePersistentDomain(forName: suiteName)
+        }
+        let coordinator = InsightAnalysisCoordinator(userDefaults: testDefaults)
+        let oldCompletedJob = InsightAnalysisJob(
+            id: "job-old-completed",
+            targetType: .track,
+            artist: "声音玩具",
+            album: "劳动之余",
+            track: "你的城市",
+            trackNumber: 0,
+            discNumber: 0,
+            provider: "doubao",
+            model: "doubao-seed",
+            phase: .completed
+        )
+        coordinator.handleWebSocketJobUpdate(oldCompletedJob, using: nil)
+        coordinator.handleWebSocketJobUpdate(zeroNumberJob, using: nil)
+        XCTAssertEqual(coordinator.activeJob?.id, zeroNumberJob.id)
+        XCTAssertEqual(coordinator.activeJob?.phase, .running)
+    }
 }

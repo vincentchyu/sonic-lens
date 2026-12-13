@@ -151,12 +151,24 @@ struct TrackDetailView: View {
                 trackNumber: track.trackNumber,
                 discNumber: track.discNumber
             )
-            await viewModel.syncInsightJob(insightCoordinator.activeJob, using: server, track: track, forceRefresh: true)
+            await insightCoordinator.reconcileActiveJobForTrackIfNeeded(using: server, track: track)
+            await viewModel.syncInsightJob(
+                insightCoordinator.activeJob,
+                using: server,
+                track: track,
+                coordinator: insightCoordinator,
+                forceRefresh: true
+            )
             await insightCoordinator.reconcileIfNeeded(using: server)
         }
         .task(id: insightJobTaskToken) {
             guard let server = store.currentServer else { return }
-            await viewModel.syncInsightJob(matchingInsightJob, using: server, track: track)
+            await viewModel.syncInsightJob(
+                matchingInsightJob,
+                using: server,
+                track: track,
+                coordinator: insightCoordinator
+            )
         }
         .onChange(of: viewModel.selectedAIPlatform) { _, newValue in
             guard viewModel.isModelPickerPresented, let server = store.currentServer, !newValue.isEmpty else { return }
@@ -470,6 +482,7 @@ struct TrackDetailView: View {
         store.currentServer == nil
             || viewModel.insightGenerationState == .loadingModels
             || viewModel.insightGenerationState == .generating
+            || viewModel.activeInsightJob?.phase.isTerminal == false
     }
 
     private var isCurrentTrackFavorite: Bool {

@@ -428,11 +428,50 @@ struct InsightAnalysisJob: Codable, Identifiable, Hashable {
 
     func matches(track candidate: Track) -> Bool {
         guard targetType == .track else { return false }
-        return artist == candidate.artist
-            && album == candidate.album
-            && track == candidate.track
-            && trackNumber == candidate.trackNumber
-            && discNumber == candidate.discNumber
+        let lhsArtist = Self.normalizedIdentityComponent(artist)
+        let rhsArtist = Self.normalizedIdentityComponent(candidate.artist)
+        let lhsTrack = Self.normalizedIdentityComponent(track)
+        let rhsTrack = Self.normalizedIdentityComponent(candidate.track)
+        guard !lhsArtist.isEmpty, !lhsTrack.isEmpty,
+              lhsArtist == rhsArtist, lhsTrack == rhsTrack else {
+            return false
+        }
+
+        let lhsAlbum = Self.normalizedAlbumIdentity(album)
+        let rhsAlbum = Self.normalizedAlbumIdentity(candidate.album)
+        if !lhsAlbum.isEmpty, !rhsAlbum.isEmpty, lhsAlbum != rhsAlbum {
+            return false
+        }
+
+        if let lhsTrackNo = trackNumber, lhsTrackNo > 0,
+           let rhsTrackNo = candidate.trackNumber, rhsTrackNo > 0,
+           lhsTrackNo != rhsTrackNo {
+            return false
+        }
+
+        if let lhsDiscNo = discNumber, lhsDiscNo > 0,
+           let rhsDiscNo = candidate.discNumber, rhsDiscNo > 0,
+           lhsDiscNo != rhsDiscNo {
+            return false
+        }
+
+        return true
+    }
+
+    private static func normalizedIdentityComponent(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private static func normalizedAlbumIdentity(_ raw: String) -> String {
+        var value = normalizedIdentityComponent(raw)
+        for suffix in [" - ep", " - single", " - lp"] {
+            if value.hasSuffix(suffix) {
+                value.removeLast(suffix.count)
+                value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                break
+            }
+        }
+        return value
     }
 
     func matches(albumID candidate: Int64) -> Bool {
@@ -474,6 +513,11 @@ struct InsightJobLiveActivityTokenRequest: Encodable {
 struct InsightJobResponse: Decodable {
     let job: InsightAnalysisJob
     let existing: Bool?
+}
+
+struct InsightJobListResponse: Decodable {
+    let jobs: [InsightAnalysisJob]
+    let total: Int?
 }
 
 struct InsightJobUpdatedEnvelope: Decodable {

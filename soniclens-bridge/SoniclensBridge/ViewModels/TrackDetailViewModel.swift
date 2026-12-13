@@ -41,6 +41,7 @@ final class TrackDetailViewModel: ObservableObject {
     private var activeLyricsContext: ActiveLyricsContext?
     nonisolated(unsafe) private var pendingLyricsReconcileTask: Task<Void, Never>?
     nonisolated(unsafe) private var lyricsParseTask: Task<Void, Never>?
+    nonisolated(unsafe) private var insightJobReconcileTask: Task<Void, Never>?
     private let notificationCenter: NotificationCenter
     nonisolated(unsafe) private var lyricsUpdateObserver: NSObjectProtocol?
     private let modelSelectionStore = InsightModelSelectionStore.shared
@@ -64,6 +65,7 @@ final class TrackDetailViewModel: ObservableObject {
     deinit {
         pendingLyricsReconcileTask?.cancel()
         lyricsParseTask?.cancel()
+        insightJobReconcileTask?.cancel()
         if let lyricsUpdateObserver {
             notificationCenter.removeObserver(lyricsUpdateObserver)
         }
@@ -83,6 +85,8 @@ final class TrackDetailViewModel: ObservableObject {
         pendingLyricsReconcileTask = nil
         lyricsParseTask?.cancel()
         lyricsParseTask = nil
+        insightJobReconcileTask?.cancel()
+        insightJobReconcileTask = nil
         activeLyricsContext = ActiveLyricsContext(
             server: server,
             artist: artist,
@@ -487,7 +491,7 @@ final class TrackDetailViewModel: ObservableObject {
                 model: selectedAIModel
             )
             savePreferredSelections(platformID: selectedAIPlatform, modelID: selectedAIModel, for: server)
-            await syncInsightJob(job, using: server, track: track, forceRefresh: false)
+            await syncInsightJob(job, using: server, track: track, coordinator: coordinator, forceRefresh: false)
         } catch {
             insightGenerationState = .error
             generationStatusMessage = "音眸任务启动失败，请稍后重试"
@@ -498,9 +502,12 @@ final class TrackDetailViewModel: ObservableObject {
         _ job: InsightAnalysisJob?,
         using server: ServerConfig,
         track: Track,
+        coordinator: InsightAnalysisCoordinator? = nil,
         forceRefresh: Bool = false
     ) async {
         guard let job, job.matches(track: track) else {
+            insightJobReconcileTask?.cancel()
+            insightJobReconcileTask = nil
             activeInsightJob = nil
             if insightGenerationState == .generating {
                 insightGenerationState = .idle
@@ -521,39 +528,77 @@ final class TrackDetailViewModel: ObservableObject {
             } else {
                 generationStatusMessage = "音眸分析已进入后台任务，切到桌面后可在灵动岛查看进度。"
             }
+            if let coordinator {
+                scheduleInsightJobReconciliation(
+                    using: server,
+                    coordinator: coordinator,
+                    jobID: job.id,
+                    requestToken: lyricsLoadSequence
+                )
+            }
         case .completed:
+            insightJobReconcileTask?.cancel()
+            insightJobReconcileTask = nil
             insightGenerationState = .success
             generationStatusMessage = job.resultAvailable ? "音眸解析已完成" : "音眸任务已完成，当前暂无可展示内容"
             guard forceRefresh || lastHandledJobPhaseKey != phaseKey else { return }
             do {
                 let client = APIClient(baseURL: server.baseURL)
-                if let resultInsightID = job.resultInsightID {
+                let response = try await fetchTrackInsights(
+                    using: client,
+                    artist: track.artist,
+                    album: track.album,
+                    track: track.track,
+                    trackNumber: track.trackNumber,
+                    discNumber: track.discNumber
+                )
+                if !response.insights.isEmpty {
+                    insights = response.insights
+                    let preferredID = job.resultInsightID ?? response.recommendedInsightID
+                    selectedInsightIndex = Self.recommendedInsightIndex(
+                        in: insights,
+                        recommendedInsightID: preferredID
+                    )
+                    insightViewMode = .current
+                } else if let resultInsightID = job.resultInsightID {
                     let detail = try await fetchTrackInsightDetail(using: client, id: resultInsightID)
                     insights = [detail]
                     selectedInsightIndex = 0
-                } else {
-                    let response = try await fetchTrackInsights(
-                        using: client,
-                        artist: track.artist,
-                        album: track.album,
-                        track: track.track,
-                        trackNumber: track.trackNumber,
-                        discNumber: track.discNumber
-                    )
-                    insights = response.insights
-                    selectedInsightIndex = Self.recommendedInsightIndex(
-                        in: insights,
-                        recommendedInsightID: response.recommendedInsightID
-                    )
+                    insightViewMode = .current
                 }
                 lastHandledJobPhaseKey = phaseKey
             } catch {
                 generationStatusMessage = "音眸任务已完成，但刷新内容失败"
             }
         case .failed, .canceled:
+            insightJobReconcileTask?.cancel()
+            insightJobReconcileTask = nil
             insightGenerationState = .error
             generationStatusMessage = job.errorMessage?.isEmpty == false ? job.errorMessage : "音眸任务未完成"
             lastHandledJobPhaseKey = phaseKey
+        }
+    }
+
+    private func scheduleInsightJobReconciliation(
+        using server: ServerConfig,
+        coordinator: InsightAnalysisCoordinator,
+        jobID: String,
+        requestToken: UInt64
+    ) {
+        insightJobReconcileTask?.cancel()
+        insightJobReconcileTask = Task { [weak self] in
+            guard let self else { return }
+            for _ in 0..<24 {
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                guard !Task.isCancelled else { return }
+                let stillActive = await MainActor.run {
+                    self.lyricsLoadSequence == requestToken
+                        && self.activeInsightJob?.id == jobID
+                        && self.activeInsightJob?.phase.isTerminal == false
+                }
+                guard stillActive else { return }
+                await coordinator.reconcileIfNeeded(using: server)
+            }
         }
     }
 

@@ -11,6 +11,7 @@ final class InsightAnalysisCoordinator: ObservableObject {
     @Published private(set) var pendingRoute: InsightAnalysisRouteSnapshot?
 
     private let logger = Logger(subsystem: "com.vincentchyu.soniclens-bridge", category: "InsightAnalysisCoordinator")
+    private let userDefaults: UserDefaults
     private let persistenceKey = "soniclens.bridge.insight_analysis.state"
     private let staleInterval: TimeInterval = 12
     private var currentRoute: InsightAnalysisRouteSnapshot?
@@ -28,7 +29,8 @@ final class InsightAnalysisCoordinator: ObservableObject {
         #endif
     }
 
-    init() {
+    init(userDefaults: UserDefaults = .standard) {
+        self.userDefaults = userDefaults
         restorePersistedState()
         #if os(iOS)
         liveActivityManager.onPushToken = { [weak self] jobID, token, server in
@@ -40,7 +42,7 @@ final class InsightAnalysisCoordinator: ObservableObject {
     }
 
     func restorePersistedState() {
-        guard let data = UserDefaults.standard.data(forKey: persistenceKey) else { return }
+        guard let data = userDefaults.data(forKey: persistenceKey) else { return }
         do {
             let decoded = try JSONDecoder().decode(PersistedInsightAnalysisState.self, from: data)
             activeJob = decoded.job
@@ -118,7 +120,11 @@ final class InsightAnalysisCoordinator: ObservableObject {
     }
 
     func handleWebSocketJobUpdate(_ job: InsightAnalysisJob, using server: ServerConfig?) {
-        guard activeJob?.id == nil || activeJob?.id == job.id else { return }
+        let shouldAdoptJob = activeJob == nil
+            || activeJob?.id == job.id
+            || activeJob?.phase.isTerminal == true
+            || !job.phase.isTerminal
+        guard shouldAdoptJob else { return }
         let route = resolvedRoute(for: job)
         apply(job: job, route: route, eventDate: Date(), shouldQueueRoute: false)
         #if os(iOS)
@@ -127,6 +133,33 @@ final class InsightAnalysisCoordinator: ObservableObject {
             await liveActivityManager.startOrUpdate(for: syncedJob, route: route, using: server)
         }
         #endif
+    }
+
+    /// 进入曲目详情页时，若本地没有匹配的进行中任务，主动向服务端对账一次活跃曲目任务。
+    func reconcileActiveJobForTrackIfNeeded(using server: ServerConfig, track: Track) async {
+        if let activeJob, !activeJob.phase.isTerminal, activeJob.matches(track: track) {
+            return
+        }
+
+        do {
+            let response: InsightJobListResponse = try await APIClient(baseURL: server.baseURL).getJSON(
+                path: APIPath.insightJobs,
+                queryItems: [
+                    URLQueryItem(name: "analysis_target_type", value: InsightTargetType.track.rawValue),
+                    URLQueryItem(name: "limit", value: "20")
+                ]
+            )
+            let matchedRunning = response.jobs.first { !$0.phase.isTerminal && $0.matches(track: track) }
+            guard let matchedRunning else { return }
+            let route = resolvedRoute(for: matchedRunning)
+                ?? InsightAnalysisRouteSnapshot.track(jobID: matchedRunning.id, track: track, artworkDescriptor: nil)
+            apply(job: matchedRunning, route: route, eventDate: Date(), shouldQueueRoute: false)
+            #if os(iOS)
+            await liveActivityManager.startOrUpdate(for: self.activeJob ?? matchedRunning, route: route, using: server)
+            #endif
+        } catch {
+            logger.debug("查询曲目活跃音眸任务失败 error=\(error.localizedDescription, privacy: .public)")
+        }
     }
 
     func reconcileIfNeeded(using server: ServerConfig, force: Bool = false) async {
@@ -143,7 +176,13 @@ final class InsightAnalysisCoordinator: ObservableObject {
             await liveActivityManager.startOrUpdate(for: self.activeJob ?? response.job, route: route, using: server)
             #endif
         } catch {
-            logger.error("对账音眸任务状态失败 id=\(activeJob.id, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
+            if case let APIError.httpError(statusCode, _) = error, statusCode == 404 {
+                logger.warning("服务端已不存在该音眸任务，清理本地残留状态 id=\(activeJob.id, privacy: .public)")
+                await dismissTerminalLiveActivityIfNeeded(for: activeJob, route: currentRoute)
+                clearPersistedState()
+            } else {
+                logger.error("对账音眸任务状态失败 id=\(activeJob.id, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
+            }
         }
     }
 
@@ -158,7 +197,7 @@ final class InsightAnalysisCoordinator: ObservableObject {
             return
         }
 
-        if let data = UserDefaults.standard.data(forKey: persistenceKey),
+        if let data = userDefaults.data(forKey: persistenceKey),
             let persisted = try? JSONDecoder().decode(PersistedInsightAnalysisState.self, from: data),
            persisted.job.id == jobID {
             apply(job: persisted.job, route: persisted.route, eventDate: lastInsightJobEventAt, shouldQueueRoute: true)
@@ -228,9 +267,17 @@ final class InsightAnalysisCoordinator: ObservableObject {
         #endif
     }
 
+    private func clearPersistedState() {
+        activeJob = nil
+        currentRoute = nil
+        pendingRoute = nil
+        lastInsightJobEventAt = nil
+        userDefaults.removeObject(forKey: persistenceKey)
+    }
+
     private func persist(routeOverride: InsightAnalysisRouteSnapshot? = nil) {
         guard let activeJob else {
-            UserDefaults.standard.removeObject(forKey: persistenceKey)
+            userDefaults.removeObject(forKey: persistenceKey)
             return
         }
 
@@ -241,7 +288,7 @@ final class InsightAnalysisCoordinator: ObservableObject {
         )
         do {
             let data = try JSONEncoder().encode(payload)
-            UserDefaults.standard.set(data, forKey: persistenceKey)
+            userDefaults.set(data, forKey: persistenceKey)
         } catch {
             logger.error("持久化音眸任务状态失败 error=\(error.localizedDescription, privacy: .public)")
         }
