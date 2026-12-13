@@ -31,13 +31,13 @@ struct AlbumGridView: View {
     }
 
     var body: some View {
-        let effectiveWidth = measuredWidth > 0 ? measuredWidth : (prefersCompactLayout ? 390 : 880)
-        let metrics = AlbumGridMetrics(
-            availableWidth: effectiveWidth,
-            prefersCompactLayout: prefersCompactLayout
-        )
+        ViewportScrollView { viewportWidth in
+            let effectiveWidth = viewportWidth > 0 ? viewportWidth : (prefersCompactLayout ? 390 : 880)
+            let metrics = AlbumGridMetrics(
+                availableWidth: effectiveWidth,
+                prefersCompactLayout: prefersCompactLayout
+            )
 
-        ScrollView {
             VStack(alignment: .leading, spacing: metrics.sectionSpacing) {
                 if prefersCompactLayout, let statusSummary {
                     LibraryStatusSummaryChip(text: statusSummary)
@@ -85,11 +85,6 @@ struct AlbumGridView: View {
             .padding(.bottom, 108)
         }
         .accessibilityIdentifier(UIAccessibilityID.albumsScrollView)
-        .measureDebouncedWidth(delayMs: 100, threshold: 4) { width, _ in
-            if abs(width - measuredWidth) >= 1 {
-                measuredWidth = width
-            }
-        }
         .task(id: "\(sort.rawValue)|\(query)") {
             await viewModel.reloadAlbums(sort: sort, query: query)
         }
@@ -110,14 +105,14 @@ private struct AlbumGridMetrics {
     let columns: [GridItem]
 
     init(availableWidth: CGFloat, prefersCompactLayout: Bool) {
-        horizontalPadding = prefersCompactLayout ? 16 : 32
-        gridSpacing = prefersCompactLayout ? 18 : 24
+        horizontalPadding = prefersCompactLayout ? 16 : 24
+        gridSpacing = prefersCompactLayout ? 16 : 18
         sectionSpacing = prefersCompactLayout ? 16 : 20
 
         let contentWidth = max(availableWidth - horizontalPadding * 2, 0)
         let cardInset: CGFloat = prefersCompactLayout ? 8 : 10
-        let minWidth: CGFloat = prefersCompactLayout ? 162 : 196
-        let maxWidth: CGFloat = prefersCompactLayout ? 188 : 236
+        let minWidth: CGFloat = prefersCompactLayout ? 162 : 172
+        let maxWidth: CGFloat = prefersCompactLayout ? 188 : 208
         let minimumColumns = prefersCompactLayout ? 2 : 1
 
         let rawCount = Int((contentWidth + gridSpacing) / (minWidth + gridSpacing))
@@ -161,10 +156,9 @@ struct AlbumCardView: View {
     @State private var isTapFeedbackActive = false
 
     var body: some View {
-        let spacing: CGFloat = prefersCompactLayout ? 10 : 12
+        let spacing: CGFloat = prefersCompactLayout ? 8 : 10
         let inset: CGFloat = prefersCompactLayout ? 8 : 10
-        let metadataHeight: CGFloat = prefersCompactLayout ? 68 : 84
-        let contentHeight = contentWidth + spacing + metadataHeight
+        let minMetadataHeight: CGFloat = prefersCompactLayout ? 54 : 58
         let resolvedArtworkURL = ArtworkURLResolver.resolveArtworkPath(album.coverArtURL, artworkBaseURL: artworkBaseURL)
         let isBadgeHighlighted = isHovered || isTapFeedbackActive
 
@@ -182,21 +176,26 @@ struct AlbumCardView: View {
             AlbumCardMetadata(
                 album: album,
                 showsReleaseDate: !prefersCompactLayout,
-                titleFont: prefersCompactLayout ? .subheadline.weight(.semibold) : .body.weight(.semibold),
-                subtitleFont: prefersCompactLayout ? .caption : .subheadline,
-                fixedHeight: metadataHeight
+                titleFont: SonicTypography.cardTitle(compact: prefersCompactLayout),
+                subtitleFont: SonicTypography.listSecondary(compact: prefersCompactLayout),
+                metaFont: SonicTypography.metaLabel(compact: prefersCompactLayout),
+                minHeight: minMetadataHeight
             )
         }
-        .frame(width: contentWidth, height: contentHeight, alignment: .topLeading)
+        .frame(width: contentWidth, alignment: .topLeading)
         .padding(inset)
-        .frame(width: cardWidth, height: contentHeight + inset * 2, alignment: .topLeading)
+        .frame(width: cardWidth, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: 18)
                 .fill(SonicTheme.card)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18)
+                        .fill(isHovered ? Color.primary.opacity(0.04) : Color.clear)
+                )
         )
         .overlay(
             RoundedRectangle(cornerRadius: 18)
-                .stroke(SonicTheme.glassBorder, lineWidth: 1)
+                .stroke(isHovered ? SonicTheme.glassBorder : SonicTheme.glassBorder.opacity(0.42), lineWidth: 1)
         )
         .accessibilityAddTraits(.isButton)
         .onHover { hovering in
@@ -732,10 +731,22 @@ private struct AlbumCardMetadata: View {
     let showsReleaseDate: Bool
     let titleFont: Font
     let subtitleFont: Font
-    let fixedHeight: CGFloat
+    let metaFont: Font
+    let minHeight: CGFloat
+
+    private var metaLineText: String? {
+        var parts: [String] = []
+        if showsReleaseDate, let releaseDate = album.releaseDate, !releaseDate.isEmpty {
+            parts.append(releaseDate)
+        }
+        if let playCount = album.playCount, playCount > 0 {
+            parts.append("播放 \(playCount)")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(album.displayName)
                 .font(titleFont)
                 .foregroundStyle(SonicTheme.textPrimary)
@@ -748,34 +759,18 @@ private struct AlbumCardMetadata: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .lineLimit(1)
 
-            if showsReleaseDate || album.playCount != nil {
-                HStack(spacing: 8) {
-                    if showsReleaseDate, let releaseDate = album.releaseDate, !releaseDate.isEmpty {
-                        AlbumGridMetaPill(systemImage: "calendar", value: releaseDate)
-                    }
-                    if let playCount = album.playCount, playCount > 0 {
-                        AlbumGridMetaPill(systemImage: "play.fill", value: "\(playCount)")
-                    }
-                }
+            if let metaLineText {
+                Text(metaLineText)
+                    .font(metaFont)
+                    .monospacedDigit()
+                    .foregroundStyle(SonicTheme.textSecondary.opacity(0.88))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .lineLimit(1)
+                    .padding(.top, 1)
             }
 
             Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, minHeight: fixedHeight, maxHeight: fixedHeight, alignment: .topLeading)
-    }
-}
-
-private struct AlbumGridMetaPill: View {
-    let systemImage: String
-    let value: String
-
-    var body: some View {
-        Label(value, systemImage: systemImage)
-            .font(.caption2)
-            .foregroundStyle(SonicTheme.textSecondary)
-            .lineLimit(1)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(Color.primary.opacity(0.06), in: Capsule())
+        .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .topLeading)
     }
 }

@@ -136,7 +136,7 @@
 | 绑定 NeoDB 专辑条目 | POST | `/api/albums/:id/neodb/bind` | `:id`, `neodb_uuid` 或 `neodb_url` | `bound`, `data` | 无 | `neodbService.BindAlbum` -> `neodb-go.GetAlbum` + `model.UpsertAlbumNeoDB` |
 | 刷新 NeoDB 资料快照 | POST | `/api/albums/:id/neodb/refresh` | `:id` | `bound`, `data` | 无 | `neodbService.RefreshAlbum` -> `neodb-go.GetAlbum` + `model.UpsertAlbumNeoDB` |
 | 解除 NeoDB 绑定 | DELETE | `/api/albums/:id/neodb` | `:id` | `status` | 无 | `neodbService.UnbindAlbum` -> `model.DeleteAlbumNeoDBByAlbumID` |
-| 获取社区评价预审上下文 | GET | `/api/albums/:id/neodb/context-preview` | `:id`, `comment_limit`, `review_limit` | `bound`, `album`, `comments[]`, `reviews[]`, `filtered_self_count` | 无 | `neodbService.BuildContextPreview` -> `neodb-go.ListItemPosts` + 自引用过滤 |
+| 获取社区评价预审上下文 | GET | `/api/albums/:id/neodb/context-preview` | `:id`, `comment_limit`, `review_limit`, `auto_match`(可选 `1`/`true`) | `bound`, `album`, `comments[]`, `reviews[]`, `filtered_self_count` | Redis 6h(评论) / 24h(无高置信匹配负缓存) | `neodbService.BuildContextPreviewWithAutoMatch` -> `neodb-go.ListItemPosts` + 自引用过滤 |
 
 ## 2.8 Last.fm 同步与收藏
 

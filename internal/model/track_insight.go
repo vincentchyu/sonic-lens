@@ -138,8 +138,27 @@ type TrackInsightFeedback struct {
 	CreatedAt time.Time `gorm:"column:created_at;type:timestamp;not null;default:CURRENT_TIMESTAMP" json:"created_at"`
 }
 
+// normalizeTrackInsightLookup 统一规范化曲目音眸查询三元组。
+func normalizeTrackInsightLookup(lookup TrackInsightLookup) TrackInsightLookup {
+	lookup.Artist = normalizeTrackStorageText(lookup.Artist)
+	lookup.Album, _ = normalizeAlbumTitleForStorage(lookup.Album)
+	lookup.Track = normalizeTrackStorageText(lookup.Track)
+	return lookup
+}
+
+// normalizeTrackInsightForStorage 在曲目音眸落库前统一规范化艺术家、专辑与曲目字段。
+func normalizeTrackInsightForStorage(insight *TrackInsight) {
+	if insight == nil {
+		return
+	}
+	insight.Artist = normalizeTrackStorageText(insight.Artist)
+	insight.Album, _ = normalizeAlbumTitleForStorage(insight.Album)
+	insight.Track = normalizeTrackStorageText(insight.Track)
+}
+
 // CreateTrackInsight 创建曲目音眸记录，并在关联曲目有效时同步写入资料库变更日志。
 func CreateTrackInsight(ctx context.Context, insight *TrackInsight) error {
+	normalizeTrackInsightForStorage(insight)
 	return InTx(
 		ctx, func(tx *gorm.DB) error {
 			if err := tx.Create(insight).Error; err != nil {
@@ -154,6 +173,7 @@ func CreateTrackInsight(ctx context.Context, insight *TrackInsight) error {
 }
 
 func GetTrackInsightByLookup(ctx context.Context, lookup TrackInsightLookup) (*TrackInsight, error) {
+	lookup = normalizeTrackInsightLookup(lookup)
 	var insight TrackInsight
 	base := GetDB().WithContext(ctx).Where("is_disabled = ?", false)
 	if lookup.TrackID > 0 {
@@ -189,6 +209,7 @@ func GetTrackInsightByID(ctx context.Context, id int64) (*TrackInsight, error) {
 }
 
 func UpdateTrackInsight(ctx context.Context, insight *TrackInsight) error {
+	normalizeTrackInsightForStorage(insight)
 	return GetDB().WithContext(ctx).Save(insight).Error
 }
 
@@ -331,6 +352,7 @@ func PopulateTracksHasInsight(ctx context.Context, tracks []*Track) error {
 }
 
 func GetTrackInsightsByLookup(ctx context.Context, lookup TrackInsightLookup) ([]*TrackInsight, error) {
+	lookup = normalizeTrackInsightLookup(lookup)
 	var insights []*TrackInsight
 	base := GetDB().WithContext(ctx).Where("is_disabled = ?", false).Order("created_at DESC")
 	if lookup.TrackID > 0 {
@@ -462,6 +484,7 @@ func GetInsightsTotalScores(ctx context.Context, insightIDs []int64) (map[int64]
 }
 
 func GetNegativeFeedbacksByLookup(ctx context.Context, lookup TrackInsightLookup) ([]*TrackInsightFeedback, error) {
+	lookup = normalizeTrackInsightLookup(lookup)
 	var feedbacks []*TrackInsightFeedback
 	base := GetDB().WithContext(ctx).
 		Table("track_insight_feedbacks").

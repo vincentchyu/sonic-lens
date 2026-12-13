@@ -45,7 +45,24 @@ func (AlbumInsight) TableName() string {
 	return "album_insight"
 }
 
+// normalizeAlbumInsightLookup 统一规范化专辑音眸查询条件。
+func normalizeAlbumInsightLookup(lookup AlbumInsightLookup) AlbumInsightLookup {
+	lookup.Artist = normalizeTrackStorageText(lookup.Artist)
+	lookup.Album, _ = normalizeAlbumTitleForStorage(lookup.Album)
+	return lookup
+}
+
+// normalizeAlbumInsightForStorage 在专辑音眸落库前剥离专辑后缀并规范化文本。
+func normalizeAlbumInsightForStorage(insight *AlbumInsight) {
+	if insight == nil {
+		return
+	}
+	insight.Artist = normalizeTrackStorageText(insight.Artist)
+	insight.Album, _ = normalizeAlbumTitleForStorage(insight.Album)
+}
+
 func CreateAlbumInsight(ctx context.Context, insight *AlbumInsight) error {
+	normalizeAlbumInsightForStorage(insight)
 	return InTx(
 		ctx, func(tx *gorm.DB) error {
 			if err := tx.Create(insight).Error; err != nil {
@@ -60,6 +77,7 @@ func CreateAlbumInsight(ctx context.Context, insight *AlbumInsight) error {
 }
 
 func GetAlbumInsightByLookup(ctx context.Context, lookup AlbumInsightLookup) (*AlbumInsight, error) {
+	lookup = normalizeAlbumInsightLookup(lookup)
 	var insight AlbumInsight
 	base := GetDB().WithContext(ctx).Where("is_disabled = ?", false)
 
@@ -88,6 +106,7 @@ func GetAlbumInsightByLookup(ctx context.Context, lookup AlbumInsightLookup) (*A
 
 // GetAlbumInsightsByLookup 获取指定专辑下的全部分析结果，默认最新优先。
 func GetAlbumInsightsByLookup(ctx context.Context, lookup AlbumInsightLookup) ([]*AlbumInsight, error) {
+	lookup = normalizeAlbumInsightLookup(lookup)
 	var insights []*AlbumInsight
 	base := GetDB().WithContext(ctx).Where("is_disabled = ?", false).Order("created_at DESC")
 
@@ -121,6 +140,7 @@ func GetAlbumInsightByID(ctx context.Context, id int64) (*AlbumInsight, error) {
 }
 
 func UpdateAlbumInsight(ctx context.Context, insight *AlbumInsight) error {
+	normalizeAlbumInsightForStorage(insight)
 	return GetDB().WithContext(ctx).Save(insight).Error
 }
 

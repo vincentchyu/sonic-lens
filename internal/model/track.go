@@ -89,9 +89,9 @@ func backfillTrackIDByTripleTx(tx *gorm.DB, modelPtr any, track *Track) (int64, 
 	if tx == nil || track == nil || track.ID <= 0 {
 		return 0, nil
 	}
-	artist := strings.TrimSpace(track.Artist)
-	album := strings.TrimSpace(track.Album)
-	title := strings.TrimSpace(track.Track)
+	artist := normalizeTrackStorageText(track.Artist)
+	album, _ := normalizeAlbumTitleForStorage(track.Album)
+	title := normalizeTrackStorageText(track.Track)
 	if artist == "" || album == "" || title == "" {
 		return 0, nil
 	}
@@ -172,6 +172,12 @@ func normalizeTrackStorageText(value string) string {
 	return strings.TrimSpace(common.ConversionSimplifiedFx(common.UnityFixAll(value)))
 }
 
+// normalizeAlbumTitleForStorage 剥离专辑名中的连字符发行类型后缀（如 " - EP"）并执行繁简与标点规整。
+func normalizeAlbumTitleForStorage(raw string) (cleanAlbum string, releaseType string) {
+	cleaned, rt := common.ParseAlbumTitleAndReleaseType(raw)
+	return normalizeTrackStorageText(cleaned), rt
+}
+
 func normalizeTrackStorageMetadata(metadata *TrackMetadata) {
 	if metadata == nil {
 		return
@@ -197,8 +203,7 @@ func normalizeTrackForStorage(track *Track) {
 	track.Artist = normalizeTrackStorageText(track.Artist)
 	// 剥离 Album 字段中可能存在的 Apple Music 发行类型连字符后缀（" - EP" 等），
 	// 保证 track.Album 与 album 表的 name 字段均为干净主标题。
-	cleanAlbum, _ := common.ParseAlbumTitleAndReleaseType(track.Album)
-	track.Album = normalizeTrackStorageText(cleanAlbum)
+	track.Album, _ = normalizeAlbumTitleForStorage(track.Album)
 	track.AlbumSubtitle = normalizeTrackStorageText(track.AlbumSubtitle)
 	track.Track = normalizeTrackStorageText(track.Track)
 	track.AlbumArtist = normalizeTrackStorageText(track.AlbumArtist)
@@ -214,8 +219,7 @@ func normalizeTrackForStorage(track *Track) {
 func normalizeTrackIdentity(identity TrackIdentity) TrackIdentity {
 	identity.Artist = normalizeTrackStorageText(identity.Artist)
 	// 对 identity.Album 同样剥离发行类型后缀，确保查找条件与写入逻辑一致。
-	cleanAlbum, _ := common.ParseAlbumTitleAndReleaseType(identity.Album)
-	identity.Album = normalizeTrackStorageText(cleanAlbum)
+	identity.Album, _ = normalizeAlbumTitleForStorage(identity.Album)
 	identity.AlbumSubtitle = normalizeTrackStorageText(identity.AlbumSubtitle)
 	identity.Track = normalizeTrackStorageText(identity.Track)
 	if identity.DiscNumber == 0 && identity.TrackNumber > 0 {
@@ -625,6 +629,10 @@ func upsertTrackPlayCountTx(
 	if metadata == nil {
 		return nil, errors.New("track metadata is nil")
 	}
+
+	artist = normalizeTrackStorageText(artist)
+	albumName, _ = normalizeAlbumTitleForStorage(albumName)
+	trackName = normalizeTrackStorageText(trackName)
 
 	var track Track
 	var err error
@@ -1411,9 +1419,10 @@ func GetOrCreateTrackByIdentityTx(tx *gorm.DB, candidate *Track) (*Track, error)
 		return nil, err
 	}
 
+	cleanAlbum, _ := normalizeAlbumTitleForStorage(candidate.Album)
 	normalizedIdentity := TrackIdentity{
 		Artist:        normalizeTrackStorageText(candidate.Artist),
-		Album:         normalizeTrackStorageText(candidate.Album),
+		Album:         cleanAlbum,
 		AlbumSubtitle: normalizeTrackStorageText(candidate.AlbumSubtitle),
 		Track:         normalizeTrackStorageText(candidate.Track),
 		TrackNumber:   candidate.TrackNumber,
@@ -1549,7 +1558,7 @@ func UpdateTrackCuratedMetadataTx(
 		updated := *current
 		if identity != nil {
 			updated.Artist = normalizeTrackStorageText(identity.Artist)
-			updated.Album = normalizeTrackStorageText(identity.Album)
+			updated.Album, _ = normalizeAlbumTitleForStorage(identity.Album)
 			updated.AlbumSubtitle = normalizeTrackStorageText(identity.AlbumSubtitle)
 			updated.Track = normalizeTrackStorageText(identity.Track)
 			if identity.TrackNumber > 0 {

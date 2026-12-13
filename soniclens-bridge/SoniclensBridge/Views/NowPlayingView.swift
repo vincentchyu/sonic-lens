@@ -477,10 +477,12 @@ struct NowPlayingView: View {
             isInsightPaneExpanded: isInsightPaneExpanded
         )
         let showsArtworkColumn = !(metrics.stageMode == .compactDual && selectedTab == .insights)
+        let overlayProgressClearance: CGFloat = showsArtworkColumn ? 0 : 34
+        let effectiveBottomPadding = metrics.bottomPadding + overlayProgressClearance
         let panelViewportHeight = adaptivePanelViewportHeight(
             for: geo.size.height,
             topPadding: metrics.topPadding,
-            bottomPadding: metrics.bottomPadding
+            bottomPadding: effectiveBottomPadding
         )
 
         ZStack {
@@ -496,7 +498,8 @@ struct NowPlayingView: View {
                 hasLyrics: hasLyrics,
                 hasInsights: hasInsights,
                 showsArtworkColumn: showsArtworkColumn,
-                panelViewportHeight: panelViewportHeight
+                panelViewportHeight: panelViewportHeight,
+                bottomPaddingOverride: effectiveBottomPadding
             )
 
             if !showsArtworkColumn {
@@ -514,8 +517,10 @@ struct NowPlayingView: View {
         hasLyrics: Bool,
         hasInsights: Bool,
         showsArtworkColumn: Bool,
-        panelViewportHeight: CGFloat
+        panelViewportHeight: CGFloat,
+        bottomPaddingOverride: CGFloat? = nil
     ) -> some View {
+        let effectiveBottomPadding = bottomPaddingOverride ?? metrics.bottomPadding
         let primaryContentLeadingInset = metrics.lyricsStyle.horizontalPadding
         let showsLyricsInPrimary = metrics.stageMode == .wideTheaterTriple
             || metrics.stageMode == .wideTheaterDual
@@ -622,6 +627,7 @@ struct NowPlayingView: View {
                                         selectedTab = .insights
                                     }
                                 },
+                                availableHeight: stageHeight,
                                 verticallyCentered: false
                             )
                             .opacity(showsArtworkColumn ? 1 : 0)
@@ -646,7 +652,7 @@ struct NowPlayingView: View {
                                     }
                                 }
                             )
-                            .padding(.bottom, 16)
+                            .padding(.bottom, 4)
                             .opacity(showsArtworkColumn ? 0 : 1)
                             .allowsHitTesting(!showsArtworkColumn)
                             .zIndex(showsArtworkColumn ? 0 : 1)
@@ -686,6 +692,7 @@ struct NowPlayingView: View {
                                 selectedInsightIndex: $viewModel.selectedInsightIndex,
                                 insightViewMode: $viewModel.insightViewMode,
                                 actionState: insightActionState,
+                                isCompactStage: metrics.stageMode == .compactDual,
                                 onGenerateInsight: triggerInsightGeneration
                             )
                             .frame(maxWidth: metrics.insightMaxReadableWidth, maxHeight: .infinity, alignment: .topLeading)
@@ -732,7 +739,7 @@ struct NowPlayingView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(.horizontal, metrics.horizontalPadding)
         .padding(.top, metrics.topPadding)
-        .padding(.bottom, metrics.bottomPadding)
+        .padding(.bottom, effectiveBottomPadding)
     }
 
     private var nowPlayingProgressOverlay: some View {
@@ -1084,9 +1091,9 @@ struct NowPlayingTopBar: View {
                             .padding(.leading, primaryContentLeadingInset)
                     }
 
-                    Spacer(minLength: 12)
+                    Spacer(minLength: stageMode == .compactDual ? 8 : 12)
 
-                    HStack(spacing: 10) {
+                    HStack(spacing: stageMode == .compactDual ? 8 : 10) {
                         if stageMode != .compactDual {
                             Button {
                                 isInsightPaneExpanded.toggle()
@@ -1096,6 +1103,7 @@ struct NowPlayingTopBar: View {
                                         .font(.system(size: 11, weight: .semibold))
                                     Text("音眸")
                                         .font(.system(size: 11, weight: .semibold))
+                                        .lineLimit(1)
                                     if !hasInsights && isGeneratingInsight {
                                         ProgressView()
                                             .controlSize(.mini)
@@ -1103,12 +1111,15 @@ struct NowPlayingTopBar: View {
                                         Text("· 生成中")
                                             .font(.system(size: 10, weight: .medium))
                                             .foregroundStyle(.white.opacity(0.72))
+                                            .lineLimit(1)
                                     } else if !hasInsights && !isInsightPaneExpanded {
                                         Text("· 暂无")
                                             .font(.system(size: 10, weight: .medium))
                                             .foregroundStyle(.white.opacity(0.6))
+                                            .lineLimit(1)
                                     }
                                 }
+                                .fixedSize(horizontal: true, vertical: false)
                                 .foregroundStyle(.white.opacity(isInsightPaneExpanded ? 0.98 : 0.86))
                                 .padding(.horizontal, 13)
                                 .frame(height: 34)
@@ -1136,7 +1147,9 @@ struct NowPlayingTopBar: View {
                                         .font(.system(size: 11, weight: .semibold))
                                     Text(lyricsFollowMode ? "跟随播放" : "自由浏览")
                                         .font(.system(size: 11, weight: .semibold))
+                                        .lineLimit(1)
                                 }
+                                .fixedSize(horizontal: true, vertical: false)
                                 .foregroundStyle(.white.opacity(0.96))
                                 .padding(.horizontal, 13)
                                 .frame(height: 34)
@@ -1216,6 +1229,8 @@ struct NowPlayingTopBar: View {
                 } label: {
                     Text(tab.rawValue)
                         .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .foregroundStyle(.white.opacity(isSelected ? 0.98 : 0.68))
                         .padding(.horizontal, 18)
                         .frame(height: 30)
@@ -1339,6 +1354,7 @@ struct MacNowPlayingInsightPanel: View {
     @Binding var selectedInsightIndex: Int
     @Binding var insightViewMode: InsightViewMode
     var actionState: MacNowPlayingInsightActionState = .idle
+    var isCompactStage: Bool = false
     var onGenerateInsight: (() -> Void)? = nil
 
     private var currentInsight: Insight? {
@@ -1354,18 +1370,20 @@ struct MacNowPlayingInsightPanel: View {
     }
 
     var body: some View {
+        let baseStyle: InsightRenderStyle = isCompactStage ? .compactImmersive : .immersive
+
         VStack(alignment: .leading, spacing: 6) {
             if showsHeaderRow {
                 HStack(spacing: 12) {
                     Text(
                         insightViewMode == .history
                             ? "共 \(items.count) 个历史版本"
-                            : (currentInsight?.providerLine ?? "音眸洞察")
+                            : (currentInsight.map { formattedHeaderMeta(for: $0) } ?? "音眸洞察")
                     )
                     .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.66))
+                    .foregroundStyle(.white.opacity(0.68))
                     .lineLimit(1)
-                    .truncationMode(.middle)
+                    .truncationMode(.tail)
 
                     Spacer(minLength: 12)
 
@@ -1419,7 +1437,7 @@ struct MacNowPlayingInsightPanel: View {
                 } else {
                     InsightPrimaryContentView(
                         insight: currentInsight,
-                        style: showsHeaderRow ? .immersive.hidingProviderLine() : .immersive,
+                        style: showsHeaderRow ? baseStyle.hidingProviderLine() : baseStyle,
                         emptyTitle: "暂无音眸",
                         emptySubtitle: "当前曲目还没有生成洞察内容。"
                     )
@@ -1466,6 +1484,8 @@ struct MacNowPlayingInsightPanel: View {
         } label: {
             Text(title)
                 .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(.white.opacity(isSelected ? 0.98 : 0.66))
                 .padding(.horizontal, 12)
                 .frame(height: 25)
@@ -1477,6 +1497,39 @@ struct MacNowPlayingInsightPanel: View {
         }
         .buttonStyle(.plain)
         .contentShape(Capsule())
+    }
+
+    private func formattedHeaderMeta(for insight: Insight) -> String {
+        var parts: [String] = []
+
+        if let rawProvider = insight.llmProvider?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawProvider.isEmpty {
+            var cleaned = rawProvider.replacingOccurrences(of: "models/", with: "")
+            if let colonIndex = cleaned.firstIndex(of: ":") {
+                let prefix = String(cleaned[..<colonIndex]).lowercased()
+                let suffix = String(cleaned[cleaned.index(after: colonIndex)...])
+                if !prefix.isEmpty && suffix.lowercased().hasPrefix(prefix) {
+                    cleaned = suffix
+                }
+            }
+            if !cleaned.isEmpty {
+                parts.append(cleaned)
+            }
+        }
+
+        if let rawDate = insight.createdAt?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawDate.isEmpty {
+            let normalized = rawDate.replacingOccurrences(of: "T", with: " ")
+            if normalized.count >= 16, normalized[normalized.index(normalized.startIndex, offsetBy: 4)] == "-" {
+                let start = normalized.index(normalized.startIndex, offsetBy: 5)
+                let end = normalized.index(normalized.startIndex, offsetBy: 16)
+                parts.append(String(normalized[start..<end]))
+            } else {
+                parts.append(normalized)
+            }
+        }
+
+        return parts.isEmpty ? "音眸洞察" : parts.joined(separator: " · ")
     }
 }
 
@@ -1830,6 +1883,7 @@ struct NowPlayingLeftPanel: View {
     var staticProgress: (current: TimeInterval, duration: TimeInterval)? = nil
     var compactInsightHint: String? = nil
     var onTapInsightHint: (() -> Void)? = nil
+    var availableHeight: CGFloat? = nil
     var verticallyCentered: Bool = false
 
     private var resolvedInsightHint: String? {
@@ -1838,6 +1892,22 @@ struct NowPlayingLeftPanel: View {
             return nil
         }
         return trimmed
+    }
+
+    private var resolvedInsightNoteLineLimit: Int? {
+        guard let availableHeight else { return 3 }
+        let reservedHeight = artworkSize + 178
+        let remaining = availableHeight - reservedHeight
+        if remaining < 54 {
+            return nil
+        }
+        if remaining < 78 {
+            return 1
+        }
+        if remaining < 102 {
+            return 2
+        }
+        return 3
     }
 
     var body: some View {
@@ -1894,9 +1964,10 @@ struct NowPlayingLeftPanel: View {
                     .padding(.top, 2)
                 }
 
-                if let resolvedInsightHint, let onTapInsightHint {
+                if let resolvedInsightHint, let onTapInsightHint, let noteLineLimit = resolvedInsightNoteLineLimit {
                     NowPlayingEditorialInsightNote(
                         text: resolvedInsightHint,
+                        lineLimit: noteLineLimit,
                         action: onTapInsightHint
                     )
                     .padding(.top, 8)
@@ -1918,6 +1989,7 @@ struct NowPlayingLeftPanel: View {
 /// 窄窗歌词态进度条下方的无框唱片内页导读，以克制纯文本排版承载核心摘要并直达音眸。
 private struct NowPlayingEditorialInsightNote: View {
     let text: String
+    var lineLimit: Int = 3
     let action: () -> Void
 
     @State private var isHovered = false
@@ -1938,7 +2010,7 @@ private struct NowPlayingEditorialInsightNote: View {
                     .lineSpacing(4)
                     .foregroundStyle(.white.opacity(isHovered ? 0.86 : 0.56))
                     .multilineTextAlignment(.leading)
-                    .lineLimit(3)
+                    .lineLimit(lineLimit)
                     .truncationMode(.tail)
                     .fixedSize(horizontal: false, vertical: true)
             }

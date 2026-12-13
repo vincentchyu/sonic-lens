@@ -156,7 +156,7 @@ func newLyricsFetchCoordinator() *lyricsFetchCoordinator {
 
 func normalizedLyricsKey(artist, album, track string) string {
 	return strings.ToLower(strings.TrimSpace(artist)) +
-		"\x00" + strings.ToLower(strings.TrimSpace(album)) +
+		"\x00" + strings.ToLower(normalizeInsightAlbumTitle(album)) +
 		"\x00" + strings.ToLower(strings.TrimSpace(track))
 }
 
@@ -271,7 +271,7 @@ func (s *serviceImpl) GetLyricsAsync(
 	ctx context.Context, artist, album, track string, trackNumber, discNumber int8, force bool,
 ) (*GetLyricsResult, error) {
 	artist = strings.TrimSpace(artist)
-	album = strings.TrimSpace(album)
+	album = normalizeInsightAlbumTitle(album)
 	track = strings.TrimSpace(track)
 
 	if artist == "" || track == "" {

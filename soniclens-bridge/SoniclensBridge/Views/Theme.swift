@@ -31,7 +31,7 @@ enum SonicTheme {
 
     static let textSecondary = dynamicColor(
         light: .sonicRGBA(0.4, 0.45, 0.55, 1),
-        dark: .sonicRGBA(0.55, 0.6, 0.7, 1)
+        dark: .sonicRGBA(0.67, 0.71, 0.79, 1)
     )
 
     // 渐变色定义，用于 Ambient 背景和图标
@@ -56,6 +56,91 @@ enum SonicTheme {
     // MARK: - Helpers
     static func dynamicColor(light: PlatformColor, dark: PlatformColor) -> Color {
         Color(platformColor: .sonicDynamic(light: light, dark: dark))
+    }
+}
+
+enum SonicTypography {
+    static let desktopContentMaxWidth: CGFloat = 960
+    static let desktopReadingMaxWidth: CGFloat = 720
+
+    static func heroTitle(compact: Bool = false) -> Font {
+        #if os(macOS)
+        return .system(size: compact ? 22 : 26, weight: .bold)
+        #else
+        return .system(size: compact ? 22 : 26, weight: .bold)
+        #endif
+    }
+
+    static func heroSubtitle(compact: Bool = false) -> Font {
+        #if os(macOS)
+        return .system(size: compact ? 15 : 16, weight: .medium)
+        #else
+        return .system(size: compact ? 15 : 16, weight: .medium)
+        #endif
+    }
+
+    static func sectionTitle(compact: Bool = false) -> Font {
+        #if os(macOS)
+        return .system(size: compact ? 16 : 18, weight: .semibold)
+        #else
+        return .system(size: compact ? 17 : 18, weight: .semibold)
+        #endif
+    }
+
+    static func cardTitle(compact: Bool = false) -> Font {
+        #if os(macOS)
+        return .system(size: compact ? 14 : 15, weight: .semibold)
+        #else
+        return .system(size: compact ? 15 : 16, weight: .semibold)
+        #endif
+    }
+
+    static func readingBody(compact: Bool = false) -> Font {
+        #if os(macOS)
+        return .system(size: compact ? 14 : 14.5, weight: .regular)
+        #else
+        return .system(size: compact ? 15 : 15.5, weight: .regular)
+        #endif
+    }
+
+    static func readingLineSpacing(compact: Bool = false) -> CGFloat {
+        compact ? 5.5 : 7
+    }
+
+    static func listPrimary(compact: Bool = false) -> Font {
+        #if os(macOS)
+        return .system(size: compact ? 13.5 : 14, weight: .medium)
+        #else
+        return .system(size: compact ? 15 : 15, weight: .medium)
+        #endif
+    }
+
+    static func listSecondary(compact: Bool = false) -> Font {
+        #if os(macOS)
+        return .system(size: compact ? 12.5 : 13, weight: .regular)
+        #else
+        return .system(size: compact ? 13 : 14, weight: .regular)
+        #endif
+    }
+
+    static func metaValue(compact: Bool = false) -> Font {
+        #if os(macOS)
+        return .system(size: compact ? 12 : 13, weight: .medium)
+        #else
+        return .system(size: compact ? 12.5 : 13, weight: .medium)
+        #endif
+    }
+
+    static func metaLabel(compact: Bool = false) -> Font {
+        #if os(macOS)
+        return .system(size: compact ? 11.5 : 12, weight: .medium)
+        #else
+        return .system(size: compact ? 11.5 : 12, weight: .medium)
+        #endif
+    }
+
+    static func monoMeta(compact: Bool = false) -> Font {
+        .system(size: compact ? 11.5 : 12, weight: .regular, design: .monospaced)
     }
 }
 
@@ -133,7 +218,7 @@ struct GlassPanel<Content: View>: View {
 }
 
 #if os(macOS)
-private struct MacGlassPanelBackdrop: NSViewRepresentable {
+struct MacGlassPanelBackdrop: NSViewRepresentable {
     let cornerRadius: CGFloat
     let simplified: Bool
     let colorScheme: ColorScheme
@@ -149,7 +234,7 @@ private struct MacGlassPanelBackdrop: NSViewRepresentable {
     }
 }
 
-private final class MacGlassPanelBackdropView: NSView {
+final class MacGlassPanelBackdropView: NSView {
     private var cornerRadius: CGFloat = 16
     private var simplified: Bool = false
     private var colorScheme: ColorScheme = .dark
@@ -251,6 +336,7 @@ struct AmbientBackgroundView: View {
     let gradient: LinearGradient
     let orbs: [AmbientOrb]
     var renderingStyle: AmbientBackgroundRenderingStyle = .standard
+    var ignoresSafeArea: Bool = true
 
     @State private var animate = false
     @Environment(\.sonicPerformanceModeEnabled) private var performanceModeEnabled
@@ -269,7 +355,7 @@ struct AmbientBackgroundView: View {
                 backgroundContent(simplified: false, animated: animated, visibleOrbs: visibleOrbs)
             }
         }
-        .ignoresSafeArea()
+        .modifier(ConditionalIgnoresSafeAreaModifier(enabled: ignoresSafeArea))
         .onAppear { animate = animated }
     }
 
@@ -281,43 +367,47 @@ struct AmbientBackgroundView: View {
     ) -> some View {
         ZStack {
             gradient
-            if !visibleOrbs.isEmpty {
-                // 使用稳定序号作为身份，避免每次重求值因 UUID 变化销毁重建光斑
-                ForEach(Array(visibleOrbs.enumerated()), id: \.offset) { _, orb in
-                    if simplified {
-                        let diameter = orb.size * 0.96
-                        Circle()
-                            .fill(
-                                RadialGradient(
-                                    colors: [
-                                        orb.color.opacity(orb.opacity * 0.62),
-                                        orb.color.opacity(orb.opacity * 0.22),
-                                        .clear
-                                    ],
-                                    center: .center,
-                                    startRadius: 0,
-                                    endRadius: diameter * 0.5
-                                )
-                            )
-                            .frame(width: diameter, height: diameter)
-                            .offset(orb.offsetFrom)
-                    } else {
-                        Circle()
-                            .fill(orb.color)
-                            .frame(width: orb.size * 0.92, height: orb.size * 0.92)
-                            .blur(radius: orb.blur * 0.72)
-                            .opacity(orb.opacity * 0.82)
-                            .offset(animated && animate ? orb.offsetTo : orb.offsetFrom)
-                            .animation(
-                                animated
-                                ? .easeInOut(duration: orb.duration).repeatForever(autoreverses: true)
-                                : nil,
-                                value: animate
-                            )
+                .overlay {
+                    if !visibleOrbs.isEmpty {
+                        // 使用稳定序号作为身份，避免每次重求值因 UUID 变化销毁重建光斑
+                        ForEach(Array(visibleOrbs.enumerated()), id: \.offset) { _, orb in
+                            if simplified {
+                                let diameter = orb.size * 0.96
+                                Circle()
+                                    .fill(
+                                        RadialGradient(
+                                            colors: [
+                                                orb.color.opacity(orb.opacity * 0.62),
+                                                orb.color.opacity(orb.opacity * 0.22),
+                                                .clear
+                                            ],
+                                            center: .center,
+                                            startRadius: 0,
+                                            endRadius: diameter * 0.5
+                                        )
+                                    )
+                                    .frame(width: diameter, height: diameter)
+                                    .offset(orb.offsetFrom)
+                            } else {
+                                Circle()
+                                    .fill(orb.color)
+                                    .frame(width: orb.size * 0.92, height: orb.size * 0.92)
+                                    .blur(radius: orb.blur * 0.72)
+                                    .opacity(orb.opacity * 0.82)
+                                    .offset(animated && animate ? orb.offsetTo : orb.offsetFrom)
+                                    .animation(
+                                        animated
+                                        ? .easeInOut(duration: orb.duration).repeatForever(autoreverses: true)
+                                        : nil,
+                                        value: animate
+                                    )
+                            }
+                        }
                     }
                 }
-            }
         }
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+        .clipped()
     }
 }
 
@@ -325,6 +415,18 @@ enum AmbientBackgroundRenderingStyle {
     case standard
     case compact
     case staticHome
+}
+
+private struct ConditionalIgnoresSafeAreaModifier: ViewModifier {
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.ignoresSafeArea()
+        } else {
+            content
+        }
+    }
 }
 
 struct AmbientOrb: Identifiable {
@@ -377,7 +479,14 @@ private struct DebouncedWidthModifier: ViewModifier {
                                 onChange(newWidth, true)
                                 return
                             }
+                            guard abs(newWidth - controller.lastCommittedWidth) >= threshold else { return }
                             controller.cancel()
+                            if newWidth < controller.lastCommittedWidth {
+                                // 窗口或分栏变窄时立即提交新宽度，防止旧宽屏列宽在缩窗瞬间撑爆或裁切视口
+                                controller.lastCommittedWidth = newWidth
+                                onChange(newWidth, false)
+                                return
+                            }
                             controller.task = Task { @MainActor in
                                 do {
                                     try await Task.sleep(nanoseconds: delayMs * 1_000_000)
@@ -406,5 +515,39 @@ extension View {
         onChange: @escaping @MainActor (CGFloat, Bool) -> Void
     ) -> some View {
         modifier(DebouncedWidthModifier(delayMs: delayMs, threshold: threshold, onChange: onChange))
+    }
+
+    /// 强制垂直 ScrollView 内容总宽度严格锁定在当前视口宽度内，避免横向撑爆
+    /// （保留空实现以兼容旧调用位；实际视口锁定请使用 `ViewportScrollView`）
+    func fitScrollViewportWidth(alignment: Alignment = .topLeading) -> some View {
+        self.frame(maxWidth: .infinity, alignment: alignment)
+    }
+}
+
+/// 视口宽度严格锁定的垂直滚动容器：
+/// - 外层 `GeometryReader` 彻底阻断内部网格、表格或分栏的最小宽度向上穿透撑破 `NavigationSplitView` 与窗口；
+/// - 将每帧实时 `viewportWidth` 注入内容层并锁定宽度，确保拉宽全屏利用空间、缩窄瞬间收敛不右偏。
+struct ViewportScrollView<Content: View>: View {
+    private let alignment: Alignment
+    private let content: (CGFloat) -> Content
+
+    init(
+        alignment: Alignment = .topLeading,
+        @ViewBuilder content: @escaping (CGFloat) -> Content
+    ) {
+        self.alignment = alignment
+        self.content = content
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let viewportWidth = max(proxy.size.width, 0)
+            ScrollView {
+                content(viewportWidth)
+                    .frame(width: viewportWidth, alignment: alignment)
+            }
+            .frame(width: viewportWidth, height: max(proxy.size.height, 0))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

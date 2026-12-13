@@ -23,6 +23,7 @@ struct SoniclensBridgeApp: App {
                 .preferredColorScheme(UIVerificationLaunchConfig.current.preferredColorScheme)
                 #endif
         }
+        .defaultSize(width: 1200, height: 800)
     }
 }
 #endif

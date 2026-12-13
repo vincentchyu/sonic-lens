@@ -15,11 +15,23 @@ struct GlassCardStyle: ViewModifier {
     let cornerRadius: CGFloat
     var isSimplified: Bool = false // 新增：性能模式，用于长列表
     @Environment(\.sonicPerformanceModeEnabled) private var performanceModeEnabled
+    @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
         let simplified = isSimplified || performanceModeEnabled
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
+        #if os(macOS)
+        content
+            .clipShape(shape)
+            .background {
+                MacGlassPanelBackdrop(
+                    cornerRadius: cornerRadius,
+                    simplified: simplified,
+                    colorScheme: colorScheme
+                )
+            }
+        #else
         content
             .clipShape(shape)
             .background {
@@ -41,6 +53,7 @@ struct GlassCardStyle: ViewModifier {
                 shape
                     .stroke(SonicTheme.glassBorder, lineWidth: 1)
             )
+        #endif
     }
 }
 

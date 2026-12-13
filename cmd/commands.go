@@ -26,4 +26,5 @@ import (
 //    - RunE 函数统一返回 error（通过 fmt.Errorf("%w") 包装），由 Cobra 处理异常退出。
 func RegisterCommands(rootCmd *cobra.Command) {
 	rootCmd.AddCommand(NewD1MaintainCommand())
+	rootCmd.AddCommand(NewCleanAlbumSuffixCommand())
 }

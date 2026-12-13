@@ -198,12 +198,24 @@ func (s *serviceImpl) GetPlatformModels(ctx context.Context, platform common.AIM
 	return ai.GetModelsByPlatform(ctx, platform)
 }
 
+// normalizeInsightAlbumTitle 剥离专辑名中的发行类型后缀并清理首尾空白，避免逻辑层产生分裂的缓存/任务键。
+func normalizeInsightAlbumTitle(album string) string {
+	trimmed := strings.TrimSpace(album)
+	if trimmed == "" {
+		return ""
+	}
+	if cleanAlbum, _ := common.ParseAlbumTitleAndReleaseType(trimmed); strings.TrimSpace(cleanAlbum) != "" {
+		return strings.TrimSpace(cleanAlbum)
+	}
+	return trimmed
+}
+
 // GetInsightOnly 仅从数据库获取已有的解析结果
 func (s *serviceImpl) GetInsightOnly(
 	ctx context.Context, artist, album, track string, trackNumber, discNumber int8,
 ) ([]*InsightWithScore, error) {
 	artist = strings.TrimSpace(artist)
-	album = strings.TrimSpace(album)
+	album = normalizeInsightAlbumTitle(album)
 	track = strings.TrimSpace(track)
 
 	trackObj, _ := model.GetTrackByIdentity(ctx, artist, album, track, trackNumber, discNumber)
@@ -535,7 +547,7 @@ func (s *serviceImpl) GetOrCreateTrackInsight(
 	provider, modelName, legacyModelType string,
 ) ([]*model.TrackInsight, bool, error) {
 	artist = strings.TrimSpace(artist)
-	album = strings.TrimSpace(album)
+	album = normalizeInsightAlbumTitle(album)
 	track = strings.TrimSpace(track)
 
 	selection, err := ai.ResolveProviderSelection(
@@ -799,7 +811,7 @@ func (s *serviceImpl) GetOrCreateInsightStream(
 	provider, modelName, legacyModelType string,
 ) (<-chan string, bool, error) {
 	artist = strings.TrimSpace(artist)
-	album = strings.TrimSpace(album)
+	album = normalizeInsightAlbumTitle(album)
 	track = strings.TrimSpace(track)
 
 	selection, err := ai.ResolveProviderSelection(
@@ -1103,6 +1115,7 @@ func (s *serviceImpl) getOrFetchLyrics(
 func (s *serviceImpl) buildTrackLyricsLookup(
 	ctx context.Context, artist, album, track string, trackNumber, discNumber int8,
 ) model.TrackLyricsLookup {
+	album = normalizeInsightAlbumTitle(album)
 	trackObj, _ := model.GetTrackByIdentity(ctx, artist, album, track, trackNumber, discNumber)
 	lookup := model.TrackLyricsLookup{Artist: artist, Album: album, Track: track}
 	if trackObj != nil {
@@ -1558,7 +1571,7 @@ func (s *serviceImpl) GetLyrics(
 	ctx context.Context, artist, album, track string, trackNumber, discNumber int8,
 ) (*model.TrackLyrics, error) {
 	artist = strings.TrimSpace(artist)
-	album = strings.TrimSpace(album)
+	album = normalizeInsightAlbumTitle(album)
 	track = strings.TrimSpace(track)
 
 	if artist == "" || track == "" {

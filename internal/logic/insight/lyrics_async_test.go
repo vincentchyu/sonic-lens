@@ -367,3 +367,45 @@ func TestGetLyricsAsyncUsesTieredNegativeCacheTTLAndPersistsAcrossRestart(t *tes
 	require.GreaterOrEqual(t, store.deleteCount, 1)
 	store.mu.Unlock()
 }
+
+func TestGetLyricsAsyncNormalizesReleaseTypeSuffixAcrossCacheAndKeys(t *testing.T) {
+	var providerCalls atomic.Int32
+	svc, broadcastCh := setupLyricsAsyncTestEnv(
+		t,
+		&mockLyricsProvider{
+			name: "LrcAPI",
+			fn: func(ctx context.Context, artist, album, track string) (string, error) {
+				providerCalls.Add(1)
+				require.Equal(t, "CUT OFF!", album)
+				return "[00:01.00]A deathbed song", nil
+			},
+		},
+	)
+
+	ctx := t.Context()
+	require.Equal(
+		t,
+		normalizedLyricsKey("Re-TROS", "CUT OFF! - EP", "A deathbed song"),
+		normalizedLyricsKey("Re-TROS", "CUT OFF!", "A deathbed song"),
+	)
+
+	res, err := svc.GetLyricsAsync(ctx, "Re-TROS", "CUT OFF! - EP", "A deathbed song", 2, 1, false)
+	require.NoError(t, err)
+	require.Equal(t, common.TrackLyricsStatusPending, res.Status)
+
+	select {
+	case msg := <-broadcastCh:
+		require.Equal(t, common.TrackLyricsStatusReady, msg.Status)
+		require.Equal(t, "CUT OFF!", msg.Album)
+	case <-time.After(2 * time.Second):
+		t.Fatal("等待歌词异步抓取广播超时")
+	}
+
+	// 使用干净专辑名再次请求必须直接命中 DB 缓存，不重复请求外部 Provider
+	hitRes, err := svc.GetLyricsAsync(ctx, "Re-TROS", "CUT OFF!", "A deathbed song", 2, 1, false)
+	require.NoError(t, err)
+	require.Equal(t, common.TrackLyricsStatusReady, hitRes.Status)
+	require.NotNil(t, hitRes.Lyrics)
+	require.Equal(t, "CUT OFF!", hitRes.Lyrics.Album)
+	require.Equal(t, int32(1), providerCalls.Load())
+}

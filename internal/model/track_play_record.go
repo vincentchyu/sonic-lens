@@ -242,6 +242,17 @@ func InsertTrackPlayRecord(ctx context.Context, record *TrackPlayRecord) error {
 		return errors.New("track play record is nil")
 	}
 
+	record.Artist = normalizeTrackStorageText(record.Artist)
+	cleanAlbum, extractedReleaseType := normalizeAlbumTitleForStorage(record.Album)
+	if cleanAlbum != "" {
+		record.Album = cleanAlbum
+	}
+	record.AlbumSubtitle = normalizeTrackStorageText(record.AlbumSubtitle)
+	record.Track = normalizeTrackStorageText(record.Track)
+	record.AlbumArtist = normalizeTrackStorageText(record.AlbumArtist)
+	if record.ReleaseType == "" && extractedReleaseType != "" {
+		record.ReleaseType = extractedReleaseType
+	}
 	record.Genre = NormalizeGenre(nil, record.Genre)
 
 	// 验证记录中的艺术家、专辑和曲目信息
@@ -1133,6 +1144,7 @@ type RepairAndReconcileTrackPlayRecordsReport struct {
 	TotalProcessed      int64 `json:"total_processed"`
 	RepairedTrackID     int64 `json:"repaired_track_id"`
 	RepairedAlbumID     int64 `json:"repaired_album_id"`
+	RepairedAlbum       int64 `json:"repaired_album"`
 	RepairedGenre       int64 `json:"repaired_genre"`
 	RepairedReleaseType int64 `json:"repaired_release_type"`
 }
@@ -1145,10 +1157,13 @@ func RepairAndReconcileTrackPlayRecordsTx(tx *gorm.DB) (*RepairAndReconcileTrack
 
 	report := &RepairAndReconcileTrackPlayRecordsReport{}
 
-	// 查找所有存在元数据残缺的听歌流水
+	// 查找所有存在元数据残缺或专辑名仍含发行类型后缀的听歌流水
 	var uncompletedRecords []*TrackPlayRecord
 	err := tx.Model(&TrackPlayRecord{}).
-		Where("genre IS NULL OR genre = '' OR album_id IS NULL OR album_id = 0 OR resolved_track_id IS NULL OR resolved_track_id = 0 OR resolution_status != ? OR release_type IS NULL OR (release_type = '' AND album_id > 0)", TrackPlayRecordResolutionResolved).
+		Where(
+			"genre IS NULL OR genre = '' OR album_id IS NULL OR album_id = 0 OR resolved_track_id IS NULL OR resolved_track_id = 0 OR resolution_status != ? OR release_type IS NULL OR (release_type = '' AND album_id > 0) OR album LIKE '% - EP' OR album LIKE '% - Single' OR album LIKE '% - LP'",
+			TrackPlayRecordResolutionResolved,
+		).
 		Find(&uncompletedRecords).Error
 	if err != nil {
 		return nil, err
@@ -1173,7 +1188,7 @@ func RepairAndReconcileTrackPlayRecordsTx(tx *gorm.DB) (*RepairAndReconcileTrack
 		albumID := rec.AlbumID
 		genre := NormalizeGenre(tx, rec.Genre)
 		releaseType := rec.ReleaseType
-		if releaseType == "" {
+		if extractedReleaseType != "" && (releaseType == "" || releaseType == "album") {
 			releaseType = extractedReleaseType
 		}
 
@@ -1309,6 +1324,11 @@ func RepairAndReconcileTrackPlayRecordsTx(tx *gorm.DB) (*RepairAndReconcileTrack
 			report.RepairedAlbumID++
 		}
 
+		if extractedReleaseType != "" && album != "" && rec.Album != album {
+			updates["album"] = album
+			report.RepairedAlbum++
+		}
+
 		if genre != "" && rec.Genre != genre {
 			updates["genre"] = genre
 			report.RepairedGenre++
@@ -1342,5 +1362,27 @@ func RepairAndReconcileTrackPlayRecords(ctx context.Context) (*RepairAndReconcil
 		return err
 	})
 	return report, err
+}
+
+// GetLatestCoverArtPathByAlbumID 查询已归因到指定专辑的最新有效流水封面路径，
+// 供封面服务在不跨版本串图的前提下回收历史已上传对象存储封面。
+func GetLatestCoverArtPathByAlbumID(ctx context.Context, albumID int64) (string, error) {
+	db := GetDB()
+	if albumID <= 0 || db == nil {
+		return "", nil
+	}
+
+	var coverArtPath string
+	err := db.WithContext(ctx).
+		Model(&TrackPlayRecord{}).
+		Select("cover_art_path").
+		Where("album_id = ? AND cover_art_path IS NOT NULL AND TRIM(cover_art_path) <> ''", albumID).
+		Order("play_time DESC, id DESC").
+		Limit(1).
+		Scan(&coverArtPath).Error
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(coverArtPath), nil
 }
 

@@ -42,6 +42,10 @@ func (s *stubNeoDBService) BuildContextPreview(ctx context.Context, albumID int6
 	return s.previewFn(ctx, albumID, commentLimit, reviewLimit)
 }
 
+func (s *stubNeoDBService) BuildContextPreviewWithAutoMatch(ctx context.Context, albumID int64, commentLimit, reviewLimit int, _ bool) (*neodblogic.ContextPreview, error) {
+	return s.previewFn(ctx, albumID, commentLimit, reviewLimit)
+}
+
 func TestResolveAlbumExternalContext(t *testing.T) {
 	t.Parallel()
 

@@ -76,18 +76,48 @@ final class APIClient {
     }
 
     func post<Body: Encodable>(path: String, body: Body, timeout: TimeInterval? = nil) async throws -> Data {
+        let encoded = try JSONEncoder().encode(body)
+        return try await sendEmptyOrBody(method: "POST", path: path, bodyData: encoded, timeout: timeout)
+    }
+
+    func post(path: String, timeout: TimeInterval? = nil) async throws -> Data {
+        try await sendEmptyOrBody(method: "POST", path: path, bodyData: nil, timeout: timeout)
+    }
+
+    func postJSON<T: Decodable, Body: Encodable>(path: String, body: Body, timeout: TimeInterval? = nil) async throws -> T {
+        let data = try await post(path: path, body: body, timeout: timeout)
+        return try await decodeResponseJSON(T.self, from: data, method: "POST")
+    }
+
+    func postJSON<T: Decodable>(path: String, timeout: TimeInterval? = nil) async throws -> T {
+        let data = try await post(path: path, timeout: timeout)
+        return try await decodeResponseJSON(T.self, from: data, method: "POST")
+    }
+
+    func delete(path: String, timeout: TimeInterval? = nil) async throws -> Data {
+        try await sendEmptyOrBody(method: "DELETE", path: path, bodyData: nil, timeout: timeout)
+    }
+
+    func deleteJSON<T: Decodable>(path: String, timeout: TimeInterval? = nil) async throws -> T {
+        let data = try await delete(path: path, timeout: timeout)
+        return try await decodeResponseJSON(T.self, from: data, method: "DELETE")
+    }
+
+    private func sendEmptyOrBody(method: String, path: String, bodyData: Data?, timeout: TimeInterval?) async throws -> Data {
         let normalizedPath = path.hasPrefix("/") ? String(path.dropFirst()) : path
         guard let url = URL(string: normalizedPath, relativeTo: baseURL)?.absoluteURL else {
             throw URLError(.badURL)
         }
-        var request = makeRequest(url: url, method: "POST")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(body)
+        var request = makeRequest(url: url, method: method)
+        if let bodyData {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = bodyData
+        }
         if let timeout {
             request.timeoutInterval = timeout
         }
 
-        logger.log("POST \(url.absoluteString, privacy: .public) body=\(self.responsePreview(from: request.httpBody ?? Data()), privacy: .public)")
+        logger.log("\(method, privacy: .public) \(url.absoluteString, privacy: .public) body=\(self.responsePreview(from: bodyData ?? Data()), privacy: .public)")
         let activeSession = sessionForRequest(timeout: timeout)
         defer {
             if timeout != nil {
@@ -96,26 +126,25 @@ final class APIClient {
         }
         let (data, response) = try await activeSession.data(for: request)
         guard let http = response as? HTTPURLResponse else {
-            logger.error("POST failed url=\(url.absoluteString, privacy: .public) response=\(String(describing: response), privacy: .public)")
+            logger.error("\(method, privacy: .public) failed url=\(url.absoluteString, privacy: .public) response=\(String(describing: response), privacy: .public)")
             throw URLError(.badServerResponse)
         }
         guard (200...299).contains(http.statusCode) else {
-            logger.error("POST failed url=\(url.absoluteString, privacy: .public) status=\(http.statusCode, privacy: .public) body=\(self.responsePreview(from: data), privacy: .public)")
+            logger.error("\(method, privacy: .public) failed url=\(url.absoluteString, privacy: .public) status=\(http.statusCode, privacy: .public) body=\(self.responsePreview(from: data), privacy: .public)")
             throw APIError.httpError(
                 statusCode: http.statusCode,
                 message: Self.extractServerErrorMessage(from: data)
             )
         }
-        logger.log("POST response status=\(http.statusCode, privacy: .public) url=\(url.absoluteString, privacy: .public) body=\(self.responsePreview(from: data), privacy: .public)")
+        logger.log("\(method, privacy: .public) response status=\(http.statusCode, privacy: .public) url=\(url.absoluteString, privacy: .public) body=\(self.responsePreview(from: data), privacy: .public)")
         return data
     }
 
-    func postJSON<T: Decodable, Body: Encodable>(path: String, body: Body, timeout: TimeInterval? = nil) async throws -> T {
-        let data = try await post(path: path, body: body, timeout: timeout)
+    private func decodeResponseJSON<T: Decodable>(_ type: T.Type, from data: Data, method: String) async throws -> T {
         do {
             return try await decodeJSON(T.self, from: data)
         } catch {
-            logger.error("POST decode failed type=\(String(describing: T.self), privacy: .public) error=\(error.localizedDescription, privacy: .public) body=\(self.responsePreview(from: data), privacy: .public)")
+            logger.error("\(method, privacy: .public) decode failed type=\(String(describing: T.self), privacy: .public) error=\(error.localizedDescription, privacy: .public) body=\(self.responsePreview(from: data), privacy: .public)")
             throw error
         }
     }

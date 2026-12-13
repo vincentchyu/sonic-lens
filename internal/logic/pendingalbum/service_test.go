@@ -224,6 +224,18 @@ func newPendingAlbumServiceTestDB(t *testing.T, name string) *gorm.DB {
 			)
 		`).Error,
 	)
+	require.NoError(
+		t, db.Exec(`
+			CREATE TABLE track_insight (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				track_id INTEGER DEFAULT 0,
+				artist TEXT NOT NULL,
+				album TEXT NOT NULL,
+				track TEXT NOT NULL,
+				is_disabled BOOLEAN DEFAULT 0
+			)
+		`).Error,
+	)
 
 	prevConfig := *config.ConfigObj
 	prevMySQL := model.GlobalDBForMysql

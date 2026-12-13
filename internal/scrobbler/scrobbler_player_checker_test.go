@@ -19,6 +19,7 @@ import (
 	"github.com/vincentchyu/sonic-lens/core/audirvana"
 	corelog "github.com/vincentchyu/sonic-lens/core/log"
 	"github.com/vincentchyu/sonic-lens/core/websocket"
+	artworklogic "github.com/vincentchyu/sonic-lens/internal/logic/artwork"
 	tracklogic "github.com/vincentchyu/sonic-lens/internal/logic/track"
 )
 
@@ -138,19 +139,20 @@ func (s *stubPlayerController) GetNowPlayingTrackInfo(ctx context.Context) commo
 func (s *stubPlayerController) SetFavorite(ctx context.Context) error { return nil }
 
 type stubPlayerInfo struct {
-	title       string
-	album       string
-	artist      string
-	position    float64
-	duration    int64
-	sampleRate  int64
-	trackNumber int64
-	discNumber  int8
+	title         string
+	album         string
+	albumSubtitle string
+	artist        string
+	position      float64
+	duration      int64
+	sampleRate    int64
+	trackNumber   int64
+	discNumber    int8
 }
 
 func (s *stubPlayerInfo) GetTitle() string                                  { return s.title }
 func (s *stubPlayerInfo) GetAlbum() string                                  { return s.album }
-func (s *stubPlayerInfo) GetAlbumSubtitle() string                          { return "" }
+func (s *stubPlayerInfo) GetAlbumSubtitle() string                          { return s.albumSubtitle }
 func (s *stubPlayerInfo) GetAlbumTitleMetadata() *common.AlbumTitleMetadata { return nil }
 func (s *stubPlayerInfo) GetArtist() string                                 { return s.artist }
 func (s *stubPlayerInfo) GetPosition() float64                              { return s.position }
@@ -1388,4 +1390,67 @@ func TestAppleMusicPlayerControllerSnapshotFallsBackWhenHelperUnavailable(t *tes
 	require.NotPanics(t, func() {
 		_, _, _, _ = ctrl.Snapshot(ctx)
 	})
+}
+
+func TestDispatchArtworkResolvePersistsObjectStorageCoverOnly(t *testing.T) {
+	corelog.Logger = zap.NewNop()
+
+	originalResolveArtworkFn := resolveArtworkFn
+	originalEnsureAlbumCoverFn := ensureAlbumCoverFn
+	t.Cleanup(func() {
+		resolveArtworkFn = originalResolveArtworkFn
+		ensureAlbumCoverFn = originalEnsureAlbumCoverFn
+	})
+
+	pushCount := atomic.Uint32{}
+	playing := atomic.Bool{}
+	cache := &sync.Map{}
+	service := &stubTrackService{}
+	controller := &stubPlayerController{running: true, state: common.PlayerStatePlaying}
+	checker := NewBasePlayerChecker(controller, common.PlayerAppleMusic, &pushCount, &playing, cache, service)
+	defer checker.stopWorkers()
+
+	ensureCh := make(chan artworklogic.EnsureAlbumCoverInput, 2)
+	ensureAlbumCoverFn = func(_ context.Context, input artworklogic.EnsureAlbumCoverInput) error {
+		ensureCh <- input
+		return nil
+	}
+
+	// 1. 返回对象存储封面时，应立即回调 EnsureAlbumCover 并透传 AlbumSubtitle
+	resolveArtworkFn = func(_ *BasePlayerChecker, _ context.Context, _ common.PlayerInfoHandler) (string, string, string) {
+		return "/album/v1/originals/fad8f0af", "image/jpeg", "v1/originals/fad8f0af"
+	}
+	checker.processPlayingTrack(t.Context(), &stubPlayerInfo{
+		title:         "Untitled #1",
+		album:         "( )",
+		albumSubtitle: "2022 Remaster",
+		artist:        "Sigur Rós",
+		position:      10,
+		duration:      395,
+		trackNumber:   1,
+		discNumber:    1,
+	})
+	require.True(t, checker.waitAsyncIdle(2*time.Second))
+	got := <-ensureCh
+	require.Equal(t, "Sigur Rós", got.Artist)
+	require.Equal(t, "( )", got.Album)
+	require.Equal(t, "2022 Remaster", got.AlbumSubtitle)
+	require.Equal(t, "v1/originals/fad8f0af", got.CoverArtObjectKey)
+
+	// 2. 返回纯内存临时封面（objectKey 为空）时，不应误写入 album 表
+	resolveArtworkFn = func(_ *BasePlayerChecker, _ context.Context, _ common.PlayerInfoHandler) (string, string, string) {
+		return "/api/artwork/mem-only-key", "image/jpeg", ""
+	}
+	checker.processPlayingTrack(t.Context(), &stubPlayerInfo{
+		title:         "Untitled #2",
+		album:         "( )",
+		albumSubtitle: "2022 Remaster",
+		artist:        "Sigur Rós",
+		position:      10,
+		duration:      454,
+		trackNumber:   2,
+		discNumber:    1,
+	})
+	require.True(t, checker.waitAsyncIdle(2*time.Second))
+	require.Empty(t, ensureCh)
 }

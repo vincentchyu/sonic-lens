@@ -125,7 +125,10 @@ func registerAlbumNeoDBRoutes(r *gin.Engine, neodbService neodblogic.Service) {
 			}
 			commentLimit := parseOptionalLimitQuery(c, "comment_limit")
 			reviewLimit := parseOptionalLimitQuery(c, "review_limit")
-			preview, err := neodbService.BuildContextPreview(c.Request.Context(), albumID, commentLimit, reviewLimit)
+			autoMatch := c.Query("auto_match") == "1" || strings.EqualFold(strings.TrimSpace(c.Query("auto_match")), "true")
+			preview, err := neodbService.BuildContextPreviewWithAutoMatch(
+				c.Request.Context(), albumID, commentLimit, reviewLimit, autoMatch,
+			)
 			if err != nil {
 				respondAlbumNeoDBError(c, err)
 				return

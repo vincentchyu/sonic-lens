@@ -50,18 +50,9 @@ struct HomeContentView: View {
     ]
 
     var body: some View {
-        ZStack {
-            AmbientBackgroundView(
-                gradient: LinearGradient(
-                    colors: [SonicTheme.background, SonicTheme.background],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                orbs: Self.homeAmbientOrbs,
-                renderingStyle: .staticHome
-            )
-
-            ScrollView {
+        ViewportScrollView { viewportWidth in
+                let contentWidth = max(viewportWidth - 64, 0)
+                let activeLayoutModes = HomeLayoutModes.resolved(for: contentWidth)
                 VStack(alignment: .leading, spacing: 14) {
                     if let message = viewModel.errorMessage {
                         ErrorBanner(message: message)
@@ -74,7 +65,7 @@ struct HomeContentView: View {
                     HomeHeroSection()
                         .equatable()
 
-                    if layoutModes.wideInsights {
+                    if activeLayoutModes.wideInsights {
                         WideListeningInsightsSection(
                             points: trendSnapshot.points,
                             hourlyData: trendSnapshot.hourlyData,
@@ -122,7 +113,7 @@ struct HomeContentView: View {
                         .accessibilityIdentifier(UIAccessibilityID.homeProfileCard)
                     }
 
-                    if layoutModes.wideRankings {
+                    if activeLayoutModes.wideRankings {
                         HStack(alignment: .top, spacing: 16) {
                             AlbumShelfCard(
                                 items: Array(hotPresentation.albums.prefix(5)),
@@ -133,7 +124,7 @@ struct HomeContentView: View {
                                 onAlbumTap: onSelectAlbum
                             )
                             .equatable()
-                            .frame(minWidth: AlbumShelfCard.homeMinimumWidth, maxWidth: .infinity, alignment: .topLeading)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
 
                             ArtistLadderCard(
                                 items: Array(hotPresentation.artists.prefix(6)),
@@ -142,7 +133,7 @@ struct HomeContentView: View {
                                 accentKey: selectedAccent
                             )
                             .equatable()
-                            .frame(minWidth: ArtistLadderCard.homeMinimumWidth, maxWidth: .infinity, alignment: .topLeading)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
                         }
 
                         HStack(alignment: .top, spacing: 16) {
@@ -156,7 +147,7 @@ struct HomeContentView: View {
                                 onTrackTap: { onSelectTrack($0.bridgeTrack) }
                             )
                             .equatable()
-                            .frame(minWidth: TrackShelfCard.homeMinimumWidth, maxWidth: .infinity, alignment: .topLeading)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
 
                             RecentPlaysSection(
                                 items: viewModel.recentPlays,
@@ -166,7 +157,7 @@ struct HomeContentView: View {
                                 onTrackTap: onSelectTrack
                             )
                             .equatable()
-                            .frame(minWidth: RecentPlaysSection.homeMinimumWidth, maxWidth: .infinity, alignment: .topLeading)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
                         }
                     } else {
                         AlbumShelfCard(
@@ -209,18 +200,22 @@ struct HomeContentView: View {
                     }
                 }
                 .padding(.horizontal, 32)
-                .padding(.top, 28)
+                .padding(.top, 20)
                 .padding(.bottom, 108)
             }
             .accessibilityIdentifier(UIAccessibilityID.homeScrollView)
-        }
-        .measureDebouncedWidth(delayMs: 120, threshold: 4) { width, isInitial in
-            var next = layoutModes
-            next.update(for: max(width - 64, 0), force: isInitial)
-            if next != layoutModes {
-                layoutModes = next
+            .background {
+                AmbientBackgroundView(
+                    gradient: LinearGradient(
+                        colors: [SonicTheme.background, SonicTheme.background],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    orbs: Self.homeAmbientOrbs,
+                    renderingStyle: .staticHome,
+                    ignoresSafeArea: false
+                )
             }
-        }
         .overlay {
             if viewModel.isLoading && viewModel.stats == nil {
                 LoadingOverlay()
@@ -265,31 +260,12 @@ struct HomeContentView: View {
 private struct HomeLayoutModes: Equatable {
     var wideInsights = false
     var wideRankings = false
-    private var didInitialize = false
 
-    mutating func update(for width: CGFloat, force: Bool = false) {
-        if force || !didInitialize {
-            wideInsights = width >= 1120
-            wideRankings = width >= 960
-            didInitialize = true
-            return
-        }
-
-        if wideInsights {
-            if width < 980 {
-                wideInsights = false
-            }
-        } else if width > 1120 {
-            wideInsights = true
-        }
-
-        if wideRankings {
-            if width < 840 {
-                wideRankings = false
-            }
-        } else if width > 960 {
-            wideRankings = true
-        }
+    static func resolved(for contentWidth: CGFloat) -> HomeLayoutModes {
+        HomeLayoutModes(
+            wideInsights: contentWidth >= 1060,
+            wideRankings: contentWidth >= 900
+        )
     }
 }
 
@@ -347,13 +323,13 @@ struct HomeHeroSection: View, Equatable {
                         Spacer(minLength: 16)
 
                         Text("音乐不仅是流动的空气，更是我们生命中不曾停歇的数字资产")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(SonicTheme.textSecondary)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                     }
                     .padding(.horizontal, 20)
-                    .padding(.vertical, 14)
+                    .padding(.vertical, 10)
 
                     VStack(alignment: .leading, spacing: 4) {
                         Text("SonicLens Bridge for Mac")
@@ -363,12 +339,12 @@ struct HomeHeroSection: View, Equatable {
                             .font(.system(size: 21, weight: .bold, design: .rounded))
                             .foregroundStyle(SonicTheme.textPrimary)
                         Text("音乐不仅是流动的空气，更是我们生命中不曾停歇的数字资产")
-                            .font(.system(size: 11, weight: .medium))
+                            .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(SonicTheme.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(.horizontal, 18)
-                    .padding(.vertical, 14)
+                    .padding(.vertical, 10)
                 }
             }
         }
@@ -777,7 +753,7 @@ private struct WideListeningInsightsSection: View, Equatable {
                     onOpenDetailMode: onOpenDetailMode
                 )
                 .padding(18)
-                .frame(width: 380, alignment: .topLeading)
+                .frame(width: 340, alignment: .topLeading)
 
                 Rectangle()
                     .fill(SonicTheme.glassBorder.opacity(0.9))
@@ -798,7 +774,7 @@ private struct WideListeningInsightsSection: View, Equatable {
                 )
                 .equatable()
                 .accessibilityIdentifier(UIAccessibilityID.homeTrendSection)
-                .frame(minWidth: 720, maxWidth: .infinity, alignment: .topLeading)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
             }
         }
         .accessibilityIdentifier(UIAccessibilityID.homeProfileCard)

@@ -41,7 +41,7 @@ struct TrackDetailView: View {
 
     var body: some View {
         ZStack {
-            ScrollView {
+            ViewportScrollView { _ in
                 VStack(alignment: .leading, spacing: isPhoneLayout ? 16 : 20) {
                     TrackDetailHeader(
                         track: track,
@@ -68,7 +68,11 @@ struct TrackDetailView: View {
                         insightsSection
                     }
                 }
-                .padding(isPhoneLayout ? 16 : 32)
+                .frame(maxWidth: isPhoneLayout ? .infinity : SonicTypography.desktopContentMaxWidth, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.top, isPhoneLayout ? 16 : 32)
+                .padding(.horizontal, isPhoneLayout ? 16 : 32)
+                .padding(.bottom, 108)
             }
 
             if viewModel.isLoading {
@@ -249,7 +253,7 @@ struct TrackDetailView: View {
                 }
 
                 LyricsPane(lines: viewModel.lyricLines, currentLineID: viewModel.currentLineID(forPreviewTime: previewTime))
-                    .frame(minHeight: 260)
+                    .frame(minHeight: 340)
             }
         }
     }
@@ -289,47 +293,45 @@ struct TrackDetailView: View {
     }
 
     private var insightsSection: some View {
-        DetailSectionCard(title: "操作", compact: isPhoneLayout) {
-            VStack(alignment: .leading, spacing: 12) {
-                insightActionRow
+        VStack(alignment: .leading, spacing: 16) {
+            insightActionRow
 
-                if let activeJob = viewModel.activeInsightJob,
-                   (!activeJob.phase.isTerminal || activeJob.phase == .failed || viewModel.insightGenerationState == .generating) {
-                    InsightJobProgressCardView(
-                        job: activeJob,
-                        style: .standard,
-                        compact: isPhoneLayout
-                    )
-                } else {
-                    if let message = viewModel.generationStatusMessage {
-                        Text(message)
-                            .font(.caption)
-                            .foregroundStyle(viewModel.insightGenerationState == .error ? Color.red : Color.secondary)
-                    }
-
-                    if let inFlightHint = insightInFlightHint {
-                        Text(inFlightHint)
-                            .font(.caption)
-                            .foregroundStyle(Color.orange)
-                    }
+            if let activeJob = viewModel.activeInsightJob,
+               (!activeJob.phase.isTerminal || activeJob.phase == .failed || viewModel.insightGenerationState == .generating) {
+                InsightJobProgressCardView(
+                    job: activeJob,
+                    style: .standard,
+                    compact: isPhoneLayout
+                )
+            } else {
+                if let message = viewModel.generationStatusMessage {
+                    Text(message)
+                        .font(SonicTypography.metaValue(compact: isPhoneLayout))
+                        .foregroundStyle(viewModel.insightGenerationState == .error ? Color.red : SonicTheme.textSecondary)
                 }
 
-                if let currentInsight {
-                    InsightDetailView(
-                        insight: currentInsight,
-                        allInsights: viewModel.insights,
-                        selectedInsightIndex: $viewModel.selectedInsightIndex,
-                        insightViewMode: $viewModel.insightViewMode,
-                        showsContextHeader: false
-                    )
-                } else {
-                    InsightPrimaryContentView(
-                        insight: nil,
-                        style: .detail,
-                        emptyTitle: "暂无音眸",
-                        emptySubtitle: "当前曲目还没有可展示的音眸内容。"
-                    )
+                if let inFlightHint = insightInFlightHint {
+                    Text(inFlightHint)
+                        .font(SonicTypography.metaValue(compact: isPhoneLayout))
+                        .foregroundStyle(Color.orange)
                 }
+            }
+
+            if let currentInsight {
+                InsightDetailView(
+                    insight: currentInsight,
+                    allInsights: viewModel.insights,
+                    selectedInsightIndex: $viewModel.selectedInsightIndex,
+                    insightViewMode: $viewModel.insightViewMode,
+                    showsContextHeader: false
+                )
+            } else {
+                InsightPrimaryContentView(
+                    insight: nil,
+                    style: isPhoneLayout ? .phoneCompact : .detail,
+                    emptyTitle: "暂无音眸",
+                    emptySubtitle: "当前曲目还没有可展示的音眸内容。"
+                )
             }
         }
     }
@@ -478,40 +480,39 @@ struct LyricsPane: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
+                LazyVStack(alignment: .leading, spacing: 14) {
                     if lines.isEmpty {
                         Text("暂无歌词")
-                            .font(.body)
-                            .foregroundStyle(.secondary)
+                            .font(SonicTypography.readingBody())
+                            .foregroundStyle(SonicTheme.textSecondary)
                     } else {
                         ForEach(lines) { line in
                             let isCurrent = line.id == currentLineID
                             Group {
                                 if line.isSectionLabel {
                                     Text(line.text)
-                                        .font(.system(size: 11, weight: .semibold))
+                                        .font(.system(size: 11.5, weight: .semibold))
                                         .tracking(2.0)
                                         .textCase(.uppercase)
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(SonicTheme.textSecondary)
                                         .frame(maxWidth: .infinity, alignment: .center)
                                         .padding(.vertical, 6)
                                 } else {
-                                    VStack(alignment: .leading, spacing: 3) {
+                                    VStack(alignment: .leading, spacing: 4) {
                                         Text(line.text)
-                                            .font(isCurrent ? .title3 : .body)
-                                            .fontWeight(isCurrent ? .semibold : .regular)
-                                            .foregroundStyle(isCurrent ? Color.primary : Color.secondary)
+                                            .font(.system(size: isCurrent ? 19 : 15.5, weight: isCurrent ? .semibold : .regular))
+                                            .foregroundStyle(isCurrent ? SonicTheme.textPrimary : SonicTheme.textSecondary)
 
                                         if let secondaryText = line.secondaryText, !secondaryText.isEmpty {
                                             Text(secondaryText)
-                                                .font(isCurrent ? .subheadline : .callout)
-                                                .foregroundStyle(isCurrent ? Color.primary.opacity(0.72) : Color.secondary.opacity(0.78))
+                                                .font(.system(size: 13.5, weight: isCurrent ? .medium : .regular))
+                                                .foregroundStyle(isCurrent ? SonicTheme.textPrimary.opacity(0.76) : SonicTheme.textSecondary.opacity(0.84))
                                         }
                                     }
-                                    .padding(.vertical, 4)
-                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 5)
+                                    .padding(.horizontal, 8)
                                     .background(isCurrent ? Color.accentColor.opacity(0.12) : Color.clear)
-                                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 }
                             }
@@ -547,12 +548,12 @@ struct InfoRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text(title)
-                .font(compact ? .caption2 : .caption)
-                .foregroundStyle(.secondary)
-                .frame(width: compact ? 56 : 64, alignment: .leading)
+                .font(SonicTypography.metaLabel(compact: compact))
+                .foregroundStyle(SonicTheme.textSecondary)
+                .frame(width: compact ? 58 : 68, alignment: .leading)
             Text(value)
-                .font(compact ? .subheadline : .body)
-                .foregroundStyle(.primary)
+                .font(SonicTypography.listPrimary(compact: compact))
+                .foregroundStyle(SonicTheme.textPrimary)
             Spacer()
         }
     }
@@ -608,13 +609,13 @@ struct TrackDetailHeader: View {
 
                 VStack(alignment: .leading, spacing: 10) {
                     Text(track.track)
-                        .font(.title2)
-                        .fontWeight(.semibold)
+                        .font(SonicTypography.heroTitle(compact: false))
+                        .foregroundStyle(SonicTheme.textPrimary)
                     Text("\(track.artist) · \(track.album)")
-                        .font(.body)
-                        .foregroundStyle(.secondary)
+                        .font(SonicTypography.heroSubtitle(compact: false))
+                        .foregroundStyle(SonicTheme.textSecondary)
 
-                    HStack(spacing: 16) {
+                    HStack(spacing: 10) {
                         DetailMetaChip(title: "播放次数", value: "\(playCount)")
                         if let duration = track.duration {
                             DetailMetaChip(title: "时长", value: formatDuration(duration))
@@ -628,7 +629,7 @@ struct TrackDetailHeader: View {
                 Spacer()
                 favoriteButton
             }
-            .padding(18)
+            .padding(20)
             .glassCard(cornerRadius: 16)
         case .phone:
             VStack(alignment: .leading, spacing: 14) {
@@ -649,14 +650,14 @@ struct TrackDetailHeader: View {
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text(track.track)
-                        .font(.title3)
-                        .fontWeight(.semibold)
+                        .font(SonicTypography.heroTitle(compact: true))
+                        .foregroundStyle(SonicTheme.textPrimary)
                     Text("\(track.artist) · \(track.album)")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .font(SonicTypography.heroSubtitle(compact: true))
+                        .foregroundStyle(SonicTheme.textSecondary)
                         .lineLimit(2)
 
-                    HStack(spacing: 12) {
+                    HStack(spacing: 8) {
                         DetailMetaChip(title: "播放次数", value: "\(playCount)")
                         if let duration = track.duration {
                             DetailMetaChip(title: "时长", value: formatDuration(duration))
@@ -702,15 +703,18 @@ struct DetailMetaChip: View {
     let value: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 6) {
             Text(title)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+                .font(SonicTypography.metaLabel())
+                .foregroundStyle(SonicTheme.textSecondary)
             Text(value)
-                .font(.caption)
+                .font(SonicTypography.metaValue())
+                .monospacedDigit()
+                .foregroundStyle(SonicTheme.textPrimary)
+                .lineLimit(1)
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.vertical, 5)
         .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
     }
 }

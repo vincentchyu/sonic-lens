@@ -214,7 +214,7 @@ struct AppLayoutView: View {
             }
             #endif
         }
-        .frame(minWidth: 1100, minHeight: 720)
+        .frame(minWidth: 760, minHeight: 560)
         .background(
             Group {
                 Button("") { navigationCoordinator.goBack() }.keyboardShortcut("[", modifiers: .command)
@@ -540,7 +540,7 @@ struct FutureFeaturesView: View {
     ]
 
     var body: some View {
-        ScrollView {
+        ViewportScrollView { _ in
             VStack(alignment: .leading, spacing: 20) {
                 SectionHeader(title: "未来功能")
 
@@ -597,7 +597,7 @@ struct UnreportedListView: View {
     @ObservedObject var viewModel: LibraryViewModel
 
     var body: some View {
-        ScrollView {
+        ViewportScrollView { _ in
             VStack(alignment: .leading, spacing: 16) {
                 SectionHeader(title: "未上报")
 

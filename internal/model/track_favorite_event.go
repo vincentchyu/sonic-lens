@@ -63,7 +63,7 @@ func CreateTrackFavoriteEvent(ctx context.Context, event *TrackFavoriteEvent) er
 		return errors.New("track favorite event is nil")
 	}
 	event.Artist = normalizeTrackStorageText(event.Artist)
-	event.Album = normalizeTrackStorageText(event.Album)
+	event.Album, _ = normalizeAlbumTitleForStorage(event.Album)
 	event.AlbumSubtitle = normalizeTrackStorageText(event.AlbumSubtitle)
 	event.Track = normalizeTrackStorageText(event.Track)
 	event.AlbumArtist = normalizeTrackStorageText(event.AlbumArtist)
@@ -141,10 +141,11 @@ func getOpenTrackFavoriteEventTx(tx *gorm.DB, candidate *TrackFavoriteEvent) (*T
 		return nil, gorm.ErrRecordNotFound
 	}
 
+	cleanAlbum, _ := normalizeAlbumTitleForStorage(candidate.Album)
 	trackNumber, discNumber := normalizeTrackAlbumPosition(candidate.TrackNumber, candidate.DiscNumber)
 	var event TrackFavoriteEvent
 	err := tx.Where("source = ? AND provider_favorite = ?", candidate.Source, candidate.ProviderFavorite).
-		Where("artist = ? AND album = ? AND track = ?", candidate.Artist, candidate.Album, candidate.Track).
+		Where("artist = ? AND album = ? AND track = ?", normalizeTrackStorageText(candidate.Artist), cleanAlbum, normalizeTrackStorageText(candidate.Track)).
 		Where("COALESCE(album_subtitle, '') = ?", normalizeTrackStorageText(candidate.AlbumSubtitle)).
 		Where("track_number = ? AND disc_number = ?", trackNumber, discNumber).
 		Where("applied = ?", false).
@@ -207,8 +208,9 @@ func ResolvePendingTrackFavoriteEventsByTrackTx(
 		return nil
 	}
 
+	cleanAlbum, _ := normalizeAlbumTitleForStorage(resolvedTrack.Album)
 	query := tx.Where("applied = ?", false).
-		Where("artist = ? AND album = ? AND track = ?", resolvedTrack.Artist, resolvedTrack.Album, resolvedTrack.Track).
+		Where("artist = ? AND album = ? AND track = ?", normalizeTrackStorageText(resolvedTrack.Artist), cleanAlbum, normalizeTrackStorageText(resolvedTrack.Track)).
 		Where("COALESCE(album_subtitle, '') = ?", normalizeTrackStorageText(resolvedTrack.AlbumSubtitle)).
 		Where("resolution_status IN ?", []string{
 			TrackFavoriteEventResolutionPending,

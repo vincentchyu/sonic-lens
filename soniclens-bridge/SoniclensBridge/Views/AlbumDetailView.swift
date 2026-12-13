@@ -13,8 +13,9 @@ struct AlbumDetailView: View {
     @StateObject private var viewModel: AlbumDetailViewModel
 
     let albumID: Int64
-    @State private var isCurationExpanded: Bool = true
+    @State private var isCurationExpanded: Bool = false
     @State private var selectedTab: AlbumDetailTab = .info
+    @State private var isNeoDBManageSheetPresented: Bool = false
 
     init(albumID: Int64, selectedTab: AlbumDetailTab = .info) {
         self.albumID = albumID
@@ -47,6 +48,10 @@ struct AlbumDetailView: View {
                     trackPresentation: viewModel.trackPresentation,
                     albumInsights: viewModel.albumInsights,
                     neodbContext: viewModel.neodbContext,
+                    isLoadingNeoDB: viewModel.isLoadingNeoDB,
+                    isLoadingNeoDBComments: viewModel.isLoadingNeoDBComments,
+                    showNeoDBUnmatchedHint: viewModel.didAttemptNeoDBAutoMatch && viewModel.neodbContext?.bound != true && !viewModel.isLoadingNeoDB,
+                    onOpenNeoDBManage: { isNeoDBManageSheetPresented = true },
                     albumInsightGenerationState: viewModel.albumInsightGenerationState,
                     generationStatusMessage: viewModel.generationStatusMessage,
                     activeInsightJob: viewModel.activeInsightJob,
@@ -103,6 +108,44 @@ struct AlbumDetailView: View {
             Task {
                 try? await viewModel.selectAIPlatform(newValue, using: server)
             }
+        }
+        .sheet(isPresented: $isNeoDBManageSheetPresented) {
+            AlbumNeoDBManageSheet(
+                albumTitle: viewModel.detail?.displayName ?? "当前专辑",
+                albumArtist: viewModel.detail?.artist ?? "",
+                neodbContext: viewModel.neodbContext,
+                candidates: viewModel.neodbCandidates,
+                isSearching: viewModel.isSearchingNeoDBCandidates,
+                isMutating: viewModel.isMutatingNeoDB,
+                errorMessage: viewModel.neodbErrorMessage,
+                onSearch: { query in
+                    guard let server = store.currentServer else { return }
+                    Task { await viewModel.searchNeoDBCandidates(using: server, albumID: albumID, query: query) }
+                },
+                onBind: { target in
+                    guard let server = store.currentServer else { return }
+                    Task {
+                        await viewModel.bindNeoDB(using: server, albumID: albumID, target: target)
+                    }
+                },
+                onRefresh: {
+                    guard let server = store.currentServer else { return }
+                    Task { await viewModel.refreshNeoDB(using: server, albumID: albumID) }
+                },
+                onUnbind: {
+                    guard let server = store.currentServer else { return }
+                    Task { await viewModel.unbindNeoDB(using: server, albumID: albumID) }
+                },
+                onClose: {
+                    isNeoDBManageSheetPresented = false
+                }
+            )
+            #if os(macOS)
+            .frame(minWidth: 580, idealWidth: 640, minHeight: 560, idealHeight: 620)
+            #else
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+            #endif
         }
         #if os(macOS)
         .popover(isPresented: modelPickerPresentedBinding, arrowEdge: .top) {
@@ -178,6 +221,36 @@ struct AlbumDetailView: View {
         Task { await viewModel.confirmSelection(using: server, albumID: albumID, candidate: candidate) }
     }
 
+    private func refreshNeoDB() {
+        guard let server = store.currentServer else { return }
+        Task { await viewModel.refreshNeoDB(using: server, albumID: albumID) }
+    }
+
+    @ViewBuilder
+    private var neodbMenuItems: some View {
+        if viewModel.neodbContext?.bound == true {
+            Button {
+                isNeoDBManageSheetPresented = true
+            } label: {
+                Label("管理 NeoDB 资料", systemImage: "books.vertical")
+            }
+            Button {
+                refreshNeoDB()
+            } label: {
+                Label("刷新 NeoDB 资料", systemImage: "arrow.clockwise")
+            }
+        } else {
+            Button {
+                isNeoDBManageSheetPresented = true
+            } label: {
+                Label(
+                    viewModel.isLoadingNeoDB ? "正在加载 NeoDB…（可手动关联）" : "关联 NeoDB 资料",
+                    systemImage: "books.vertical"
+                )
+            }
+        }
+    }
+
     @ToolbarContentBuilder
     private var exportMenu: some ToolbarContent {
         ToolbarItem(placement: .primaryAction) {
@@ -188,8 +261,10 @@ struct AlbumDetailView: View {
                 Button("导出海报：音眸专辑") {
                     openSharePreview(scene: .albumInsight)
                 }
+                Divider()
+                neodbMenuItems
             } label: {
-                Label("导出/分享", systemImage: "square.and.arrow.up")
+                Label("导出/更多", systemImage: "ellipsis.circle")
             }
             .disabled(viewModel.detail == nil)
         }
@@ -205,8 +280,10 @@ struct AlbumDetailView: View {
                 Button("分享：音眸") {
                     openSharePreview(scene: .albumInsight)
                 }
+                Divider()
+                neodbMenuItems
             } label: {
-                Label("分享", systemImage: "square.and.arrow.up")
+                Label("更多", systemImage: "ellipsis.circle")
             }
             .disabled(viewModel.detail == nil)
         }
@@ -265,7 +342,7 @@ struct AlbumDetailView: View {
     }
 }
 
-private struct AlbumDetailPlatformContainer: View {
+struct AlbumDetailPlatformContainer: View {
     let albumID: Int64
     let detail: AlbumDetail
     let resolvedArtworkURL: String?
@@ -274,6 +351,10 @@ private struct AlbumDetailPlatformContainer: View {
     let trackPresentation: AlbumTrackPresentation
     let albumInsights: [AlbumInsight]
     var neodbContext: AlbumNeoDBContextPreview? = nil
+    var isLoadingNeoDB: Bool = false
+    var isLoadingNeoDBComments: Bool = false
+    var showNeoDBUnmatchedHint: Bool = false
+    var onOpenNeoDBManage: (() -> Void)? = nil
     let albumInsightGenerationState: InsightGenerationState
     let generationStatusMessage: String?
     var activeInsightJob: InsightAnalysisJob? = nil
@@ -298,6 +379,10 @@ private struct AlbumDetailPlatformContainer: View {
                 trackPresentation: trackPresentation,
                 albumInsights: albumInsights,
                 neodbContext: neodbContext,
+                isLoadingNeoDB: isLoadingNeoDB,
+                isLoadingNeoDBComments: isLoadingNeoDBComments,
+                showNeoDBUnmatchedHint: showNeoDBUnmatchedHint,
+                onOpenNeoDBManage: onOpenNeoDBManage,
                 albumInsightGenerationState: albumInsightGenerationState,
                 generationStatusMessage: generationStatusMessage,
                 activeInsightJob: activeInsightJob,
@@ -320,6 +405,10 @@ private struct AlbumDetailPlatformContainer: View {
                 trackPresentation: trackPresentation,
                 albumInsights: albumInsights,
                 neodbContext: neodbContext,
+                isLoadingNeoDB: isLoadingNeoDB,
+                isLoadingNeoDBComments: isLoadingNeoDBComments,
+                showNeoDBUnmatchedHint: showNeoDBUnmatchedHint,
+                onOpenNeoDBManage: onOpenNeoDBManage,
                 albumInsightGenerationState: albumInsightGenerationState,
                 generationStatusMessage: generationStatusMessage,
                 activeInsightJob: activeInsightJob,
@@ -343,8 +432,13 @@ private struct AlbumDetailPlatformContainer: View {
             trackPresentation: trackPresentation,
             albumInsights: albumInsights,
             neodbContext: neodbContext,
+            isLoadingNeoDB: isLoadingNeoDB,
+            isLoadingNeoDBComments: isLoadingNeoDBComments,
+            showNeoDBUnmatchedHint: showNeoDBUnmatchedHint,
+            onOpenNeoDBManage: onOpenNeoDBManage,
             albumInsightGenerationState: albumInsightGenerationState,
             generationStatusMessage: generationStatusMessage,
+            activeInsightJob: activeInsightJob,
             selectedTab: $selectedTab,
             isCurationExpanded: $isCurationExpanded,
             isSearchingCandidates: isSearchingCandidates,
@@ -367,6 +461,10 @@ private struct RegularAlbumDetailView: View {
     let trackPresentation: AlbumTrackPresentation
     let albumInsights: [AlbumInsight]
     var neodbContext: AlbumNeoDBContextPreview? = nil
+    var isLoadingNeoDB: Bool = false
+    var isLoadingNeoDBComments: Bool = false
+    var showNeoDBUnmatchedHint: Bool = false
+    var onOpenNeoDBManage: (() -> Void)? = nil
     let albumInsightGenerationState: InsightGenerationState
     let generationStatusMessage: String?
     var activeInsightJob: InsightAnalysisJob? = nil
@@ -380,7 +478,7 @@ private struct RegularAlbumDetailView: View {
     @Binding var insightViewMode: InsightViewMode
 
     var body: some View {
-        ScrollView {
+        ViewportScrollView { _ in
             VStack(alignment: .leading, spacing: 20) {
                 AlbumHeroSection(
                     detail: detail,
@@ -389,7 +487,10 @@ private struct RegularAlbumDetailView: View {
                     favoriteTrackCount: favoriteTrackIDs.count,
                     trackCountOverride: trackPresentation.trackCount,
                     totalDurationOverride: trackPresentation.totalDuration,
-                    neodbInfo: neodbContext?.album
+                    neodbInfo: neodbContext?.album,
+                    isLoadingNeoDB: isLoadingNeoDB,
+                    showNeoDBUnmatchedHint: showNeoDBUnmatchedHint,
+                    onOpenNeoDBManage: onOpenNeoDBManage
                 )
 
                 AlbumDetailTabContainer(
@@ -400,6 +501,8 @@ private struct RegularAlbumDetailView: View {
                     trackPresentation: trackPresentation,
                     albumInsights: albumInsights,
                     neodbContext: neodbContext,
+                    isLoadingNeoDB: isLoadingNeoDB,
+                    isLoadingNeoDBComments: isLoadingNeoDBComments,
                     albumInsightGenerationState: albumInsightGenerationState,
                     generationStatusMessage: generationStatusMessage,
                     activeInsightJob: activeInsightJob,
@@ -430,6 +533,10 @@ private struct PhoneAlbumDetailView: View {
     let trackPresentation: AlbumTrackPresentation
     let albumInsights: [AlbumInsight]
     var neodbContext: AlbumNeoDBContextPreview? = nil
+    var isLoadingNeoDB: Bool = false
+    var isLoadingNeoDBComments: Bool = false
+    var showNeoDBUnmatchedHint: Bool = false
+    var onOpenNeoDBManage: (() -> Void)? = nil
     let albumInsightGenerationState: InsightGenerationState
     let generationStatusMessage: String?
     var activeInsightJob: InsightAnalysisJob? = nil
@@ -443,7 +550,7 @@ private struct PhoneAlbumDetailView: View {
     @Binding var insightViewMode: InsightViewMode
 
     var body: some View {
-        ScrollView {
+        ViewportScrollView { _ in
             VStack(alignment: .leading, spacing: 16) {
                 AlbumHeroSection(
                     detail: detail,
@@ -452,7 +559,10 @@ private struct PhoneAlbumDetailView: View {
                     favoriteTrackCount: favoriteTrackIDs.count,
                     trackCountOverride: trackPresentation.trackCount,
                     totalDurationOverride: trackPresentation.totalDuration,
-                    neodbInfo: neodbContext?.album
+                    neodbInfo: neodbContext?.album,
+                    isLoadingNeoDB: isLoadingNeoDB,
+                    showNeoDBUnmatchedHint: showNeoDBUnmatchedHint,
+                    onOpenNeoDBManage: onOpenNeoDBManage
                 )
 
                 AlbumDetailTabContainer(
@@ -463,6 +573,8 @@ private struct PhoneAlbumDetailView: View {
                     trackPresentation: trackPresentation,
                     albumInsights: albumInsights,
                     neodbContext: neodbContext,
+                    isLoadingNeoDB: isLoadingNeoDB,
+                    isLoadingNeoDBComments: isLoadingNeoDBComments,
                     albumInsightGenerationState: albumInsightGenerationState,
                     generationStatusMessage: generationStatusMessage,
                     activeInsightJob: activeInsightJob,
@@ -492,6 +604,8 @@ private struct AlbumDetailTabContainer: View {
     let trackPresentation: AlbumTrackPresentation
     let albumInsights: [AlbumInsight]
     var neodbContext: AlbumNeoDBContextPreview? = nil
+    var isLoadingNeoDB: Bool = false
+    var isLoadingNeoDBComments: Bool = false
     let albumInsightGenerationState: InsightGenerationState
     let generationStatusMessage: String?
     var activeInsightJob: InsightAnalysisJob? = nil
@@ -523,6 +637,7 @@ private struct AlbumDetailTabContainer: View {
                     favoriteTrackIDs: favoriteTrackIDs,
                     trackPresentation: trackPresentation,
                     neodbContext: neodbContext,
+                    isLoadingNeoDBComments: isLoadingNeoDBComments,
                     isCurationExpanded: $isCurationExpanded,
                     isSearchingCandidates: isSearchingCandidates,
                     heroLayout: heroLayout,
@@ -533,7 +648,6 @@ private struct AlbumDetailTabContainer: View {
                 let currentInsight = albumInsights.indices.contains(selectedInsightIndex)
                     ? albumInsights[selectedInsightIndex]
                     : albumInsights.primaryInsight
-                DetailSectionCard(title: "操作", ) {
                 VStack(alignment: .leading, spacing: heroLayout.sectionSpacing) {
                     AlbumInsightActionCard(
                         hasInsight: currentInsight != nil,
@@ -543,7 +657,7 @@ private struct AlbumDetailTabContainer: View {
                         isCompact: heroLayout == .phone,
                         onGenerateInsight: onGenerateInsight
                     )
-                    
+
                     if let insight = currentInsight {
                         AlbumInsightDetailView(
                             insight: insight,
@@ -560,7 +674,7 @@ private struct AlbumDetailTabContainer: View {
                             emptySubtitle: "当前专辑还没有可展示的音眸内容，可在此直接触发生成。"
                         )
                     }
-                }}
+                }
             }
         }
     }
@@ -578,6 +692,7 @@ private struct AlbumDetailContentView: View {
     let favoriteTrackIDs: Set<Int64>
     let trackPresentation: AlbumTrackPresentation
     var neodbContext: AlbumNeoDBContextPreview? = nil
+    var isLoadingNeoDBComments: Bool = false
     @Binding var isCurationExpanded: Bool
     let isSearchingCandidates: Bool
     let heroLayout: AlbumHeroLayout
@@ -597,7 +712,8 @@ private struct AlbumDetailContentView: View {
             AlbumTrackListSection(
                 presentation: trackPresentation,
                 isCompact: heroLayout == .phone,
-                favoriteTrackIDs: favoriteTrackIDs
+                favoriteTrackIDs: favoriteTrackIDs,
+                albumArtist: detail.artist
             )
 
             if let neodbContext, neodbContext.bound, !neodbContext.comments.isEmpty {
@@ -606,6 +722,8 @@ private struct AlbumDetailContentView: View {
                     webURL: neodbContext.album?.webURL,
                     compact: heroLayout == .phone
                 )
+            } else if neodbContext?.bound == true && isLoadingNeoDBComments {
+                AlbumNeoDBCommentsLoadingCard(compact: heroLayout == .phone)
             }
 
             AlbumCurationSection(
@@ -619,6 +737,7 @@ private struct AlbumDetailContentView: View {
                 onConfirm: onConfirm
             )
         }
+        .animation(.easeInOut(duration: 0.24), value: neodbContext?.bound == true)
     }
 }
 
@@ -676,11 +795,11 @@ private struct AlbumInsightRichContentView: View {
             if let extSummary = insight.metadata?.externalContextSummary {
                 HStack(spacing: 6) {
                     Image(systemName: "text.book.closed")
-                        .font(.caption2)
+                        .font(SonicTypography.metaLabel(compact: compact))
                     Text(extSummary)
-                        .font(.caption)
+                        .font(SonicTypography.metaLabel(compact: compact))
                 }
-                .foregroundStyle(.secondary)
+                .foregroundStyle(SonicTheme.textSecondary)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .background(Color.primary.opacity(0.05), in: Capsule())
@@ -875,13 +994,13 @@ private struct AlbumInsightActionCard: View {
             } else {
                 if let generationStatusMessage {
                     Text(generationStatusMessage)
-                        .font(.caption)
-                        .foregroundStyle(generationState == .error ? Color.red : Color.secondary)
+                        .font(SonicTypography.metaValue(compact: isCompact))
+                        .foregroundStyle(generationState == .error ? Color.red : SonicTheme.textSecondary)
                 }
 
                 if let inFlightHint {
                     Text(inFlightHint)
-                        .font(.caption)
+                        .font(SonicTypography.metaValue(compact: isCompact))
                         .foregroundStyle(Color.orange)
                 }
             }
@@ -898,9 +1017,9 @@ private struct AlbumInsightTextSectionCard: View {
     var body: some View {
         DetailSectionCard(title: title, compact: compact) {
             Text(text)
-                .font(compact ? .subheadline : .body)
-                .foregroundStyle(.primary)
-                .lineSpacing(compact ? 5 : 6)
+                .font(SonicTypography.readingBody(compact: compact))
+                .foregroundStyle(SonicTheme.textPrimary)
+                .lineSpacing(SonicTypography.readingLineSpacing(compact: compact))
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -914,27 +1033,24 @@ private struct AlbumInsightSectionCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
-                .font(compact ? .subheadline.weight(.semibold) : .headline.weight(.semibold))
+                .font(SonicTypography.cardTitle(compact: compact))
+                .foregroundStyle(SonicTheme.textPrimary)
 
             if let text = trimmed(text) {
                 Text(text)
-                    .font(compact ? .subheadline : .body)
-                    .foregroundStyle(.primary)
-                    .lineSpacing(compact ? 5 : 6)
+                    .font(SonicTypography.readingBody(compact: compact))
+                    .foregroundStyle(SonicTheme.textPrimary)
+                    .lineSpacing(SonicTypography.readingLineSpacing(compact: compact))
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 Text("本次结果暂未生成这一分区内容。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(SonicTypography.listSecondary(compact: compact))
+                    .foregroundStyle(SonicTheme.textSecondary)
             }
         }
         .padding(compact ? 12 : 14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(Color.white.opacity(0.08), lineWidth: 1)
-        )
+        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func trimmed(_ text: String?) -> String? {
@@ -944,14 +1060,14 @@ private struct AlbumInsightSectionCard: View {
     }
 }
 
-private enum AlbumHeroLayout {
+enum AlbumHeroLayout {
     case regular
     case phone
 
     var artworkSize: CGFloat {
         switch self {
         case .regular:
-            return 180
+            return 204
         case .phone:
             return 188
         }
@@ -960,7 +1076,7 @@ private enum AlbumHeroLayout {
     var sectionSpacing: CGFloat {
         switch self {
         case .regular:
-            return 20
+            return 22
         case .phone:
             return 16
         }
@@ -971,50 +1087,90 @@ struct AlbumTrackListSection: View {
     let presentation: AlbumTrackPresentation
     let isCompact: Bool
     let favoriteTrackIDs: Set<Int64>
+    var albumArtist: String? = nil
 
     var body: some View {
         DetailSectionCard(title: "曲目", compact: isCompact) {
-            VStack(alignment: .leading, spacing: 12) {
-                AlbumTracksSummary(
-                    trackCount: presentation.trackCount,
-                    analyzedTrackCount: presentation.analyzedTrackCount,
-                    totalDuration: presentation.totalDuration,
-                    compact: isCompact
-                )
+            VStack(alignment: .leading, spacing: isCompact ? 12 : 14) {
+                if isCompact {
+                    AlbumTracksSummary(
+                        trackCount: presentation.trackCount,
+                        analyzedTrackCount: presentation.analyzedTrackCount,
+                        totalDuration: presentation.totalDuration,
+                        compact: true
+                    )
+                } else {
+                    HStack(spacing: 8) {
+                        Text("共 \(presentation.trackCount) 首")
+                        if presentation.totalDuration > 0 {
+                            Text("·")
+                            Text("总时长 \(formatSummaryDuration(presentation.totalDuration))")
+                        }
+                        Text("·")
+                        HStack(spacing: 5) {
+                            if presentation.analyzedTrackCount > 0 {
+                                TrackInsightIndicatorDot(compact: false)
+                            }
+                            Text("已分析 \(presentation.analyzedTrackCount)/\(presentation.trackCount)")
+                        }
+                    }
+                    .font(SonicTypography.listSecondary(compact: false))
+                    .foregroundStyle(SonicTheme.textSecondary)
+                    .monospacedDigit()
+                }
 
                 if presentation.discGroups.count > 1 {
-                    LazyVStack(alignment: .leading, spacing: isCompact ? 14 : 16) {
+                    LazyVStack(alignment: .leading, spacing: isCompact ? 14 : 18) {
                         ForEach(presentation.discGroups) { discGroup in
-                            VStack(alignment: .leading, spacing: isCompact ? 8 : 10) {
+                            VStack(alignment: .leading, spacing: isCompact ? 6 : 8) {
                                 AlbumDiscHeader(title: discGroup.title, compact: isCompact)
 
-                                LazyVStack(spacing: isCompact ? 8 : 10) {
-                                    ForEach(discGroup.tracks) { track in
-                                        let isFavorite = favoriteTrackIDs.contains(track.id)
-                                        NavigationLink(value: AppRoute.trackDetail(track: track)) {
-                                            AlbumTrackRow(track: track, compact: isCompact, isFavorite: isFavorite)
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
+                                trackGroupList(tracks: discGroup.tracks)
                             }
                         }
                     }
                 } else {
-                    LazyVStack(spacing: isCompact ? 8 : 10) {
-                        ForEach(presentation.discGroups.first?.tracks ?? []) { track in
-                            let isFavorite = favoriteTrackIDs.contains(track.id)
-                            NavigationLink(value: AppRoute.trackDetail(track: track)) {
-                                AlbumTrackRow(track: track, compact: isCompact, isFavorite: isFavorite)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
+                    trackGroupList(tracks: presentation.discGroups.first?.tracks ?? [])
                 }
             }
         }
     }
 
+    @ViewBuilder
+    private func trackGroupList(tracks: [Track]) -> some View {
+        LazyVStack(spacing: 0) {
+            ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
+                let isFavorite = favoriteTrackIDs.contains(track.id)
+                NavigationLink(value: AppRoute.trackDetail(track: track)) {
+                    AlbumTrackRow(
+                        track: track,
+                        compact: isCompact,
+                        isFavorite: isFavorite,
+                        albumArtist: albumArtist
+                    )
+                }
+                .buttonStyle(.plain)
+
+                if index < tracks.count - 1 {
+                    Divider()
+                        .opacity(0.35)
+                        .padding(.leading, isCompact ? 34 : 40)
+                }
+            }
+        }
+    }
+
+    private func formatSummaryDuration(_ seconds: Int64) -> String {
+        guard seconds > 0 else { return "—" }
+        let total = Int(seconds)
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        let secs = total % 60
+        if hours > 0 {
+            return String(format: "%d:%02d:%02d", hours, minutes, secs)
+        }
+        return String(format: "%02d:%02d", minutes, secs)
+    }
 }
 
 private struct AlbumDiscHeader: View {
@@ -1023,8 +1179,8 @@ private struct AlbumDiscHeader: View {
 
     var body: some View {
         Text(title)
-            .font(compact ? .subheadline.weight(.semibold) : .headline.weight(.semibold))
-            .foregroundStyle(.secondary)
+            .font(SonicTypography.cardTitle(compact: compact))
+            .foregroundStyle(SonicTheme.textSecondary)
             .padding(.top, compact ? 2 : 4)
     }
 }
@@ -1041,14 +1197,14 @@ struct DetailSectionCard<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 10 : 12) {
+        VStack(alignment: .leading, spacing: compact ? 12 : 14) {
             Text(title)
-                .font(compact ? .headline : .title3)
-                .fontWeight(.semibold)
+                .font(SonicTypography.sectionTitle(compact: compact))
+                .foregroundStyle(SonicTheme.textPrimary)
 
             content
         }
-        .padding(compact ? 14 : 16)
+        .padding(compact ? 14 : 18)
         .glassCard(cornerRadius: compact ? 16 : 14, isSimplified: true)
     }
 }
@@ -1095,14 +1251,15 @@ struct SummaryChip: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+                .font(SonicTypography.metaLabel(compact: compact))
+                .foregroundStyle(SonicTheme.textSecondary)
             HStack(spacing: 5) {
                 if showsInsightDot {
                     TrackInsightIndicatorDot(compact: compact)
                 }
                 Text(value)
-                    .font(.caption)
+                    .font(SonicTypography.metaValue(compact: compact))
+                    .monospacedDigit()
             }
         }
         .padding(.horizontal, compact ? 8 : 10)
@@ -1127,54 +1284,58 @@ struct AlbumCurationSection: View {
                 HStack(alignment: .top, spacing: 12) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("核对 MusicBrainz 候选并标记精选")
-                            .font(isCompact ? .subheadline.weight(.semibold) : .body.weight(.semibold))
+                            .font(SonicTypography.listPrimary(compact: isCompact))
+                            .foregroundStyle(SonicTheme.textPrimary)
                         Text("不会控制播放器，仅用于专辑版本整理。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .font(SonicTypography.listSecondary(compact: isCompact))
+                            .foregroundStyle(SonicTheme.textSecondary)
                     }
                     Spacer()
-                    Button(isExpanded ? "收起" : "展开") {
+                    Button(isExpanded ? "收起" : "展开管理") {
                         withAnimation(.easeInOut(duration: 0.15)) {
                             isExpanded.toggle()
                         }
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
+                    .font(SonicTypography.metaValue(compact: isCompact))
+                    .foregroundStyle(SonicTheme.primary)
                 }
 
                 if let link = detail.releaseMB {
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("当前精选")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .font(SonicTypography.metaLabel(compact: isCompact))
+                                .foregroundStyle(SonicTheme.textSecondary)
                             Text(link.mbid)
-                                .font(.caption)
-                                .fontDesign(.monospaced)
+                                .font(SonicTypography.monoMeta(compact: isCompact))
+                                .foregroundStyle(SonicTheme.textPrimary)
                                 .lineLimit(1)
                         }
                         .textSelection(.enabled)
                         Spacer()
                         if link.confirmed {
                             Text("已确认")
-                                .font(.caption)
+                                .font(SonicTypography.metaLabel(compact: isCompact))
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
                                 .background(Color.green.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
                         }
                     }
                     .padding(12)
-                    .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
+                    .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12))
                 } else {
                     Text("尚未选择精选版本")
-                        .foregroundStyle(.secondary)
+                        .font(SonicTypography.listSecondary(compact: isCompact))
+                        .foregroundStyle(SonicTheme.textSecondary)
                 }
 
                 if isExpanded {
                     HStack(spacing: 10) {
                         Button(isSearchingCandidates ? "搜索中..." : "搜索候选") { onSearch() }
                             .buttonStyle(.plain)
-                            .padding(.horizontal, 10)
+                            .font(SonicTypography.metaValue(compact: isCompact))
+                            .padding(.horizontal, 12)
                             .padding(.vertical, 6)
                             .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 10))
                             .disabled(isSearchingCandidates)
@@ -1183,17 +1344,17 @@ struct AlbumCurationSection: View {
                                 .controlSize(.small)
                         }
                         Text("共 \(candidates.count) 条")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .font(SonicTypography.metaLabel(compact: isCompact))
+                            .foregroundStyle(SonicTheme.textSecondary)
                     }
 
                     if candidates.isEmpty {
                         Text("暂无候选。可点击“搜索候选”从 MusicBrainz 补全。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .font(SonicTypography.listSecondary(compact: isCompact))
+                            .foregroundStyle(SonicTheme.textSecondary)
                             .padding(.top, 4)
                     } else {
-                        VStack(spacing: 10) {
+                        VStack(spacing: 8) {
                             ForEach(candidates.prefix(12)) { candidate in
                                 CandidateRow(
                                     candidate: candidate,
@@ -1218,39 +1379,38 @@ struct CandidateRow: View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(candidate.name ?? "未命名版本")
-                    .font(.body)
+                    .font(SonicTypography.listPrimary())
+                    .foregroundStyle(SonicTheme.textPrimary)
                     .lineLimit(1)
                 Text(candidate.mbid)
-                    .font(.caption2)
-                    .fontDesign(.monospaced)
-                    .foregroundStyle(.secondary)
+                    .font(SonicTypography.monoMeta())
+                    .foregroundStyle(SonicTheme.textSecondary)
                     .lineLimit(1)
             }
             .textSelection(.enabled)
             Spacer()
             if isSelected {
                 Text("已选")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(SonicTypography.metaLabel())
+                    .foregroundStyle(SonicTheme.primary)
             } else {
                 Button("确认精选", action: onConfirm)
                     .buttonStyle(.plain)
-                    .font(.caption)
+                    .font(SonicTypography.metaLabel())
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                     .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
             }
         }
         .padding(12)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(Color.white.opacity(isSelected ? 0.18 : 0.08), lineWidth: 1)
+        .background(
+            isSelected ? Color.accentColor.opacity(0.08) : Color.primary.opacity(0.035),
+            in: RoundedRectangle(cornerRadius: 12)
         )
     }
 }
 
-private struct AlbumHeroSection: View {
+struct AlbumHeroSection: View {
     let detail: AlbumDetail
     let resolvedArtworkURL: String?
     let layout: AlbumHeroLayout
@@ -1258,6 +1418,9 @@ private struct AlbumHeroSection: View {
     var trackCountOverride: Int? = nil
     var totalDurationOverride: Int64? = nil
     var neodbInfo: AlbumNeoDBInfo? = nil
+    var isLoadingNeoDB: Bool = false
+    var showNeoDBUnmatchedHint: Bool = false
+    var onOpenNeoDBManage: (() -> Void)? = nil
 
     var body: some View {
         Group {
@@ -1266,15 +1429,15 @@ private struct AlbumHeroSection: View {
                     artwork
                         .frame(maxWidth: .infinity)
 
-                    VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 12) {
                         titleBlock
                         metaFlow
                     }
                 }
             } else {
-                HStack(spacing: 24) {
+                HStack(alignment: .center, spacing: 24) {
                     artwork
-                    VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 12) {
                         titleBlock
                         metaFlow
                     }
@@ -1282,7 +1445,7 @@ private struct AlbumHeroSection: View {
                 }
             }
         }
-        .padding(layout == .phone ? 16 : 18)
+        .padding(layout == .phone ? 16 : 22)
         .glassCard(cornerRadius: layout == .phone ? 18 : 16, isSimplified: true)
     }
 
@@ -1303,47 +1466,88 @@ private struct AlbumHeroSection: View {
     private var titleBlock: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(detail.displayName)
-                .font(layout == .phone ? .title3.weight(.semibold) : .title2.weight(.semibold))
+                .font(SonicTypography.heroTitle(compact: layout == .phone))
+                .foregroundStyle(SonicTheme.textPrimary)
             Text(detail.artist)
-                .font(layout == .phone ? .headline : .body)
-                .foregroundStyle(.secondary)
+                .font(SonicTypography.heroSubtitle(compact: layout == .phone))
+                .foregroundStyle(SonicTheme.textSecondary)
         }
         .textSelection(.enabled)
     }
 
+    private var factFragments: [String] {
+        var items: [String] = []
+        if let genre = detail.genre, !genre.isEmpty {
+            items.append(genre)
+        }
+        if let releaseType = detail.releaseType, !releaseType.isEmpty {
+            items.append(releaseType.uppercased())
+        }
+        if let trackCountOverride {
+            items.append("\(trackCountOverride) 首")
+        }
+        if let totalDurationOverride, totalDurationOverride > 0 {
+            items.append(formatDuration(totalDurationOverride))
+        }
+        if let discs = detail.totalDiscs, discs > 1 {
+            items.append("\(discs) 碟")
+        }
+        if let company = neodbInfo?.trimmedCompany {
+            items.append(company)
+        }
+        return items
+    }
+
+    @ViewBuilder
     private var metaFlow: some View {
-        FlexibleChipWrap(spacing: 10, lineSpacing: 10) {
-            if let trackCountOverride {
-                AlbumMetaChip(title: "曲目数", value: "\(trackCountOverride)")
+        let isCompact = layout == .phone
+        let hasReleaseDate = (detail.releaseDate?.isEmpty == false)
+        let hasBadges = favoriteTrackCount > 0 || (neodbInfo?.formattedRating != nil) || isLoadingNeoDB || showNeoDBUnmatchedHint
+
+        VStack(alignment: .leading, spacing: 10) {
+            if hasReleaseDate || !factFragments.isEmpty {
+                FlexibleChipWrap(spacing: 6, lineSpacing: 6) {
+                    if let release = detail.releaseDate, !release.isEmpty {
+                        AlbumReleaseDateInlineFact(
+                            releaseDate: release,
+                            originalReleaseDate: detail.originalReleaseDate,
+                            compact: isCompact
+                        )
+                    }
+
+                    ForEach(Array(factFragments.enumerated()), id: \.offset) { index, fragment in
+                        HStack(spacing: 6) {
+                            if hasReleaseDate || index > 0 {
+                                Text("·")
+                                    .foregroundStyle(SonicTheme.textSecondary.opacity(0.6))
+                            }
+                            Text(fragment)
+                        }
+                        .font(SonicTypography.listSecondary(compact: isCompact))
+                        .foregroundStyle(SonicTheme.textSecondary)
+                        .monospacedDigit()
+                    }
+                }
             }
-            if let totalDurationOverride, totalDurationOverride > 0 {
-                AlbumMetaChip(title: "总时长", value: formatDuration(totalDurationOverride))
-            }
-            if let release = detail.releaseDate, !release.isEmpty {
-                AlbumReleaseDateChip(
-                    releaseDate: release,
-                    originalReleaseDate: detail.originalReleaseDate
-                )
-            }
-            if let genre = detail.genre, !genre.isEmpty {
-                AlbumMetaChip(title: "流派", value: genre)
-            }
-            if let releaseType = detail.releaseType, !releaseType.isEmpty {
-                AlbumMetaChip(title: "类型", value: releaseType.uppercased())
-            }
-            if let discs = detail.totalDiscs {
-                AlbumMetaChip(title: "碟数", value: "\(discs)")
-            }
-            if favoriteTrackCount > 0 {
-                AlbumMetaChip(title: "收藏", value: "\(favoriteTrackCount) 首")
-            }
-            if let company = neodbInfo?.trimmedCompany {
-                AlbumMetaChip(title: "厂牌", value: company)
-            }
-            if let neodbRating = neodbInfo?.formattedRating {
-                AlbumMetaChip(title: "NeoDB", value: neodbRating)
+
+            if hasBadges {
+                FlexibleChipWrap(spacing: 8, lineSpacing: 8) {
+                    if let neodbRating = neodbInfo?.formattedRating {
+                        AlbumMetaChip(title: "NeoDB", value: neodbRating)
+                    } else if isLoadingNeoDB {
+                        AlbumNeoDBLoadingChip(text: neodbInfo != nil ? "拉取评论中" : "加载中")
+                    } else if showNeoDBUnmatchedHint {
+                        AlbumNeoDBUnmatchedChip(onTap: onOpenNeoDBManage)
+                    }
+                    if favoriteTrackCount > 0 {
+                        AlbumMetaChip(title: "收藏", value: "\(favoriteTrackCount) 首")
+                    }
+                }
             }
         }
+        .animation(.easeInOut(duration: 0.2), value: isLoadingNeoDB)
+        .animation(.easeInOut(duration: 0.22), value: showNeoDBUnmatchedHint)
+        .animation(.easeInOut(duration: 0.22), value: neodbInfo?.formattedRating != nil)
     }
 
     private func formatDuration(_ seconds: Int64) -> String {
@@ -1356,6 +1560,57 @@ private struct AlbumHeroSection: View {
             return String(format: "%d:%02d:%02d", hours, minutes, secs)
         }
         return String(format: "%02d:%02d", minutes, secs)
+    }
+}
+
+private struct AlbumReleaseDateInlineFact: View {
+    let releaseDate: String
+    let originalReleaseDate: String?
+    let compact: Bool
+    @State private var isOriginalReleasePopoverPresented = false
+
+    private var trimmedOriginalReleaseDate: String? {
+        originalReleaseDate?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var shouldShowOriginalReleaseHint: Bool {
+        guard let original = trimmedOriginalReleaseDate, !original.isEmpty else {
+            return false
+        }
+        return original != releaseDate.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var originalReleaseHintText: String {
+        guard let original = trimmedOriginalReleaseDate, !original.isEmpty else {
+            return ""
+        }
+        return "原始发行时间：\(original)"
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 5) {
+            Text(releaseDate)
+                .font(SonicTypography.listSecondary(compact: compact))
+                .foregroundStyle(SonicTheme.textSecondary)
+                .monospacedDigit()
+
+            #if os(macOS)
+            if shouldShowOriginalReleaseHint {
+                OriginalReleaseHintButton(
+                    isPresented: $isOriginalReleasePopoverPresented,
+                    helpText: originalReleaseHintText
+                )
+                .popover(isPresented: $isOriginalReleasePopoverPresented, arrowEdge: .top) {
+                    OriginalReleasePopoverContent(
+                        releaseDate: releaseDate,
+                        originalReleaseDate: trimmedOriginalReleaseDate ?? ""
+                    )
+                    .padding(14)
+                    .frame(width: 220)
+                }
+            }
+            #endif
+        }
     }
 }
 
@@ -1460,9 +1715,9 @@ struct AlbumNeoDBIntroCard: View {
             VStack(alignment: .leading, spacing: compact ? 10 : 12) {
                 if let description = info.trimmedDescription {
                     Text(description)
-                        .font(compact ? .subheadline : .body)
-                        .foregroundStyle(.primary)
-                        .lineSpacing(compact ? 5 : 6)
+                        .font(SonicTypography.readingBody(compact: compact))
+                        .foregroundStyle(SonicTheme.textPrimary)
+                        .lineSpacing(SonicTypography.readingLineSpacing(compact: compact))
                         .lineLimit(isExpanded ? nil : collapsedLineLimit)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled)
@@ -1474,7 +1729,7 @@ struct AlbumNeoDBIntroCard: View {
                             }
                         } label: {
                             Text(isExpanded ? "收起简介" : "展开全文")
-                                .font(.caption.weight(.medium))
+                                .font(SonicTypography.metaValue(compact: compact))
                                 .foregroundStyle(SonicTheme.primary)
                         }
                         .buttonStyle(.plain)
@@ -1485,16 +1740,19 @@ struct AlbumNeoDBIntroCard: View {
                     WrappingChipLayout(spacing: 6, lineSpacing: 6) {
                         ForEach(displayTags, id: \.self) { tag in
                             Text(tag)
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 9)
+                                .font(SonicTypography.metaLabel(compact: compact))
+                                .foregroundStyle(SonicTheme.textSecondary)
+                                .padding(.horizontal, 10)
                                 .padding(.vertical, 4)
                                 .background(Color.primary.opacity(0.06), in: Capsule())
                         }
                     }
                 }
 
-                NeoDBSourceFooter(label: "资料来源 · NeoDB", url: info.webURL)
+                NeoDBSourceFooter(
+                    label: info.confirmed ? "资料来源 · NeoDB" : "自动匹配 · NeoDB",
+                    url: info.webURL
+                )
             }
         }
         .accessibilityIdentifier(UIAccessibilityID.albumNeoDBIntroCard)
@@ -1516,18 +1774,18 @@ struct AlbumNeoDBCommentsCard: View {
             VStack(alignment: .leading, spacing: compact ? 10 : 12) {
                 ForEach(visibleComments) { post in
                     if let text = post.trimmedContent {
-                        VStack(alignment: .leading, spacing: 6) {
+                        VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 8) {
                                 Text(post.trimmedAuthor)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.primary)
+                                    .font(SonicTypography.listPrimary(compact: compact))
+                                    .foregroundStyle(SonicTheme.textPrimary)
                                     .lineLimit(1)
 
                                 if let ratingText = post.formattedRating {
                                     Text(ratingText)
-                                        .font(.caption2.weight(.medium))
+                                        .font(SonicTypography.metaLabel(compact: compact))
                                         .foregroundStyle(SonicTheme.primary)
-                                        .padding(.horizontal, 6)
+                                        .padding(.horizontal, 8)
                                         .padding(.vertical, 2)
                                         .background(SonicTheme.primary.opacity(0.12), in: Capsule())
                                 }
@@ -1535,31 +1793,28 @@ struct AlbumNeoDBCommentsCard: View {
                                 Spacer(minLength: 0)
 
                                 if post.favouritesCount > 0 {
-                                    HStack(spacing: 3) {
+                                    HStack(spacing: 4) {
                                         Image(systemName: "hand.thumbsup")
-                                            .font(.caption2)
+                                            .font(SonicTypography.metaLabel(compact: compact))
                                         Text("\(post.favouritesCount)")
-                                            .font(.caption2)
+                                            .font(SonicTypography.metaLabel(compact: compact))
+                                            .monospacedDigit()
                                     }
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(SonicTheme.textSecondary)
                                 }
                             }
 
                             Text(text)
-                                .font(compact ? .footnote : .subheadline)
-                                .foregroundStyle(.primary.opacity(0.9))
-                                .lineSpacing(4)
+                                .font(SonicTypography.readingBody(compact: compact))
+                                .foregroundStyle(SonicTheme.textPrimary.opacity(0.92))
+                                .lineSpacing(compact ? 5 : 6)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .textSelection(.enabled)
                         }
-                        .padding(compact ? 10 : 12)
+                        .padding(compact ? 12 : 14)
                         .background(
-                            Color.primary.opacity(0.04),
+                            Color.primary.opacity(0.035),
                             in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(SonicTheme.glassBorder.opacity(0.45), lineWidth: 1)
                         )
                     }
                 }
@@ -1584,14 +1839,324 @@ private struct NeoDBSourceFooter: View {
                         Text(label)
                         Image(systemName: "arrow.up.right")
                     }
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .font(SonicTypography.metaLabel(compact: true))
+                    .foregroundStyle(SonicTheme.textSecondary)
                 }
                 .buttonStyle(.plain)
             } else {
                 Text(label)
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .font(SonicTypography.metaLabel(compact: true))
+                    .foregroundStyle(SonicTheme.textSecondary)
+            }
+        }
+    }
+}
+
+/// 三端通用的 NeoDB 资料关联、候选搜索与刷新管理弹窗
+struct AlbumNeoDBManageSheet: View {
+    let albumTitle: String
+    let albumArtist: String
+    let neodbContext: AlbumNeoDBContextPreview?
+    let candidates: [AlbumNeoDBCandidate]
+    let isSearching: Bool
+    let isMutating: Bool
+    let errorMessage: String?
+    let onSearch: (String) -> Void
+    let onBind: (String) -> Void
+    let onRefresh: () -> Void
+    let onUnbind: () -> Void
+    let onClose: () -> Void
+
+    @State private var searchQuery: String = ""
+    @State private var manualTarget: String = ""
+
+    private var boundAlbum: AlbumNeoDBInfo? {
+        guard let neodbContext, neodbContext.bound else { return nil }
+        return neodbContext.album
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("关联 NeoDB 中文资料")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(SonicTheme.textPrimary)
+                    Text(albumArtist.isEmpty ? albumTitle : "\(albumArtist) · \(albumTitle)")
+                        .font(.caption)
+                        .foregroundStyle(SonicTheme.textSecondary)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 0)
+
+                Button("关闭", action: onClose)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+            }
+
+            if let errorMessage, !errorMessage.isEmpty {
+                Text(errorMessage)
+                    .font(.caption)
+                    .foregroundStyle(Color.red)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+            }
+
+            if let boundAlbum {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .center, spacing: 8) {
+                        Text(boundAlbum.title ?? albumTitle)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(SonicTheme.textPrimary)
+                            .lineLimit(1)
+
+                        Text(boundAlbum.confirmed ? "已确认" : "自动匹配")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(boundAlbum.confirmed ? SonicTheme.primary : Color.orange)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(
+                                (boundAlbum.confirmed ? SonicTheme.primary : Color.orange).opacity(0.14),
+                                in: Capsule()
+                            )
+
+                        if let ratingText = boundAlbum.formattedRating {
+                            Text(ratingText)
+                                .font(.caption2)
+                                .foregroundStyle(SonicTheme.textSecondary)
+                        }
+
+                        Spacer(minLength: 0)
+
+                        if let webURL = boundAlbum.webURL {
+                            Link(destination: webURL) {
+                                Image(systemName: "arrow.up.right.square")
+                                    .font(.subheadline)
+                                    .foregroundStyle(SonicTheme.textSecondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("在浏览器中打开 NeoDB 原网页")
+                        }
+                    }
+
+                    if let company = boundAlbum.trimmedCompany {
+                        Text("厂牌：\(company)")
+                            .font(.caption)
+                            .foregroundStyle(SonicTheme.textSecondary)
+                            .lineLimit(1)
+                    }
+
+                    if let desc = boundAlbum.trimmedDescription {
+                        Text(desc)
+                            .font(.caption)
+                            .foregroundStyle(SonicTheme.textPrimary.opacity(0.85))
+                            .lineLimit(3)
+                    }
+
+                    HStack(spacing: 10) {
+                        if !boundAlbum.confirmed, !boundAlbum.neodbUUID.isEmpty {
+                            Button {
+                                onBind(boundAlbum.neodbUUID)
+                            } label: {
+                                Label("确认匹配", systemImage: "checkmark.circle.fill")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(isMutating)
+                        }
+
+                        Button(action: onRefresh) {
+                            Label("刷新资料", systemImage: "arrow.clockwise")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(isMutating)
+
+                        Button(role: .destructive, action: onUnbind) {
+                            Label("解除绑定", systemImage: "link.badge.plus")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(isMutating)
+                    }
+                }
+                .padding(14)
+                .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(SonicTheme.glassBorder.opacity(0.55), lineWidth: 1)
+                )
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    TextField("搜索 NeoDB 关键词（默认专辑名与艺人）", text: $searchQuery)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { onSearch(searchQuery) }
+
+                    Button("搜索") {
+                        onSearch(searchQuery)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(isSearching || isMutating)
+                }
+
+                HStack(spacing: 8) {
+                    TextField("或直接粘贴 NeoDB 专辑链接 / UUID", text: $manualTarget)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit {
+                            let target = manualTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !target.isEmpty {
+                                onBind(target)
+                            }
+                        }
+
+                    Button("直接绑定") {
+                        onBind(manualTarget)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(manualTarget.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isMutating)
+                }
+            }
+
+            Divider()
+
+            if isSearching {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("正在检索 NeoDB 候选专辑...")
+                        .font(.caption)
+                        .foregroundStyle(SonicTheme.textSecondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            } else if candidates.isEmpty {
+                VStack(spacing: 6) {
+                    Text(boundAlbum != nil ? "已关联上述 NeoDB 条目" : "暂无候选结果")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(SonicTheme.textPrimary)
+                    Text(boundAlbum != nil
+                        ? "如需改绑其他条目，可在上方输入关键词并点击「搜索」，或直接粘贴 NeoDB 链接绑定。"
+                        : "可尝试调整搜索关键词，或直接粘贴 NeoDB 专辑链接进行绑定。")
+                        .font(.caption)
+                        .foregroundStyle(SonicTheme.textSecondary)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(candidates) { candidate in
+                            let isCurrentBound = boundAlbum?.neodbUUID == candidate.uuid
+                            let isCurrentConfirmed = isCurrentBound && (boundAlbum?.confirmed == true)
+                            HStack(alignment: .top, spacing: 12) {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    HStack(spacing: 6) {
+                                        Text(candidate.displayHeading)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(SonicTheme.textPrimary)
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+
+                                        if isCurrentBound {
+                                            Text(isCurrentConfirmed ? "当前关联" : "当前匹配")
+                                                .font(.caption2.weight(.medium))
+                                                .foregroundStyle(isCurrentConfirmed ? SonicTheme.primary : Color.orange)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(
+                                                    (isCurrentConfirmed ? SonicTheme.primary : Color.orange).opacity(0.14),
+                                                    in: Capsule()
+                                                )
+                                                .fixedSize(horizontal: true, vertical: false)
+                                        }
+
+                                        if let ratingText = candidate.formattedRating {
+                                            Text(ratingText)
+                                                .font(.caption2.weight(.medium))
+                                                .foregroundStyle(SonicTheme.primary)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(SonicTheme.primary.opacity(0.12), in: Capsule())
+                                                .fixedSize(horizontal: true, vertical: false)
+                                        }
+
+                                        Text(candidate.formattedScore)
+                                            .font(.caption2)
+                                            .foregroundStyle(SonicTheme.textSecondary)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.primary.opacity(0.06), in: Capsule())
+                                            .fixedSize(horizontal: true, vertical: false)
+                                    }
+
+                                    if !candidate.matchReasons.isEmpty {
+                                        Text(candidate.matchReasons.joined(separator: " · "))
+                                            .font(.caption2)
+                                            .foregroundStyle(SonicTheme.textSecondary)
+                                            .lineLimit(1)
+                                    }
+
+                                    if let brief = candidate.trimmedBrief {
+                                        Text(brief)
+                                            .font(.caption)
+                                            .foregroundStyle(SonicTheme.textPrimary.opacity(0.82))
+                                            .lineLimit(2)
+                                    }
+                                }
+
+                                Spacer(minLength: 0)
+
+                                HStack(spacing: 6) {
+                                    if let webURL = candidate.webURL {
+                                        Link(destination: webURL) {
+                                            Label("预览", systemImage: "arrow.up.right.square")
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                        .help("在浏览器中打开 NeoDB 原网页预览")
+                                        .accessibilityIdentifier(UIAccessibilityID.albumNeoDBCandidatePreviewLink)
+                                    }
+
+                                    if isCurrentConfirmed {
+                                        Text("已关联")
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(SonicTheme.primary)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 5)
+                                            .background(SonicTheme.primary.opacity(0.12), in: Capsule())
+                                    } else {
+                                        Button(isCurrentBound ? "确认" : "绑定") {
+                                            onBind(candidate.uuid)
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .controlSize(.small)
+                                        .disabled(isMutating)
+                                    }
+                                }
+                                .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .padding(12)
+                            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .stroke(SonicTheme.glassBorder.opacity(0.45), lineWidth: 1)
+                            )
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+        .padding(20)
+        .accessibilityIdentifier(UIAccessibilityID.albumNeoDBManageSheet)
+        .task {
+            // 仅在尚未绑定 NeoDB 时自动发起候选检索；已绑定（含已确认与自动匹配）时避免打开弹窗即无故重查远端接口
+            if boundAlbum == nil && candidates.isEmpty && !isSearching {
+                onSearch("")
             }
         }
     }
@@ -1602,17 +2167,68 @@ struct AlbumMetaChip: View {
     let value: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 6) {
             Text(title)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+                .font(SonicTypography.metaLabel())
+                .foregroundStyle(SonicTheme.textSecondary)
             Text(value)
-                .font(.caption)
+                .font(SonicTypography.metaValue())
+                .foregroundStyle(SonicTheme.textPrimary)
                 .lineLimit(1)
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.vertical, 5)
         .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+struct AlbumNeoDBLoadingChip: View {
+    var text: String = "加载中"
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ProgressView()
+                .controlSize(.mini)
+            Text("NeoDB")
+                .font(SonicTypography.metaLabel())
+                .foregroundStyle(SonicTheme.textSecondary)
+            Text(text)
+                .font(SonicTypography.metaValue())
+                .foregroundStyle(SonicTheme.textSecondary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityIdentifier(UIAccessibilityID.albumNeoDBLoadingChip)
+    }
+}
+
+struct AlbumNeoDBUnmatchedChip: View {
+    var onTap: (() -> Void)? = nil
+
+    var body: some View {
+        Button {
+            onTap?()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "books.vertical")
+                    .font(SonicTypography.metaLabel())
+                    .foregroundStyle(SonicTheme.textSecondary)
+                Text("NeoDB")
+                    .font(SonicTypography.metaLabel())
+                    .foregroundStyle(SonicTheme.textSecondary)
+                Text("未匹配 · 手动关联")
+                    .font(SonicTypography.metaValue())
+                    .foregroundStyle(SonicTheme.primary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(UIAccessibilityID.albumNeoDBUnmatchedChip)
     }
 }
 
@@ -1643,10 +2259,10 @@ private struct AlbumReleaseDateChip: View {
         HStack(alignment: .center, spacing: 6) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("发行日期")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .font(SonicTypography.metaLabel())
+                    .foregroundStyle(SonicTheme.textSecondary)
                 Text(releaseDate)
-                    .font(.caption)
+                    .font(SonicTypography.metaValue())
                     .lineLimit(1)
             }
 
@@ -1720,48 +2336,71 @@ struct AlbumTrackRow: View {
     let track: Track
     var compact: Bool = false
     let isFavorite: Bool
+    var albumArtist: String? = nil
+    @State private var isHovered = false
+    @Environment(\.sonicPerformanceModeEnabled) private var performanceModeEnabled
+
+    private var shouldShowArtistSubtitle: Bool {
+        let trimmedTrackArtist = track.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedTrackArtist.isEmpty else { return false }
+        guard let albumArtist else { return true }
+        let trimmedAlbumArtist = albumArtist.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedAlbumArtist.isEmpty else { return true }
+        return trimmedTrackArtist.caseInsensitiveCompare(trimmedAlbumArtist) != .orderedSame
+    }
 
     var body: some View {
-        HStack(spacing: compact ? 10 : 12) {
+        let hoverEnabled = !performanceModeEnabled
+
+        HStack(spacing: compact ? 10 : 14) {
             Text(trackNumber)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(SonicTypography.metaValue(compact: compact))
+                .monospacedDigit()
+                .foregroundStyle(SonicTheme.textSecondary)
                 .frame(width: compact ? 24 : 28, alignment: .leading)
 
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(track.track)
-                        .font(compact ? .subheadline : .body)
+                        .font(SonicTypography.listPrimary(compact: compact))
+                        .foregroundStyle(SonicTheme.textPrimary)
                         .lineLimit(1)
                     if track.hasInsight {
                         TrackInsightIndicatorDot(compact: compact)
                     }
                 }
-                Text(track.artist)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                if shouldShowArtistSubtitle {
+                    Text(track.artist)
+                        .font(SonicTypography.listSecondary(compact: compact))
+                        .foregroundStyle(SonicTheme.textSecondary)
+                        .lineLimit(1)
+                }
             }
 
-            Spacer()
+            Spacer(minLength: 12)
 
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 Text(formatDuration(track.duration))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(SonicTypography.metaValue(compact: compact))
+                    .monospacedDigit()
+                    .foregroundStyle(SonicTheme.textSecondary)
 
                 TrackFavoriteBadge(isFavorite: isFavorite)
             }
         }
-        .padding(compact ? 10 : 12)
+        .padding(.horizontal, compact ? 8 : 10)
+        .padding(.vertical, compact ? 10 : 11)
+        .contentShape(Rectangle())
         .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(SonicTheme.card)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(isHovered && hoverEnabled ? Color.primary.opacity(0.055) : Color.clear)
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(SonicTheme.glassBorder.opacity(0.7), lineWidth: 1)
-        )
+        .onHover { hovering in
+            guard hoverEnabled else { return }
+            withAnimation(.easeInOut(duration: 0.12)) {
+                isHovered = hovering
+            }
+        }
         .contextMenu {
             Button {
                 #if os(macOS)
@@ -1801,5 +2440,23 @@ struct AlbumTrackRow: View {
         let minutes = totalSeconds / 60
         let seconds = totalSeconds % 60
         return String(format: "%02d:%02d", minutes, seconds)
+    }
+}
+
+/// 评论区独立加载占位卡，避免远端短评拉取阻塞顶部评分与本地已落库专辑简介的渲染
+struct AlbumNeoDBCommentsLoadingCard: View {
+    let compact: Bool
+
+    var body: some View {
+        DetailSectionCard(title: "乐迷短评", compact: compact) {
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("正在从 NeoDB 加载社区短评...")
+                    .font(SonicTypography.readingBody(compact: compact))
+                    .foregroundStyle(SonicTheme.textSecondary)
+            }
+            .padding(.vertical, 4)
+        }
     }
 }

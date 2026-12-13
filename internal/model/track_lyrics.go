@@ -34,8 +34,27 @@ func (TrackLyrics) TableName() string {
 	return "track_lyrics"
 }
 
+// normalizeTrackLyricsLookup 统一规范化歌词查询三元组（剥离专辑后缀并做繁简/标点规整）。
+func normalizeTrackLyricsLookup(lookup TrackLyricsLookup) TrackLyricsLookup {
+	lookup.Artist = normalizeTrackStorageText(lookup.Artist)
+	lookup.Album, _ = normalizeAlbumTitleForStorage(lookup.Album)
+	lookup.Track = normalizeTrackStorageText(lookup.Track)
+	return lookup
+}
+
+// normalizeTrackLyricsForStorage 在歌词落库前统一规范化艺术家、专辑（含剥离发行后缀）与曲目字段。
+func normalizeTrackLyricsForStorage(lyrics *TrackLyrics) {
+	if lyrics == nil {
+		return
+	}
+	lyrics.Artist = normalizeTrackStorageText(lyrics.Artist)
+	lyrics.Album, _ = normalizeAlbumTitleForStorage(lyrics.Album)
+	lyrics.Track = normalizeTrackStorageText(lyrics.Track)
+}
+
 // GetTrackLyricsByLookup 查询歌词，优先按 track_id 命中
 func GetTrackLyricsByLookup(ctx context.Context, lookup TrackLyricsLookup) (*TrackLyrics, error) {
+	lookup = normalizeTrackLyricsLookup(lookup)
 	var lyrics TrackLyrics
 	db := GetDB().WithContext(ctx)
 	var err error
@@ -64,16 +83,19 @@ func GetTrackLyrics(ctx context.Context, artist, album, track string) (*TrackLyr
 
 // CreateTrackLyrics 创建歌词记录
 func CreateTrackLyrics(ctx context.Context, lyrics *TrackLyrics) error {
+	normalizeTrackLyricsForStorage(lyrics)
 	return GetDB().WithContext(ctx).Create(lyrics).Error
 }
 
 // UpdateTrackLyrics 更新歌词
 func UpdateTrackLyrics(ctx context.Context, lyrics *TrackLyrics) error {
+	normalizeTrackLyricsForStorage(lyrics)
 	return GetDB().WithContext(ctx).Save(lyrics).Error
 }
 
 // GetOrCreateTrackLyrics 获取或创建歌词记录(用于并发安全的获取)
 func GetOrCreateTrackLyrics(ctx context.Context, lyrics *TrackLyrics) (*TrackLyrics, error) {
+	normalizeTrackLyricsForStorage(lyrics)
 	existing, err := GetTrackLyricsByLookup(
 		ctx,
 		TrackLyricsLookup{

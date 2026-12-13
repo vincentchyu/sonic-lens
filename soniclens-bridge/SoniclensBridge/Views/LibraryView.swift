@@ -7,7 +7,7 @@ struct LibraryView: View {
 
     var body: some View {
         ZStack {
-            ScrollView {
+            ViewportScrollView { _ in
                 VStack(alignment: .leading, spacing: 24) {
                     LibraryHeroPanel(viewModel: viewModel)
 
@@ -369,11 +369,11 @@ struct AlbumGridCard: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 Text(album.displayName)
-                    .font(.headline)
+                    .font(SonicTypography.cardTitle())
                     .foregroundStyle(SonicTheme.textPrimary)
                     .lineLimit(2)
                 Text(album.artist)
-                    .font(.subheadline)
+                    .font(SonicTypography.listSecondary())
                     .foregroundStyle(SonicTheme.textSecondary)
                     .lineLimit(1)
 
@@ -407,10 +407,11 @@ private struct LibraryMetaLabel: View {
     var body: some View {
         HStack(spacing: 4) {
             Text(title)
-                .font(.caption2)
+                .font(SonicTypography.metaLabel())
                 .foregroundStyle(SonicTheme.textSecondary)
             Text(value)
-                .font(.caption)
+                .font(SonicTypography.metaValue())
+                .monospacedDigit()
                 .foregroundStyle(SonicTheme.textPrimary)
                 .lineLimit(1)
         }
@@ -461,11 +462,12 @@ struct TrackListView: View {
     var body: some View {
         let nowPlaying = playbackStore.nowPlaying
         let favoriteKeys = favoriteStore.favoriteKeys
-        let effectiveWidth = measuredWidth > 0 ? measuredWidth : (prefersCompactLayout ? 390 : 880)
-        let columns = TrackColumnLayout(totalWidth: effectiveWidth - 40)
-        let usesCompactRows = prefersCompactLayout || effectiveWidth < 560
 
-        ScrollView {
+        ViewportScrollView { viewportWidth in
+            let effectiveWidth = viewportWidth > 0 ? viewportWidth : (prefersCompactLayout ? 390 : 880)
+            let columns = TrackColumnLayout(totalWidth: effectiveWidth - 40)
+            let usesCompactRows = prefersCompactLayout || effectiveWidth < 560
+
             VStack(alignment: .leading, spacing: 16) {
                 if showsInlineControls {
                     LibraryCollectionHeader(
@@ -501,11 +503,7 @@ struct TrackListView: View {
                         title: emptyTitle,
                         subtitle: emptySubtitle
                     )
-                } else {
-                    if !usesCompactRows {
-                        TrackHeaderRow(columns: columns)
-                    }
-
+                } else if usesCompactRows {
                     LazyVStack(spacing: 8) {
                         ForEach(Array(viewModel.tracks.enumerated()), id: \.element.id) { index, track in
                             let isFavorite = track.isFavorited || favoriteKeys.contains(
@@ -517,48 +515,24 @@ struct TrackListView: View {
                                     discNumber: track.discNumber
                                 )
                             )
-                            Group {
-                                if usesCompactRows {
-                                    CompactTrackRowView(
-                                        track: track,
-                                        isNowPlaying: nowPlaying?.track == track.track &&
-                                            nowPlaying?.artist == track.artist &&
-                                            nowPlaying?.album == track.album,
-                                        isFavorite: isFavorite,
-                                        onFavorite: {
-                                            Task {
-                                                await store.toggleFavorite(
-                                                    artist: track.artist,
-                                                    album: track.album,
-                                                    track: track.track,
-                                                    trackNumber: track.trackNumber,
-                                                    discNumber: track.discNumber
-                                                )
-                                            }
-                                        }
-                                    )
-                                } else {
-                                    TrackRowView(
-                                        track: track,
-                                        columns: columns,
-                                        isNowPlaying: nowPlaying?.track == track.track &&
-                                            nowPlaying?.artist == track.artist &&
-                                            nowPlaying?.album == track.album,
-                                        isFavorite: isFavorite,
-                                        onFavorite: {
-                                            Task {
-                                                await store.toggleFavorite(
-                                                    artist: track.artist,
-                                                    album: track.album,
-                                                    track: track.track,
-                                                    trackNumber: track.trackNumber,
-                                                    discNumber: track.discNumber
-                                                )
-                                            }
-                                        }
-                                    )
+                            CompactTrackRowView(
+                                track: track,
+                                isNowPlaying: nowPlaying?.track == track.track &&
+                                    nowPlaying?.artist == track.artist &&
+                                    nowPlaying?.album == track.album,
+                                isFavorite: isFavorite,
+                                onFavorite: {
+                                    Task {
+                                        await store.toggleFavorite(
+                                            artist: track.artist,
+                                            album: track.album,
+                                            track: track.track,
+                                            trackNumber: track.trackNumber,
+                                            discNumber: track.discNumber
+                                        )
+                                    }
                                 }
-                            }
+                            )
                             .contentShape(Rectangle())
                             .onTapGesture {
                                 #if os(macOS)
@@ -581,6 +555,74 @@ struct TrackListView: View {
                         }
                     }
                     .accessibilityIdentifier(UIAccessibilityID.tracksList)
+                } else {
+                    VStack(spacing: 0) {
+                        TrackHeaderRow(columns: columns)
+
+                        Divider()
+                            .opacity(0.45)
+
+                        LazyVStack(spacing: 0) {
+                            ForEach(Array(viewModel.tracks.enumerated()), id: \.element.id) { index, track in
+                                let isFavorite = track.isFavorited || favoriteKeys.contains(
+                                    favoriteKey(
+                                        artist: track.artist,
+                                        album: track.album,
+                                        track: track.track,
+                                        trackNumber: track.trackNumber,
+                                        discNumber: track.discNumber
+                                    )
+                                )
+                                TrackRowView(
+                                    track: track,
+                                    columns: columns,
+                                    isNowPlaying: nowPlaying?.track == track.track &&
+                                        nowPlaying?.artist == track.artist &&
+                                        nowPlaying?.album == track.album,
+                                    isFavorite: isFavorite,
+                                    onFavorite: {
+                                        Task {
+                                            await store.toggleFavorite(
+                                                artist: track.artist,
+                                                album: track.album,
+                                                track: track.track,
+                                                trackNumber: track.trackNumber,
+                                                discNumber: track.discNumber
+                                            )
+                                        }
+                                    }
+                                )
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    #if os(macOS)
+                                    navigationCoordinator.push(.trackDetail(track: track))
+                                    #else
+                                    selectedTrack = track
+                                    #endif
+                                }
+                                .onAppear {
+                                    if viewModel.shouldLoadMoreTracks(at: index) {
+                                        Task {
+                                            await viewModel.loadMoreTracks(
+                                                sort: selectedSort,
+                                                filter: selectedFilter,
+                                                query: committedQuery
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if index < viewModel.tracks.count - 1 {
+                                    Divider()
+                                        .opacity(0.32)
+                                        .padding(.horizontal, 12)
+                                }
+                            }
+                        }
+                        .accessibilityIdentifier(UIAccessibilityID.tracksList)
+                    }
+                    .padding(.vertical, 4)
+                    .glassCard(cornerRadius: 14, isSimplified: true)
                 }
             }
             .padding(.horizontal, 20)
@@ -588,11 +630,6 @@ struct TrackListView: View {
             .padding(.bottom, 108)
         }
         .accessibilityIdentifier(UIAccessibilityID.tracksScrollView)
-        .measureDebouncedWidth(delayMs: 100, threshold: 4) { width, _ in
-            if abs(width - measuredWidth) >= 1 {
-                measuredWidth = width
-            }
-        }
         .task(id: "\(selectedSort.rawValue)|\(selectedFilter.rawValue)|\(committedQuery)") {
             await viewModel.reloadTracks(sort: selectedSort, filter: selectedFilter, query: committedQuery)
         }
@@ -734,7 +771,8 @@ private struct TrackColumnLayout {
 
     init(totalWidth: CGFloat) {
         let availableWidth = max(totalWidth, 320)
-        let flexibleWidth = max(availableWidth - numberWidth - durationWidth - actionWidth - 88, 180)
+        // TrackRowView 内共 5 个 spacing(16)=80 + 左右 padding(16)*2=32 + Spacer(minLength:12)=12，预留 132pt 确保行总宽绝不溢出容器
+        let flexibleWidth = max(availableWidth - numberWidth - durationWidth - actionWidth - 132, 120)
         trackWidth = flexibleWidth * 0.42
         artistWidth = flexibleWidth * 0.24
         albumWidth = flexibleWidth * 0.34
@@ -747,30 +785,29 @@ private struct TrackHeaderRow: View {
     var body: some View {
         HStack(spacing: 16) {
             Text("#")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(SonicTypography.metaLabel())
+                .foregroundStyle(SonicTheme.textSecondary)
                 .frame(width: columns.numberWidth, alignment: .leading)
             Text("曲目")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(SonicTypography.metaLabel())
+                .foregroundStyle(SonicTheme.textSecondary)
                 .frame(width: columns.trackWidth, alignment: .leading)
             Text("艺术家")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(SonicTypography.metaLabel())
+                .foregroundStyle(SonicTheme.textSecondary)
                 .frame(width: columns.artistWidth, alignment: .leading)
             Text("专辑")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(SonicTypography.metaLabel())
+                .foregroundStyle(SonicTheme.textSecondary)
                 .frame(width: columns.albumWidth, alignment: .leading)
             Spacer()
             Text("时长")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(SonicTypography.metaLabel())
+                .foregroundStyle(SonicTheme.textSecondary)
                 .frame(width: columns.durationWidth, alignment: .trailing)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .glassCard(cornerRadius: 14, isSimplified: true)
+        .padding(.vertical, 10)
     }
 }
 
@@ -785,19 +822,21 @@ private struct TrackRowView: View {
 
     var body: some View {
         let hoverEnabled = !performanceModeEnabled
-        let rowFill = isNowPlaying ? Color.accentColor.opacity(0.08) :
-            (isHovered && hoverEnabled ? Color.primary.opacity(0.045) : SonicTheme.card.opacity(performanceModeEnabled ? 0.64 : 0.55))
+        let rowFill = isNowPlaying ? Color.accentColor.opacity(0.10) :
+            (isHovered && hoverEnabled ? Color.primary.opacity(0.05) : Color.clear)
 
         HStack(spacing: 16) {
             Text(trackNumber)
-                .font(.caption)
-                .foregroundStyle(isNowPlaying ? Color.accentColor : Color.secondary)
+                .font(SonicTypography.metaValue())
+                .monospacedDigit()
+                .foregroundStyle(isNowPlaying ? Color.accentColor : SonicTheme.textSecondary)
                 .frame(width: columns.numberWidth, alignment: .leading)
 
             HStack(spacing: 6) {
                 Text(track.track)
-                    .font(.body)
-                    .fontWeight(isNowPlaying ? .semibold : .regular)
+                    .font(SonicTypography.listPrimary())
+                    .fontWeight(isNowPlaying ? .semibold : .medium)
+                    .foregroundStyle(isNowPlaying ? Color.accentColor : SonicTheme.textPrimary)
                     .lineLimit(1)
                 if track.hasInsight {
                     TrackInsightIndicatorDot()
@@ -806,13 +845,13 @@ private struct TrackRowView: View {
             .frame(width: columns.trackWidth, alignment: .leading)
 
             Text(track.artist)
-                .font(.body)
+                .font(SonicTypography.listSecondary())
                 .foregroundStyle(isNowPlaying ? SonicTheme.textPrimary : SonicTheme.textSecondary)
                 .lineLimit(1)
                 .frame(width: columns.artistWidth, alignment: .leading)
 
             Text(track.album)
-                .font(.body)
+                .font(SonicTypography.listSecondary())
                 .foregroundStyle(SonicTheme.textSecondary)
                 .lineLimit(1)
                 .frame(width: columns.albumWidth, alignment: .leading)
@@ -820,8 +859,9 @@ private struct TrackRowView: View {
             Spacer(minLength: 12)
 
             Text(formatDuration(track.duration))
-                .font(.caption)
-                .foregroundStyle(isNowPlaying ? Color.accentColor : Color.secondary)
+                .font(SonicTypography.metaValue())
+                .monospacedDigit()
+                .foregroundStyle(isNowPlaying ? Color.accentColor : SonicTheme.textSecondary)
                 .frame(width: columns.durationWidth, alignment: .trailing)
 
             TrackRowActions(
@@ -830,14 +870,11 @@ private struct TrackRowView: View {
             )
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.vertical, 11)
         .background(
-            RoundedRectangle(cornerRadius: 14)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(rowFill)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .stroke(Color.white.opacity(isHovered || isNowPlaying ? 0.16 : 0.08), lineWidth: 1)
+                .padding(.horizontal, 4)
         )
         .onHover { hovering in
             guard hoverEnabled else { return }
@@ -891,7 +928,8 @@ struct CompactTrackRowView: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Text(track.track)
-                        .font(.body.weight(isNowPlaying ? .semibold : .regular))
+                        .font(SonicTypography.listPrimary(compact: true))
+                        .fontWeight(isNowPlaying ? .semibold : .medium)
                         .foregroundStyle(isNowPlaying ? Color.accentColor : SonicTheme.textPrimary)
                         .lineLimit(1)
                     if track.hasInsight {
@@ -900,7 +938,7 @@ struct CompactTrackRowView: View {
                 }
 
                 Text("\(track.artist) · \(track.album)")
-                    .font(.subheadline)
+                    .font(SonicTypography.listSecondary(compact: true))
                     .foregroundStyle(SonicTheme.textSecondary)
                     .lineLimit(1)
 
@@ -913,8 +951,9 @@ struct CompactTrackRowView: View {
                     }
                     Text(formatDuration(track.duration))
                 }
-                .font(.caption)
-                .foregroundStyle(isNowPlaying ? Color.accentColor : Color.secondary)
+                .font(SonicTypography.metaLabel(compact: true))
+                .monospacedDigit()
+                .foregroundStyle(isNowPlaying ? Color.accentColor : SonicTheme.textSecondary)
             }
 
             Spacer(minLength: 10)
@@ -925,14 +964,10 @@ struct CompactTrackRowView: View {
             )
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 14)
+        .padding(.vertical, 13)
         .background(
             RoundedRectangle(cornerRadius: 16)
                 .fill(rowFill)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16)
-                .stroke(Color.white.opacity(isHovered || isNowPlaying ? 0.16 : 0.08), lineWidth: 1)
         )
         .onHover { hovering in
             guard hoverEnabled else { return }

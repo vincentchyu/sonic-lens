@@ -43,4 +43,8 @@ enum UIAccessibilityID {
     static let insightJobStepList = "insightJob.stepList"
     static let albumNeoDBIntroCard = "album.neodb.introCard"
     static let albumNeoDBCommentsCard = "album.neodb.commentsCard"
+    static let albumNeoDBManageSheet = "album.neodb.manageSheet"
+    static let albumNeoDBLoadingChip = "album.neodb.loadingChip"
+    static let albumNeoDBUnmatchedChip = "album.neodb.unmatchedChip"
+    static let albumNeoDBCandidatePreviewLink = "album.neodb.candidate.previewLink"
 }

@@ -23,12 +23,15 @@ import (
 )
 
 const (
-	defaultCommentLimit = 12
-	maxCommentLimit     = 30
-	defaultReviewLimit  = 5
-	maxReviewLimit      = 15
-	postsCacheTTL       = 6 * time.Hour
-	neodbWebBaseURL     = "https://neodb.social"
+	defaultCommentLimit  = 12
+	maxCommentLimit      = 30
+	defaultReviewLimit   = 5
+	maxReviewLimit       = 15
+	postsCacheTTL        = 6 * time.Hour
+	noMatchCacheTTL      = 24 * time.Hour
+	autoMatchMinScore    = 85.0
+	autoMatchMinScoreGap = 12.0
+	neodbWebBaseURL      = "https://neodb.social"
 )
 
 var (
@@ -115,6 +118,7 @@ type Service interface {
 	RefreshAlbum(ctx context.Context, albumID int64) (*AlbumNeoDBView, error)
 	UnbindAlbum(ctx context.Context, albumID int64) error
 	BuildContextPreview(ctx context.Context, albumID int64, commentLimit, reviewLimit int) (*ContextPreview, error)
+	BuildContextPreviewWithAutoMatch(ctx context.Context, albumID int64, commentLimit, reviewLimit int, autoMatch bool) (*ContextPreview, error)
 }
 
 // postsCacheStore 抽象 NeoDB 评论缓存读写，便于生产接 Redis、单测注入内存缓存。
@@ -221,20 +225,29 @@ func (s *serviceImpl) SearchCandidates(
 		return nil, err
 	}
 
+	return s.searchCandidatesForAlbum(ctx, album, customQuery)
+}
+
+func (s *serviceImpl) searchCandidatesForAlbum(
+	ctx context.Context,
+	album *model.Album,
+	customQuery string,
+) ([]CandidateView, error) {
 	queries := buildSearchQueries(album, customQuery)
 	seen := make(map[string]neodbsdk.Item)
+	var lastErr error
+	succeeded := false
 	for _, q := range queries {
 		resp, searchErr := s.remote.Search(ctx, neodbsdk.SearchParams{
 			Query:    q,
 			Category: neodbsdk.CategoryMusic,
 		})
 		if searchErr != nil {
-			log.Warn(ctx, "NeoDB 搜索候选失败", zap.Int64("album_id", albumID), zap.String("query", q), zap.Error(searchErr))
-			if len(seen) == 0 && len(queries) == 1 {
-				return nil, searchErr
-			}
+			lastErr = searchErr
+			log.Warn(ctx, "NeoDB 搜索候选失败", zap.Int64("album_id", album.ID), zap.String("query", q), zap.Error(searchErr))
 			continue
 		}
+		succeeded = true
 		for _, item := range resp.Data {
 			if item.UUID == "" {
 				continue
@@ -243,6 +256,9 @@ func (s *serviceImpl) SearchCandidates(
 				seen[item.UUID] = item
 			}
 		}
+	}
+	if !succeeded && lastErr != nil {
+		return nil, lastErr
 	}
 
 	candidates := make([]CandidateView, 0, len(seen))
@@ -287,7 +303,9 @@ func (s *serviceImpl) BindAlbum(
 		s.invalidatePostsCache(ctx, existing.NeoDBUUID)
 	}
 	s.invalidatePostsCache(ctx, uuid)
-	return s.fetchAndUpsertAlbum(ctx, albumID, uuid, confirmed)
+	s.invalidateNoMatchCache(ctx, albumID)
+	_, view, err := s.fetchAndUpsertAlbum(ctx, albumID, uuid, confirmed)
+	return view, err
 }
 
 // RefreshAlbum 刷新已绑定专辑的 NeoDB 元数据快照，保持既有确认标记。
@@ -304,7 +322,9 @@ func (s *serviceImpl) RefreshAlbum(ctx context.Context, albumID int64) (*AlbumNe
 		return nil, err
 	}
 	s.invalidatePostsCache(ctx, existing.NeoDBUUID)
-	return s.fetchAndUpsertAlbum(ctx, albumID, existing.NeoDBUUID, existing.Confirmed)
+	s.invalidateNoMatchCache(ctx, albumID)
+	_, view, err := s.fetchAndUpsertAlbum(ctx, albumID, existing.NeoDBUUID, existing.Confirmed)
+	return view, err
 }
 
 // UnbindAlbum 解除指定专辑与 NeoDB 条目的绑定关系。
@@ -315,6 +335,7 @@ func (s *serviceImpl) UnbindAlbum(ctx context.Context, albumID int64) error {
 	if existing, err := model.GetAlbumNeoDBByAlbumID(ctx, albumID); err == nil && existing != nil && existing.NeoDBUUID != "" {
 		s.invalidatePostsCache(ctx, existing.NeoDBUUID)
 	}
+	s.invalidateNoMatchCache(ctx, albumID)
 	return model.DeleteAlbumNeoDBByAlbumID(ctx, albumID)
 }
 
@@ -326,6 +347,17 @@ func (s *serviceImpl) BuildContextPreview(
 	commentLimit int,
 	reviewLimit int,
 ) (*ContextPreview, error) {
+	return s.BuildContextPreviewWithAutoMatch(ctx, albumID, commentLimit, reviewLimit, false)
+}
+
+// BuildContextPreviewWithAutoMatch 在未绑定且 autoMatch=true 时尝试高置信度自动匹配并落库，低置信或歧义写入 24h 负缓存。
+func (s *serviceImpl) BuildContextPreviewWithAutoMatch(
+	ctx context.Context,
+	albumID int64,
+	commentLimit int,
+	reviewLimit int,
+	autoMatch bool,
+) (*ContextPreview, error) {
 	if albumID <= 0 {
 		return nil, ErrInvalidAlbumID
 	}
@@ -335,7 +367,15 @@ func (s *serviceImpl) BuildContextPreview(
 
 	record, err := model.GetAlbumNeoDBByAlbumID(ctx, albumID)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+		if autoMatch {
+			if matched, ok := s.tryAutoBindAlbum(ctx, albumID); ok && matched != nil {
+				record = matched
+			}
+		}
+		if record == nil {
 			return &ContextPreview{
 				AlbumID:  albumID,
 				Bound:    false,
@@ -343,7 +383,6 @@ func (s *serviceImpl) BuildContextPreview(
 				Reviews:  []PostContextItem{},
 			}, nil
 		}
-		return nil, err
 	}
 
 	view := toAlbumNeoDBView(record)
@@ -377,22 +416,84 @@ func (s *serviceImpl) BuildContextPreview(
 	}, nil
 }
 
+func (s *serviceImpl) tryAutoBindAlbum(ctx context.Context, albumID int64) (*model.AlbumNeoDB, bool) {
+	noMatchKey := noMatchCacheKey(albumID)
+	if s.postsCache != nil {
+		if _, hit := s.postsCache.Get(ctx, noMatchKey); hit {
+			return nil, false
+		}
+	}
+
+	album, err := model.GetAlbum(ctx, albumID)
+	if err != nil || album == nil {
+		return nil, false
+	}
+
+	candidates, err := s.searchCandidatesForAlbum(ctx, album, "")
+	if err != nil {
+		// 网络异常或限流时不写入负缓存，等待下次重试
+		return nil, false
+	}
+
+	if !isHighConfidenceCandidate(album, candidates) {
+		if s.postsCache != nil {
+			s.postsCache.Set(ctx, noMatchKey, "1", noMatchCacheTTL)
+		}
+		return nil, false
+	}
+
+	top := candidates[0]
+	record, _, bindErr := s.fetchAndUpsertAlbum(ctx, albumID, top.UUID, false)
+	if bindErr != nil {
+		log.Warn(ctx, "高置信自动绑定 NeoDB 专辑失败", zap.Int64("album_id", albumID), zap.String("uuid", top.UUID), zap.Error(bindErr))
+		return nil, false
+	}
+	return record, true
+}
+
+func isHighConfidenceCandidate(album *model.Album, candidates []CandidateView) bool {
+	if len(candidates) == 0 || album == nil {
+		return false
+	}
+	top := candidates[0]
+	if top.Score < autoMatchMinScore {
+		return false
+	}
+	if !slices.Contains(top.MatchReasons, "标题精确匹配") {
+		return false
+	}
+	if strings.TrimSpace(album.Artist) != "" && !slices.Contains(top.MatchReasons, "艺人命中") {
+		return false
+	}
+	if slices.Contains(top.MatchReasons, "疑似致敬/翻唱衍生条目") {
+		return false
+	}
+	hasQualitySignal := top.RatingCount >= 3 || (top.RatingCount >= 1 && slices.Contains(top.MatchReasons, "含详细中文介绍"))
+	if !hasQualitySignal {
+		return false
+	}
+	if len(candidates) > 1 && top.Score-candidates[1].Score < autoMatchMinScoreGap {
+		return false
+	}
+	return true
+}
+
 func (s *serviceImpl) fetchAndUpsertAlbum(
 	ctx context.Context,
 	albumID int64,
 	uuid string,
 	confirmed bool,
-) (*AlbumNeoDBView, error) {
+) (*model.AlbumNeoDB, *AlbumNeoDBView, error) {
 	remoteAlbum, err := s.remote.GetAlbum(ctx, uuid)
 	if err != nil {
-		return nil, fmt.Errorf("拉取 NeoDB 专辑详情失败: %w", err)
+		return nil, nil, fmt.Errorf("拉取 NeoDB 专辑详情失败: %w", err)
 	}
 
 	record := buildAlbumNeoDBModel(albumID, remoteAlbum, confirmed, time.Now())
 	if err := model.UpsertAlbumNeoDB(ctx, record); err != nil {
-		return nil, fmt.Errorf("保存 NeoDB 专辑绑定失败: %w", err)
+		return nil, nil, fmt.Errorf("保存 NeoDB 专辑绑定失败: %w", err)
 	}
-	return toAlbumNeoDBView(record), nil
+	return record, toAlbumNeoDBView(record), nil
 }
 
 func (s *serviceImpl) fetchFilteredPosts(
@@ -481,6 +582,17 @@ func (s *serviceImpl) fetchFilteredPosts(
 	}
 
 	return slicePostsByLimit(items, limit), filteredCount, nil
+}
+
+func (s *serviceImpl) invalidateNoMatchCache(ctx context.Context, albumID int64) {
+	if s.postsCache == nil || albumID <= 0 {
+		return
+	}
+	s.postsCache.Delete(ctx, noMatchCacheKey(albumID))
+}
+
+func noMatchCacheKey(albumID int64) string {
+	return fmt.Sprintf("neodb:nomatch:%d", albumID)
 }
 
 func (s *serviceImpl) invalidatePostsCache(ctx context.Context, uuid string) {

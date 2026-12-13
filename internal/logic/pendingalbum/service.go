@@ -828,9 +828,10 @@ func (s *serviceImpl) resolveMusicBrainzMaterial(
 			ReleaseType:         finalReleaseType,
 		},
 		CoverEnsureInput: artworklogic.EnsureAlbumCoverInput{
-			AlbumArtist: detail.WorkItem.AlbumArtist,
-			Artist:      detail.WorkItem.Artist,
-			Album:       cleanedAlbum,
+			AlbumArtist:   detail.WorkItem.AlbumArtist,
+			Artist:        detail.WorkItem.Artist,
+			Album:         cleanedAlbum,
+			AlbumSubtitle: detail.WorkItem.AlbumSubtitle,
 		},
 	}
 
@@ -1050,11 +1051,12 @@ func (s *serviceImpl) resolveManualMaterial(
 		TrackDrafts: trackDrafts,
 		ReleaseMB:   releaseMB,
 		CoverEnsureInput: artworklogic.EnsureAlbumCoverInput{
-			AlbumArtist:  albumArtist,
-			Artist:       strings.TrimSpace(input.ManualAlbum.DisplayArtist),
-			Album:        albumName,
-			CoverArtURL:  strings.TrimSpace(input.ManualAlbum.CoverArtURL),
-			CoverArtMime: "",
+			AlbumArtist:   albumArtist,
+			Artist:        strings.TrimSpace(input.ManualAlbum.DisplayArtist),
+			Album:         albumName,
+			AlbumSubtitle: candidateSubtitle,
+			CoverArtURL:   strings.TrimSpace(input.ManualAlbum.CoverArtURL),
+			CoverArtMime:  "",
 		},
 	}, nil
 }
@@ -1451,6 +1453,9 @@ func ensurePendingAlbumCover(
 	}
 	if strings.TrimSpace(input.Album) == "" && detail != nil && detail.WorkItem != nil {
 		input.Album = detail.WorkItem.Album
+	}
+	if strings.TrimSpace(input.AlbumSubtitle) == "" && detail != nil && detail.WorkItem != nil {
+		input.AlbumSubtitle = detail.WorkItem.AlbumSubtitle
 	}
 	return artworklogic.EnsureAlbumCover(ctx, input)
 }

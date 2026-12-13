@@ -513,6 +513,78 @@ final class NowPlayingLyricsSnapshotTests: XCTestCase {
         assertValidPNG(at: ultrawideTripleURL)
     }
 
+    func testRenderCompact900x700StageSnapshots() throws {
+        let trackJSON = """
+        {
+          "artist": "Pink Floyd",
+          "album": "The Wall",
+          "title": "Mother",
+          "duration": 334,
+          "position": 47,
+          "position_ms": 47000,
+          "genre": "Rock",
+          "track_number": 6,
+          "disc_number": 1,
+          "apple_music": true,
+          "lastfm": true,
+          "favorite_state": "favorited"
+        }
+        """
+        let insightJSON = """
+        {
+          "id": 9101,
+          "artist": "Pink Floyd",
+          "album": "The Wall",
+          "track": "Mother",
+          "analysis_summary": "《Mother》是 Pink Floyd 最具心理深度的杰作之一。它不仅是一首关于母爱的悲歌，更是一次对过度保护如何摧毁个体独立性的深刻批判。亮点在于：1. 极其精妙的对话式作词，展现了母子间扭曲的权力动力学；2. 大卫·吉尔摩那段被公认为史上最伟大的吉他独奏之一，在情感上补足了文字无法言说的哀恸；3. 深刻的主题立意，将个人成长与宏大的政治隐喻（筑墙）完美结合。",
+          "lyrics_translation": "<original>Mother do you think they'll drop the bomb?</original><translation>妈妈，你觉得他们会投下炸弹吗？</translation><explain>开篇以孩童般的不安发问切入，映射冷战焦虑与家庭保护伞的窒息感。</explain>",
+          "analysis_by_section": {
+            "literary_analysis": "通篇以母子对话推进，从家庭庇护逐步转向政治监控与自我囚禁。"
+          },
+          "llm_provider": "gemini:models/gemini-2.5-pro-preview-06-05",
+          "created_at": "2026-12-08T05:24:29+08:00",
+          "total_score": 95
+        }
+        """
+        let sampleTrack = try JSONDecoder().decode(NowPlaying.self, from: Data(trackJSON.utf8))
+        let longProviderInsight = try JSONDecoder().decode(Insight.self, from: Data(insightJSON.utf8))
+        let secondaryInsight = try sampleFluidStageSecondaryInsight()
+        let lines = sampleBilingualLyrics()
+
+        let compact900LyricsURL = try renderFluidStageSnapshot(
+            named: "now_playing_macos_compact_900x700_lyrics.png",
+            size: CGSize(width: 900, height: 700),
+            isWindowFullscreen: false,
+            nowPlaying: sampleTrack,
+            lines: lines,
+            highlightedIndex: 2,
+            insights: [longProviderInsight, secondaryInsight],
+            selectedTab: .lyrics,
+            isInsightPaneExpanded: false
+        )
+        assertValidPNG(at: compact900LyricsURL)
+
+        let compact900InsightsURL = try renderFluidStageSnapshot(
+            named: "now_playing_macos_compact_900x700_insights.png",
+            size: CGSize(width: 900, height: 700),
+            isWindowFullscreen: false,
+            nowPlaying: sampleTrack,
+            lines: lines,
+            highlightedIndex: 2,
+            insights: [longProviderInsight, secondaryInsight],
+            selectedTab: .insights,
+            isInsightPaneExpanded: false,
+            insightActionState: MacNowPlayingInsightActionState(
+                generationState: .idle,
+                statusMessage: nil,
+                activeModelLabel: nil,
+                isEnabled: true
+            ),
+            onGenerateInsight: {}
+        )
+        assertValidPNG(at: compact900InsightsURL)
+    }
+
     private func renderFluidStageSnapshot(
         named filename: String,
         size: CGSize,
@@ -540,8 +612,9 @@ final class NowPlayingLyricsSnapshotTests: XCTestCase {
             || metrics.stageMode == .wideTheaterDual
             || (metrics.stageMode == .compactDual && selectedTab == .lyrics)
         let topBarReserve: CGFloat = 38
-        let bottomOverlayReserve: CGFloat = showsArtworkColumn ? 0 : 44
-        let viewportHeight = max(360, size.height - metrics.topPadding - metrics.bottomPadding - 22 - topBarReserve - bottomOverlayReserve)
+        let overlayProgressClearance: CGFloat = showsArtworkColumn ? 0 : 34
+        let effectiveBottomPadding = metrics.bottomPadding + overlayProgressClearance
+        let viewportHeight = max(360, size.height - metrics.topPadding - effectiveBottomPadding - 22 - topBarReserve)
         let stageHeight = metrics.preferredStageMaxHeight.map { min(viewportHeight, $0) } ?? viewportHeight
         let activeID = highlightedIndex.flatMap { lines.indices.contains($0) ? lines[$0].id : nil }
         let favoriteStatus = NowPlayingFavoriteStatus(projection: nowPlaying.favoriteProjection)
@@ -594,6 +667,7 @@ final class NowPlayingLyricsSnapshotTests: XCTestCase {
                                         staticProgress: (96, 292),
                                         compactInsightHint: metrics.stageMode == .compactDual ? insights.primaryInsight?.teaserText : nil,
                                         onTapInsightHint: metrics.stageMode == .compactDual ? {} : nil,
+                                        availableHeight: stageHeight,
                                         verticallyCentered: false
                                     )
                                 } else {
@@ -605,6 +679,7 @@ final class NowPlayingLyricsSnapshotTests: XCTestCase {
                                         trackHeader: nowPlaying,
                                         onExpandToMain: {}
                                     )
+                                    .padding(.bottom, 4)
                                 }
                             }
                             .frame(width: metrics.leftColumnWidth, height: stageHeight, alignment: .topLeading)
@@ -627,6 +702,7 @@ final class NowPlayingLyricsSnapshotTests: XCTestCase {
                                         selectedInsightIndex: .constant(0),
                                         insightViewMode: .constant(.current),
                                         actionState: insightActionState,
+                                        isCompactStage: metrics.stageMode == .compactDual,
                                         onGenerateInsight: onGenerateInsight
                                     )
                                     .frame(maxWidth: metrics.insightMaxReadableWidth, maxHeight: .infinity, alignment: .topLeading)
@@ -656,7 +732,7 @@ final class NowPlayingLyricsSnapshotTests: XCTestCase {
                 }
                 .padding(.horizontal, metrics.horizontalPadding)
                 .padding(.top, metrics.topPadding)
-                .padding(.bottom, metrics.bottomPadding)
+                .padding(.bottom, effectiveBottomPadding)
 
                 if !showsArtworkColumn {
                     VStack {

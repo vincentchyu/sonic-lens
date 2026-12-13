@@ -324,14 +324,14 @@ struct PlaybackBarContentView: View {
     var onTogglePlayPause: (() -> Void)? = nil
 
     var body: some View {
-        VStack(spacing: style == .compact ? 7 : 8) {
+        VStack(spacing: style == .compact ? 5 : 6) {
             playbackContent(
                 nowPlaying: model.nowPlaying,
                 playbackState: model.playbackState
             )
         }
         .padding(.horizontal, style == .compact ? 14 : 18)
-        .padding(.vertical, style == .compact ? 10 : 11)
+        .padding(.vertical, style == .compact ? 8 : 9)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(
             RoundedRectangle(
@@ -370,13 +370,13 @@ struct PlaybackBarContentView: View {
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(nowPlaying?.track ?? "未播放")
-                        .font(style == .compact ? .subheadline.weight(.semibold) : .body.weight(.semibold))
-                        .foregroundStyle(.primary)
+                        .font(SonicTypography.listPrimary(compact: style == .compact))
+                        .foregroundStyle(SonicTheme.textPrimary)
                         .lineLimit(1)
 
                     Text([nowPlaying?.artist, nowPlaying?.album].compactMap { $0 }.joined(separator: " · "))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(SonicTypography.metaLabel(compact: style == .compact))
+                        .foregroundStyle(SonicTheme.textSecondary)
                         .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -431,8 +431,8 @@ struct PlaybackBarContentView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("无活动播放")
-                    .font(style == .compact ? .subheadline.weight(.semibold) : .body.weight(.semibold))
-                    .foregroundStyle(.primary)
+                    .font(SonicTypography.listPrimary(compact: style == .compact))
+                    .foregroundStyle(SonicTheme.textPrimary)
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)

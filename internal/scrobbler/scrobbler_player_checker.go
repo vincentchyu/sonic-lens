@@ -18,11 +18,15 @@ import (
 	"github.com/vincentchyu/sonic-lens/core/objectstorage"
 	"github.com/vincentchyu/sonic-lens/core/telemetry"
 	"github.com/vincentchyu/sonic-lens/core/websocket"
+	artworklogic "github.com/vincentchyu/sonic-lens/internal/logic/artwork"
 	"github.com/vincentchyu/sonic-lens/internal/logic/track"
 	"github.com/vincentchyu/sonic-lens/internal/model"
 )
 
-var resolveArtworkFn = (*BasePlayerChecker).resolveArtwork
+var (
+	resolveArtworkFn   = (*BasePlayerChecker).resolveArtwork
+	ensureAlbumCoverFn = artworklogic.EnsureAlbumCover
+)
 
 // NewBasePlayerChecker 创建基础播放器检查器
 func NewBasePlayerChecker(
@@ -880,6 +884,25 @@ func (b *BasePlayerChecker) dispatchArtworkResolve(
 			b.recordAsyncSuccess(asyncChannelArtwork)
 		} else {
 			b.recordAsyncFailure(asyncChannelArtwork, "封面解析返回空")
+		}
+
+		if coverArtURL != "" && coverArtObjectKey != "" {
+			ensureCtx, cancel := context.WithTimeout(asyncCtx, artworkCheckTimeout)
+			if ensureErr := ensureAlbumCoverFn(
+				ensureCtx,
+				artworklogic.EnsureAlbumCoverInput{
+					AlbumArtist:       playerInfo.GetAlbumArtist(),
+					Artist:            playerInfo.GetArtist(),
+					Album:             playerInfo.GetAlbum(),
+					AlbumSubtitle:     playerInfo.GetAlbumSubtitle(),
+					CoverArtURL:       coverArtURL,
+					CoverArtMime:      coverArtMime,
+					CoverArtObjectKey: coverArtObjectKey,
+				},
+			); ensureErr != nil {
+				log.Warn(asyncCtx, string(b.source)+" dispatchArtworkResolve ensure album cover err", zap.Error(ensureErr))
+			}
+			cancel()
 		}
 
 		if patchedWS != nil {

@@ -7,7 +7,7 @@ struct SonicLensInsightsView: View {
     @State private var hasAppearedOnce = false
 
     var body: some View {
-        ScrollView {
+        ViewportScrollView { _ in
             VStack(alignment: .leading, spacing: 12) {
                 Picker("分析对象", selection: $selectedTargetType) {
                     Text("曲目").tag(InsightTargetType.track)

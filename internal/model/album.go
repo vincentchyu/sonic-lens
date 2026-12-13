@@ -382,21 +382,29 @@ func updateAlbumByIDTx(
 }
 
 func GetAlbumByArtistAndName(ctx context.Context, artist, albumName string) (*Album, error) {
+	db := GetDB()
+	if db == nil {
+		return nil, gorm.ErrRecordNotFound
+	}
 	var album Album
-	err := GetDB().WithContext(ctx).Where("artist = ? AND name = ?", artist, albumName).First(&album).Error
+	err := db.WithContext(ctx).Where("artist = ? AND name = ?", artist, albumName).First(&album).Error
 	return &album, err
 }
 
 // GetAlbumByArtistNameAndSubtitle 根据艺术家、专辑名与副标题查询专辑。
 func GetAlbumByArtistNameAndSubtitle(ctx context.Context, artist, albumName, subtitle string) (*Album, error) {
-	var album Album
-	db := GetDB().WithContext(ctx).Where("artist = ? AND name = ?", artist, albumName)
-	if subtitle == "" {
-		db = db.Where("COALESCE(name_subtitle, '') = ''")
-	} else {
-		db = db.Where("name_subtitle = ?", subtitle)
+	db := GetDB()
+	if db == nil {
+		return nil, gorm.ErrRecordNotFound
 	}
-	err := db.First(&album).Error
+	var album Album
+	query := db.WithContext(ctx).Where("artist = ? AND name = ?", artist, albumName)
+	if subtitle == "" {
+		query = query.Where("COALESCE(name_subtitle, '') = ''")
+	} else {
+		query = query.Where("name_subtitle = ?", subtitle)
+	}
+	err := query.First(&album).Error
 	return &album, err
 }
 

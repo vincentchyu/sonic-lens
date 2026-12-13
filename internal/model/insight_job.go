@@ -109,11 +109,12 @@ func (j *InsightJob) AfterFind(_ *gorm.DB) error {
 
 // BuildTrackInsightJobTargetKey 构建曲目任务唯一键，便于幂等复用同目标任务。
 func BuildTrackInsightJobTargetKey(artist, album, track string, trackNumber, discNumber int8) string {
+	cleanAlbum, _ := normalizeAlbumTitleForStorage(album)
 	return fmt.Sprintf(
 		"track::%s::%s::%s::%d::%d",
-		strings.TrimSpace(artist),
-		strings.TrimSpace(album),
-		strings.TrimSpace(track),
+		normalizeTrackStorageText(artist),
+		cleanAlbum,
+		normalizeTrackStorageText(track),
 		trackNumber,
 		discNumber,
 	)
@@ -126,6 +127,19 @@ func BuildAlbumInsightJobTargetKey(albumID int64) string {
 
 // CreateInsightJob 创建新的音眸任务记录。
 func CreateInsightJob(ctx context.Context, job *InsightJob) error {
+	if job != nil {
+		job.Artist = normalizeTrackStorageText(job.Artist)
+		if strings.TrimSpace(job.Album) != "" {
+			job.Album, _ = normalizeAlbumTitleForStorage(job.Album)
+		}
+		job.Track = normalizeTrackStorageText(job.Track)
+		if job.AnalysisTargetType == common.AnalysisTargetTypeTrack {
+			normalizedKey := BuildTrackInsightJobTargetKey(job.Artist, job.Album, job.Track, job.TrackNumber, job.DiscNumber)
+			if job.TargetKey == "" || job.TargetKey != normalizedKey {
+				job.TargetKey = normalizedKey
+			}
+		}
+	}
 	return GetDB().WithContext(ctx).Create(job).Error
 }
 

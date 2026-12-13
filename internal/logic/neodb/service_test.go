@@ -2,6 +2,10 @@ package neodb
 
 import (
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -414,4 +418,174 @@ func TestBuildContextPreviewRedisCacheAndSkipZero(t *testing.T) {
 	require.NoError(t, svc.UnbindAlbum(t.Context(), 101))
 	_, hasCommentCacheAfterUnbind := cache.data["neodb:posts:comment:2JijjtZBJhIH8uahKKKQtz"]
 	require.False(t, hasCommentCacheAfterUnbind)
+}
+
+func TestBuildContextPreviewAutoMatchAndNoMatchCache(t *testing.T) {
+	setupNeoDBServiceTestDB(t)
+
+	// 插入一张无明确高置信候选的模糊专辑 102
+	require.NoError(t, model.GetDB().Create(&model.Album{
+		ID:          102,
+		Name:        "Ambiguous Demo",
+		Artist:      "Unknown Artist",
+		ReleaseDate: "2020-01-01",
+	}).Error)
+
+	rating := 9.3
+	searchCalls := 0
+	remote := &mockRemoteClient{
+		searchFn: func(ctx context.Context, params neodbsdk.SearchParams) (*neodbsdk.PagedResponse[neodbsdk.Item], error) {
+			searchCalls++
+			if strings.Contains(params.Query, "OK Computer") {
+				return &neodbsdk.PagedResponse[neodbsdk.Item]{
+					Data: []neodbsdk.Item{
+						{
+							UUID:         "high-conf-uuid",
+							Title:        "OK Computer",
+							DisplayTitle: "OK Computer",
+							Rating:       &rating,
+							RatingCount:  511,
+							Tags:         []string{"1997", "Radiohead"},
+							Credits:      []neodbsdk.Credit{{Role: "artist", Name: "Radiohead"}},
+							LocalizedDescription: []neodbsdk.LocalizedText{
+								{Lang: "zh-cn", Text: "Radiohead 1997年里程碑式的艺术摇滚专辑，深刻探讨现代科技异化与疏离感。"},
+							},
+						},
+						{
+							UUID:         "low-conf-uuid",
+							Title:        "OK Computer Tribute",
+							DisplayTitle: "OK Computer Tribute",
+							RatingCount:  2,
+							Brief:        "Tribute",
+						},
+					},
+				}, nil
+			}
+			// 102 返回低热度/仅 1 人评分，不足以自动匹配
+			return &neodbsdk.PagedResponse[neodbsdk.Item]{
+				Data: []neodbsdk.Item{
+					{
+						UUID:        "weak-uuid",
+						Title:       "Ambiguous Demo",
+						RatingCount: 1,
+					},
+				},
+			}, nil
+		},
+		getAlbumFn: func(ctx context.Context, uuid string) (*neodbsdk.Album, error) {
+			return &neodbsdk.Album{
+				Item: neodbsdk.Item{
+					UUID:         uuid,
+					URL:          "/album/" + uuid,
+					DisplayTitle: "OK Computer",
+					Rating:       &rating,
+					RatingCount:  511,
+				},
+				Company: []string{"Parlophone"},
+			}, nil
+		},
+		listItemPostsFn: func(ctx context.Context, uuid string, params neodbsdk.ListPostsParams) (*neodbsdk.PagedResponse[neodbsdk.Post], error) {
+			return &neodbsdk.PagedResponse[neodbsdk.Post]{
+				Data: []neodbsdk.Post{
+					{
+						ID:              "c-auto-1",
+						FavouritesCount: 6,
+						Account:         neodbsdk.Account{Username: "u1"},
+						ExtNeoDB: &neodbsdk.ExtNeoDB{
+							RelatedWith: []neodbsdk.ExtNeoDBRelation{{Type: "Comment", Content: "自动匹配命中后带出的短评"}},
+						},
+					},
+				},
+			}, nil
+		},
+	}
+
+	cache := newMemoryPostsCache()
+	svc := newServiceWithDeps(remote, cache, nil)
+
+	// 1. 高置信专辑 101 开启 autoMatch -> 自动落库 confirmed=false 并返回完整预览
+	p1, err := svc.BuildContextPreviewWithAutoMatch(t.Context(), 101, 5, 0, true)
+	require.NoError(t, err)
+	require.True(t, p1.Bound)
+	require.NotNil(t, p1.Album)
+	require.False(t, p1.Album.Confirmed)
+	require.Equal(t, "high-conf-uuid", p1.Album.NeoDBUUID)
+	require.Len(t, p1.Comments, 1)
+
+	// 2. 模糊专辑 102 开启 autoMatch -> 不自动绑定，且写入 24h 负缓存
+	callsBefore102 := searchCalls
+	p2, err := svc.BuildContextPreviewWithAutoMatch(t.Context(), 102, 5, 0, true)
+	require.NoError(t, err)
+	require.False(t, p2.Bound)
+	require.Greater(t, searchCalls, callsBefore102)
+	_, hasNoMatch := cache.data["neodb:nomatch:102"]
+	require.True(t, hasNoMatch)
+
+	// 3. 再次请求 102 应直接命中负缓存，不再调用 Search
+	callsBeforeSecond := searchCalls
+	p2Second, err := svc.BuildContextPreviewWithAutoMatch(t.Context(), 102, 5, 0, true)
+	require.NoError(t, err)
+	require.False(t, p2Second.Bound)
+	require.Equal(t, callsBeforeSecond, searchCalls)
+
+	// 4. 人工绑定 102 后应清理负缓存
+	_, err = svc.BindAlbum(t.Context(), 102, "high-conf-uuid", true)
+	require.NoError(t, err)
+	_, hasNoMatchAfterBind := cache.data["neodb:nomatch:102"]
+	require.False(t, hasNoMatchAfterBind)
+}
+
+func TestOKComputerObjectTagPostsDecodeAndRedisCache(t *testing.T) {
+	requestCount := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestCount++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{
+			"data": [
+				{
+					"id": "ok-post-1",
+					"created_at": "2026-01-02T00:00:00Z",
+					"favourites_count": 15,
+					"account": {"username": "rh_fan", "display_name": "RH Fan", "acct": "rh_fan@neodb.social"},
+					"ext_neodb": {
+						"tag": {"href": "https://neodb.social/album/2JijjtZBJhIH8uahKKKQtz", "name": "OK Computer", "type": "Album", "image": "https://neodb.social/m/album/ok.jpg"},
+						"relatedWith": {"id": "r1", "href": "https://neodb.social/p/1", "type": "Comment", "content": "二十世纪末最伟大的科技疏离寓言"}
+					}
+				},
+				{
+					"id": "ok-post-2",
+					"created_at": "2026-01-01T00:00:00Z",
+					"favourites_count": 3,
+					"account": {"username": "rh_fan2", "display_name": "RH Fan 2", "acct": "rh_fan2@neodb.social"},
+					"ext_neodb": {
+						"tag": "",
+						"relatedWith": [{"id": "r2", "href": "https://neodb.social/p/2", "type": "Comment", "content": "Paranoid Android 编曲封神"}]
+					}
+				}
+			],
+			"pages": 1,
+			"count": 2
+		}`)
+	}))
+	defer srv.Close()
+
+	sdkClient := neodbsdk.NewClient(neodbsdk.WithBaseURL(srv.URL))
+	cache := newMemoryPostsCache()
+	svc := newServiceWithDeps(sdkClient, cache, nil)
+
+	// 首次查询：应兼容单对象/空字符串 ext_neodb.tag，成功解码并写入缓存
+	items, filtered, err := svc.fetchFilteredPosts(t.Context(), "2JijjtZBJhIH8uahKKKQtz", neodbsdk.PostTypeComment, 5)
+	require.NoError(t, err)
+	require.Equal(t, 0, filtered)
+	require.Len(t, items, 2)
+	require.Equal(t, "二十世纪末最伟大的科技疏离寓言", items[0].Content)
+	require.Equal(t, 1, requestCount)
+	_, hasCached := cache.data["neodb:posts:comment:2JijjtZBJhIH8uahKKKQtz"]
+	require.True(t, hasCached)
+
+	// 第二次查询：直接命中缓存，不再请求远端
+	items2, _, err := svc.fetchFilteredPosts(t.Context(), "2JijjtZBJhIH8uahKKKQtz", neodbsdk.PostTypeComment, 5)
+	require.NoError(t, err)
+	require.Len(t, items2, 2)
+	require.Equal(t, 1, requestCount)
 }

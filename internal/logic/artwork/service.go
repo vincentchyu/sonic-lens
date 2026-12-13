@@ -1,8 +1,10 @@
 package artwork
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"net/url"
 	"strings"
 	"time"
 
@@ -20,6 +22,7 @@ var (
 	modelGetAlbum                        = model.GetAlbum
 	modelGetAlbumByArtistAndName         = model.GetAlbumByArtistAndName
 	modelGetAlbumByArtistNameAndSubtitle = model.GetAlbumByArtistNameAndSubtitle
+	modelGetLatestCoverArtPathByAlbumID  = model.GetLatestCoverArtPathByAlbumID
 	modelUpsertAlbumCoverByID            = model.UpsertAlbumCoverByID
 	objectStorageGet                     = objectstorage.Get
 )
@@ -127,27 +130,45 @@ func (s *service) resolve(
 		}, nil
 	}
 
-	obj := objectStorageGet()
-	if obj == nil {
-		return result, nil
+	targetAlbumID := normalized.AlbumID
+	if targetAlbumID <= 0 && albumRecord != nil {
+		targetAlbumID = albumRecord.ID
 	}
 
-	if candidate, ok, checkErr := resolveByAlbumSeed(ctx, obj, normalized); checkErr != nil {
+	obj := objectStorageGet()
+	if obj != nil {
+		if candidate, ok, checkErr := resolveByAlbumSeed(ctx, obj, normalized); checkErr != nil {
+			return result, checkErr
+		} else if ok {
+			log.Info(
+				ctx,
+				"从对象存储命中封面",
+				zap.Int64("album_id", targetAlbumID),
+				zap.String("cover_art_object_key", candidate.CoverArtObjectKey),
+			)
+			if enableAsyncBackfill {
+				asyncBackfillAlbumCover(ctx, targetAlbumID, candidate)
+			}
+			return candidate, nil
+		}
+	}
+
+	if candidate, ok, checkErr := resolveByAlbumPlayRecordCover(ctx, obj, targetAlbumID); checkErr != nil {
 		return result, checkErr
 	} else if ok {
 		log.Info(
 			ctx,
-			"从对象存储命中封面",
-			zap.Int64("album_id", normalized.AlbumID),
+			"从已归因流水命中历史封面",
+			zap.Int64("album_id", targetAlbumID),
 			zap.String("cover_art_object_key", candidate.CoverArtObjectKey),
 		)
 		if enableAsyncBackfill {
-			asyncBackfillAlbumCover(ctx, normalized.AlbumID, candidate)
+			asyncBackfillAlbumCover(ctx, targetAlbumID, candidate)
 		}
 		return candidate, nil
 	}
 
-	if normalized.ArtworkKey == "" {
+	if obj == nil || normalized.ArtworkKey == "" {
 		return result, nil
 	}
 	if candidate, ok, checkErr := resolveByArtworkKey(ctx, obj, normalized.ArtworkKey); checkErr != nil {
@@ -156,11 +177,11 @@ func (s *service) resolve(
 		log.Info(
 			ctx,
 			"从 artwork key 命中封面",
-			zap.Int64("album_id", normalized.AlbumID),
+			zap.Int64("album_id", targetAlbumID),
 			zap.String("cover_art_object_key", candidate.CoverArtObjectKey),
 		)
 		if enableAsyncBackfill {
-			asyncBackfillAlbumCover(ctx, normalized.AlbumID, candidate)
+			asyncBackfillAlbumCover(ctx, targetAlbumID, candidate)
 		}
 		return candidate, nil
 	}
@@ -358,6 +379,81 @@ func resolveByAlbumSeed(
 	// 精准使用三元组（包含副标题）Seed，未听过的版本等待听歌自愈采集专属封面
 	seed := artworkcore.BuildAlbumArtworkSeed(input.AlbumArtist, input.Artist, input.Album, input.AlbumSubtitle)
 	return resolveBySeed(ctx, obj, seed)
+}
+
+func resolveByAlbumPlayRecordCover(
+	ctx context.Context, obj objectstorage.Provider, albumID int64,
+) (ResolveArtworkResult, bool, error) {
+	if albumID <= 0 {
+		return ResolveArtworkResult{}, false, nil
+	}
+	rawPath, err := modelGetLatestCoverArtPathByAlbumID(ctx, albumID)
+	if err != nil {
+		log.Warn(
+			ctx,
+			"查询专辑最新听歌流水封面失败",
+			zap.Int64("album_id", albumID),
+			zap.Error(err),
+		)
+		return ResolveArtworkResult{}, false, nil
+	}
+	objectKey := extractCoverObjectKeyFromPath(rawPath)
+	if objectKey == "" {
+		return ResolveArtworkResult{}, false, nil
+	}
+	if obj == nil {
+		return ResolveArtworkResult{
+			Exists:            true,
+			CoverArtURL:       strings.TrimSpace(rawPath),
+			CoverArtObjectKey: objectKey,
+		}, true, nil
+	}
+
+	exists, _, err := obj.CheckObjectExists(ctx, objectKey)
+	if err != nil {
+		log.Warn(
+			ctx,
+			"校验流水历史封面对象是否存在失败",
+			zap.Int64("album_id", albumID),
+			zap.String("cover_art_object_key", objectKey),
+			zap.Error(err),
+		)
+		return ResolveArtworkResult{}, false, nil
+	}
+	if !exists {
+		return ResolveArtworkResult{}, false, nil
+	}
+
+	return ResolveArtworkResult{
+		Exists:            true,
+		CoverArtURL:       cmp.Or(obj.GetObjectCDNURL(objectKey), strings.TrimSpace(rawPath)),
+		CoverArtObjectKey: objectKey,
+	}, true, nil
+}
+
+func extractCoverObjectKeyFromPath(rawPath string) string {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" || strings.HasPrefix(trimmed, "/api/artwork/") {
+		return ""
+	}
+	path := trimmed
+	if strings.HasPrefix(trimmed, "http://") || strings.HasPrefix(trimmed, "https://") {
+		parsed, err := url.Parse(trimmed)
+		if err != nil {
+			return ""
+		}
+		path = parsed.Path
+	}
+	path, _, _ = strings.Cut(path, "?")
+	path, _, _ = strings.Cut(path, "#")
+	if _, after, ok := strings.Cut(path, "v1/originals/"); ok {
+		cleanSuffix := strings.Trim(after, "/")
+		if cleanSuffix == "" {
+			return ""
+		}
+		return "v1/originals/" + cleanSuffix
+	}
+	return ""
 }
 
 func resolveByArtworkKey(

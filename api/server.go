@@ -111,6 +111,9 @@ func setupRouter(name string) *gin.Engine {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 				return
 			}
+			if !result.Exists {
+				markSkipRedisCacheWrite(c)
+			}
 			c.JSON(
 				http.StatusOK,
 				gin.H{

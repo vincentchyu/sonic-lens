@@ -543,6 +543,7 @@ func (s *TrackServiceImpl) HandleTrackPlaybackThreshold(
 						AlbumArtist:       input.AlbumArtist,
 						Artist:            input.Artist,
 						Album:             input.Album,
+						AlbumSubtitle:     input.Metadata.AlbumSubtitle,
 						CoverArtURL:       input.CoverArtURL,
 						CoverArtMime:      input.CoverArtMime,
 						CoverArtObjectKey: input.CoverArtObjectKey,

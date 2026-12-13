@@ -21,6 +21,7 @@ type stubNeoDBService struct {
 	refreshFn    func(ctx context.Context, albumID int64) (*neodblogic.AlbumNeoDBView, error)
 	unbindFn     func(ctx context.Context, albumID int64) error
 	previewFn    func(ctx context.Context, albumID int64, commentLimit, reviewLimit int) (*neodblogic.ContextPreview, error)
+	autoMatchFn  func(ctx context.Context, albumID int64, commentLimit, reviewLimit int, autoMatch bool) (*neodblogic.ContextPreview, error)
 }
 
 func (s *stubNeoDBService) GetAlbumNeoDB(ctx context.Context, albumID int64) (*neodblogic.AlbumNeoDBView, error) {
@@ -44,6 +45,13 @@ func (s *stubNeoDBService) UnbindAlbum(ctx context.Context, albumID int64) error
 }
 
 func (s *stubNeoDBService) BuildContextPreview(ctx context.Context, albumID int64, commentLimit, reviewLimit int) (*neodblogic.ContextPreview, error) {
+	return s.previewFn(ctx, albumID, commentLimit, reviewLimit)
+}
+
+func (s *stubNeoDBService) BuildContextPreviewWithAutoMatch(ctx context.Context, albumID int64, commentLimit, reviewLimit int, autoMatch bool) (*neodblogic.ContextPreview, error) {
+	if s.autoMatchFn != nil {
+		return s.autoMatchFn(ctx, albumID, commentLimit, reviewLimit, autoMatch)
+	}
 	return s.previewFn(ctx, albumID, commentLimit, reviewLimit)
 }
 
@@ -118,24 +126,28 @@ func TestAlbumNeoDBRoutes(t *testing.T) {
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/albums/1/neodb/refresh", nil))
 	require.Equal(t, http.StatusNotFound, rec.Code)
 
-	// 6. GET context-preview（含显式 0 与缺省 -1）
+	// 6. GET context-preview（含显式 0、缺省 -1 与 auto_match=1）
 	var gotCommentLimit, gotReviewLimit int
-	stub.previewFn = func(ctx context.Context, albumID int64, commentLimit, reviewLimit int) (*neodblogic.ContextPreview, error) {
+	var gotAutoMatch bool
+	stub.autoMatchFn = func(ctx context.Context, albumID int64, commentLimit, reviewLimit int, autoMatch bool) (*neodblogic.ContextPreview, error) {
 		gotCommentLimit = commentLimit
 		gotReviewLimit = reviewLimit
+		gotAutoMatch = autoMatch
 		return &neodblogic.ContextPreview{AlbumID: albumID, Bound: true}, nil
 	}
 	rec = httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/albums/1/neodb/context-preview?comment_limit=5&review_limit=0", nil))
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/albums/1/neodb/context-preview?comment_limit=5&review_limit=0&auto_match=1", nil))
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, 5, gotCommentLimit)
 	require.Equal(t, 0, gotReviewLimit)
+	require.True(t, gotAutoMatch)
 
 	rec = httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/albums/1/neodb/context-preview", nil))
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, -1, gotCommentLimit)
 	require.Equal(t, -1, gotReviewLimit)
+	require.False(t, gotAutoMatch)
 
 	// 7. DELETE 解绑
 	rec = httptest.NewRecorder()

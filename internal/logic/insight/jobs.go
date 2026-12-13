@@ -257,15 +257,16 @@ func (s *serviceImpl) buildInsightJob(
 		if artist == "" || track == "" {
 			return nil, errors.New("artist 和 track 不能为空")
 		}
+		cleanAlbum := normalizeInsightAlbumTitle(req.Album)
 		job.TargetKey = model.BuildTrackInsightJobTargetKey(
 			artist,
-			strings.TrimSpace(req.Album),
+			cleanAlbum,
 			track,
 			req.TrackNumber,
 			req.DiscNumber,
 		)
 		job.Artist = artist
-		job.Album = strings.TrimSpace(req.Album)
+		job.Album = cleanAlbum
 		job.Track = track
 		job.TrackNumber = req.TrackNumber
 		job.DiscNumber = req.DiscNumber

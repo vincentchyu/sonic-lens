@@ -108,8 +108,9 @@ func normalizePendingAlbumIdentity(artist, albumArtist, album, albumSubtitle str
 	if owner == "" {
 		owner = strings.TrimSpace(artist)
 	}
+	cleanAlbum, _ := common.ParseAlbumTitleAndReleaseType(album)
 	return normalizePendingAlbumSearchText(owner) + "||" +
-		normalizePendingAlbumSearchText(album) + "||" +
+		normalizePendingAlbumSearchText(cleanAlbum) + "||" +
 		normalizePendingAlbumSearchText(albumSubtitle)
 }
 

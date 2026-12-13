@@ -261,10 +261,11 @@ func InitializeAlbums(ctx context.Context) error {
 			if coverErr := artworklogic.EnsureAlbumCover(
 				ctx,
 				artworklogic.EnsureAlbumCoverInput{
-					AlbumID:     album.ID,
-					AlbumArtist: album.Artist,
-					Artist:      t.Artist,
-					Album:       album.Name,
+					AlbumID:       album.ID,
+					AlbumArtist:   album.Artist,
+					Artist:        t.Artist,
+					Album:         album.Name,
+					AlbumSubtitle: album.NameSubtitle,
 				},
 			); coverErr != nil {
 				log.Warn(
@@ -767,10 +768,11 @@ func deepingMaintenance(ctx context.Context, albumID int64) error {
 	if coverErr := artworklogic.EnsureAlbumCover(
 		ctx,
 		artworklogic.EnsureAlbumCoverInput{
-			AlbumID:     albumID,
-			AlbumArtist: albumObj.Artist,
-			Artist:      albumObj.Artist,
-			Album:       albumObj.Name,
+			AlbumID:       albumID,
+			AlbumArtist:   albumObj.Artist,
+			Artist:        albumObj.Artist,
+			Album:         albumObj.Name,
+			AlbumSubtitle: albumObj.NameSubtitle,
 		},
 	); coverErr != nil {
 		log.Warn(

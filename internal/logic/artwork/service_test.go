@@ -313,3 +313,74 @@ func TestEnsureAlbumCoverResolvesFromObjectStorage(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, called)
 }
+
+func TestExtractCoverObjectKeyFromPath(t *testing.T) {
+	require.Equal(t, "v1/originals/af5c5f56", extractCoverObjectKeyFromPath("/album/v1/originals/af5c5f56"))
+	require.Equal(t, "v1/originals/af5c5f56", extractCoverObjectKeyFromPath("https://cdn.example.com/album/v1/originals/af5c5f56?x=1#top"))
+	require.Equal(t, "", extractCoverObjectKeyFromPath("/api/artwork/temp-mem-key"))
+	require.Equal(t, "", extractCoverObjectKeyFromPath(""))
+}
+
+func TestResolveFallsBackToPlayRecordCoverAndBackfillsMatchedAlbumID(t *testing.T) {
+	origGetAlbum := modelGetAlbum
+	origGetAlbumByArtistAndName := modelGetAlbumByArtistAndName
+	origGetAlbumBySubtitle := modelGetAlbumByArtistNameAndSubtitle
+	origGetLatestCover := modelGetLatestCoverArtPathByAlbumID
+	origGetProvider := objectStorageGet
+	origUpsert := modelUpsertAlbumCoverByID
+	t.Cleanup(func() {
+		modelGetAlbum = origGetAlbum
+		modelGetAlbumByArtistAndName = origGetAlbumByArtistAndName
+		modelGetAlbumByArtistNameAndSubtitle = origGetAlbumBySubtitle
+		modelGetLatestCoverArtPathByAlbumID = origGetLatestCover
+		objectStorageGet = origGetProvider
+		modelUpsertAlbumCoverByID = origUpsert
+	})
+
+	modelGetAlbum = func(ctx context.Context, id int64) (*model.Album, error) {
+		return nil, gorm.ErrRecordNotFound
+	}
+	modelGetAlbumByArtistNameAndSubtitle = func(ctx context.Context, artist, albumName, subtitle string) (*model.Album, error) {
+		require.Equal(t, "Sigur Rós", artist)
+		require.Equal(t, "( )", albumName)
+		require.Equal(t, "2022 Remaster", subtitle)
+		return &model.Album{ID: 4679, Artist: artist, Name: albumName, NameSubtitle: subtitle}, nil
+	}
+	modelGetAlbumByArtistAndName = func(ctx context.Context, artist, albumName string) (*model.Album, error) {
+		return nil, gorm.ErrRecordNotFound
+	}
+	modelGetLatestCoverArtPathByAlbumID = func(ctx context.Context, albumID int64) (string, error) {
+		require.Equal(t, int64(4679), albumID)
+		return "/album/v1/originals/af5c5f56", nil
+	}
+	objectStorageGet = func() objectstorage.Provider {
+		return &fakeObjectStorage{
+			exists: map[string]bool{
+				"v1/originals/af5c5f56": true,
+			},
+		}
+	}
+
+	backfilled := make(chan int64, 1)
+	modelUpsertAlbumCoverByID = func(ctx context.Context, albumID int64, update model.AlbumCoverUpdate) error {
+		require.Equal(t, "/bucket/v1/originals/af5c5f56", update.CoverArtURL)
+		require.Equal(t, "v1/originals/af5c5f56", update.CoverArtObjectKey)
+		backfilled <- albumID
+		return nil
+	}
+
+	svc := NewService()
+	result, err := svc.Resolve(
+		t.Context(),
+		ResolveArtworkInput{
+			Artist:        "Sigur Rós",
+			Album:         "( )",
+			AlbumSubtitle: "2022 Remaster",
+		},
+	)
+	require.NoError(t, err)
+	require.True(t, result.Exists)
+	require.Equal(t, "/bucket/v1/originals/af5c5f56", result.CoverArtURL)
+	require.Equal(t, "v1/originals/af5c5f56", result.CoverArtObjectKey)
+	require.Equal(t, int64(4679), <-backfilled)
+}

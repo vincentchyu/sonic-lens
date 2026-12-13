@@ -389,8 +389,13 @@ struct AlbumNeoDBInfo: Codable, Hashable {
     }
 
     var webURL: URL? {
-        guard let raw = neodbURL?.trimmedNonEmpty else { return nil }
-        return URL(string: raw)
+        if let raw = neodbURL?.trimmedNonEmpty, let url = URL(string: raw) {
+            return url
+        }
+        guard let cleanUUID = neodbUUID.trimmedNonEmpty,
+              cleanUUID.rangeOfCharacter(from: .whitespacesAndNewlines) == nil
+        else { return nil }
+        return URL(string: "https://neodb.social/album/\(cleanUUID)")
     }
 }
 
@@ -469,6 +474,84 @@ struct AlbumNeoDBContextPreview: Codable, Hashable {
         self.reviews = reviews
         self.filteredSelfCount = filteredSelfCount
     }
+}
+
+/// NeoDB 候选检索条目。
+struct AlbumNeoDBCandidate: Codable, Identifiable, Hashable {
+    let uuid: String
+    let title: String?
+    let displayTitle: String?
+    let neodbURL: String?
+    let coverImageURL: String?
+    let rating: Double?
+    let ratingCount: Int
+    let brief: String?
+    let score: Double
+    let matchReasons: [String]
+
+    var id: String { uuid }
+
+    enum CodingKeys: String, CodingKey {
+        case uuid
+        case title
+        case displayTitle = "display_title"
+        case neodbURL = "neodb_url"
+        case coverImageURL = "cover_image_url"
+        case rating
+        case ratingCount = "rating_count"
+        case brief
+        case score
+        case matchReasons = "match_reasons"
+    }
+
+    var displayHeading: String {
+        displayTitle?.trimmedNonEmpty ?? title?.trimmedNonEmpty ?? uuid
+    }
+
+    var trimmedBrief: String? {
+        brief?.trimmedNonEmpty
+    }
+
+    var formattedRating: String? {
+        guard let rating, rating > 0 else { return nil }
+        let formatted = String(format: "%.1f", rating)
+        if ratingCount > 0 {
+            return "★ \(formatted) · \(ratingCount)人"
+        }
+        return "★ \(formatted)"
+    }
+
+    var formattedScore: String {
+        String(format: "匹配 %.0f", score)
+    }
+
+    var webURL: URL? {
+        if let raw = neodbURL?.trimmedNonEmpty, let url = URL(string: raw) {
+            return url
+        }
+        guard let cleanUUID = uuid.trimmedNonEmpty,
+              cleanUUID.rangeOfCharacter(from: .whitespacesAndNewlines) == nil
+        else { return nil }
+        return URL(string: "https://neodb.social/album/\(cleanUUID)")
+    }
+}
+
+struct AlbumNeoDBCandidatesResponse: Codable {
+    let candidates: [AlbumNeoDBCandidate]
+}
+
+struct BindAlbumNeoDBRequest: Encodable {
+    let neodbURL: String
+
+    enum CodingKeys: String, CodingKey {
+        case neodbURL = "neodb_url"
+    }
+}
+
+struct AlbumNeoDBMutationResponse: Codable {
+    let bound: Bool?
+    let status: String?
+    let data: AlbumNeoDBInfo?
 }
 
 private extension String {

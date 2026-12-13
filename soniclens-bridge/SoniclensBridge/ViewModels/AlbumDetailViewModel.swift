@@ -75,6 +75,13 @@ final class AlbumDetailViewModel: ObservableObject {
     @Published var candidates: [ReleaseCandidate] = []
     @Published var albumInsights: [AlbumInsight] = []
     @Published var neodbContext: AlbumNeoDBContextPreview?
+    @Published var isLoadingNeoDB: Bool = false
+    @Published var isLoadingNeoDBComments: Bool = false
+    @Published var didAttemptNeoDBAutoMatch: Bool = false
+    @Published var neodbCandidates: [AlbumNeoDBCandidate] = []
+    @Published var isSearchingNeoDBCandidates: Bool = false
+    @Published var isMutatingNeoDB: Bool = false
+    @Published var neodbErrorMessage: String?
     @Published var favoriteTrackIDs: Set<Int64> = []
     @Published var trackPresentation: AlbumTrackPresentation = .empty
     @Published var isLoading: Bool = false
@@ -92,6 +99,8 @@ final class AlbumDetailViewModel: ObservableObject {
     @Published private(set) var activeInsightJob: InsightAnalysisJob?
     private let artworkResolveService = ArtworkResolveService.shared
     private var artworkRequestAlbumID: Int64 = 0
+    private var neodbLoadTask: Task<Void, Never>?
+    private var neodbRequestAlbumID: Int64 = 0
     private var favoriteObserver: NSObjectProtocol?
     private static var aiPlatformCache: [String: [AIPlatformOption]] = [:]
     private static var aiModelCache: [String: [String: [AIModelOption]]] = [:]
@@ -127,6 +136,13 @@ final class AlbumDetailViewModel: ObservableObject {
             detail = loadedDetail
             favoriteTrackIDs = Self.makeFavoriteTrackIDs(detail: loadedDetail, favoriteKeys: favoriteKeys)
             trackPresentation = AlbumTrackPresentation.build(from: loadedDetail.tracks)
+            let refreshedArtwork = ResolvedArtworkResource(
+                remoteURL: ArtworkURLResolver.resolveArtworkPath(loadedDetail.coverArtURL, artworkBaseURL: server.artworkBaseURL),
+                coverArtObjectKey: loadedDetail.coverArtObjectKey
+            )
+            if !refreshedArtwork.isEmpty {
+                applyResolvedArtwork(refreshedArtwork)
+            }
         } catch {
             logger.debug("静默刷新专辑曲目列表失败 album_id=\(albumID, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
         }
@@ -136,7 +152,15 @@ final class AlbumDetailViewModel: ObservableObject {
         isLoading = true
         errorMessage = nil
         generationStatusMessage = nil
+        neodbLoadTask?.cancel()
+        neodbLoadTask = nil
+        neodbRequestAlbumID = albumID
+        isLoadingNeoDB = false
+        isLoadingNeoDBComments = false
+        didAttemptNeoDBAutoMatch = false
         neodbContext = nil
+        neodbCandidates = []
+        neodbErrorMessage = nil
         artworkRequestAlbumID = albumID
         let client = APIClient(baseURL: server.baseURL)
         do {
@@ -153,36 +177,111 @@ final class AlbumDetailViewModel: ObservableObject {
             logger.debug(
                 "专辑详情初始封面已解析 album_id=\(albumID, privacy: .public) 专辑=\(loadedDetail.displayName, privacy: .public) 封面=\(self.describeArtworkURL(self.resolvedArtworkURL), privacy: .public)"
             )
+            isLoading = false
             resolveArtworkInBackground(using: server, detail: loadedDetail)
+            startNeoDBContextLoad(using: server, albumID: albumID)
             async let candidateRequest: [ReleaseCandidate] = (try? await client.getJSON(path: "\(APIPath.musicBrainzCandidates)/\(albumID)")) ?? []
             async let insightRequest: AlbumInsightResponse? = (try? await fetchAlbumInsights(using: client, albumID: albumID))
-            async let neodbRequest: AlbumNeoDBContextPreview? = (try? await client.getJSON(
-                path: APIPath.albumNeoDBContextPreview(albumID: albumID),
-                queryItems: [
-                    URLQueryItem(name: "comment_limit", value: "5"),
-                    URLQueryItem(name: "review_limit", value: "0")
-                ]
-            ))
             candidates = await candidateRequest
             let insightResponse = await insightRequest
-            let loadedNeoDB = await neodbRequest
-            if let loadedNeoDB, loadedNeoDB.bound, loadedNeoDB.album != nil {
-                neodbContext = loadedNeoDB
-            } else {
-                neodbContext = nil
-            }
             albumInsights = insightResponse?.insights ?? []
             selectedInsightIndex = Self.recommendedInsightIndex(
                 in: albumInsights,
                 recommendedInsightID: insightResponse?.recommendedInsightID
             )
             insightViewMode = .current
-            isLoading = false
         } catch {
             errorMessage = "专辑详情加载失败"
             trackPresentation = .empty
             albumInsights = []
             isLoading = false
+        }
+    }
+
+    private func startNeoDBContextLoad(using server: ServerConfig, albumID: Int64) {
+        neodbLoadTask?.cancel()
+        neodbRequestAlbumID = albumID
+        let client = APIClient(baseURL: server.baseURL)
+        neodbLoadTask = Task { [weak self] in
+            // 阶段 1：优先读取本地数据库已绑定的 NeoDB 资料（纯查库毫秒级返回），避免被远端评论外呼阻塞渲染
+            let snapshot: AlbumNeoDBMutationResponse? = try? await client.getJSON(
+                path: APIPath.albumNeoDB(albumID: albumID)
+            )
+            guard !Task.isCancelled else { return }
+
+            if let snapshot, snapshot.bound == true, let boundAlbum = snapshot.data {
+                await MainActor.run {
+                    guard let self, self.neodbRequestAlbumID == albumID else { return }
+                    self.isLoadingNeoDB = false
+                    self.didAttemptNeoDBAutoMatch = false
+                    self.neodbContext = AlbumNeoDBContextPreview(
+                        albumID: albumID,
+                        bound: true,
+                        album: boundAlbum,
+                        comments: [],
+                        reviews: [],
+                        filteredSelfCount: 0
+                    )
+                    self.isLoadingNeoDBComments = true
+                }
+
+                // 阶段 2：仅在后台异步补充社区短评，失败或超时时完整保留已渲染的简介与评分
+                let loadedComments: AlbumNeoDBContextPreview? = try? await client.getJSON(
+                    path: APIPath.albumNeoDBContextPreview(albumID: albumID),
+                    queryItems: [
+                        URLQueryItem(name: "comment_limit", value: "5"),
+                        URLQueryItem(name: "review_limit", value: "0"),
+                        URLQueryItem(name: "auto_match", value: "0")
+                    ]
+                )
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard let self, self.neodbRequestAlbumID == albumID else { return }
+                    self.isLoadingNeoDBComments = false
+                    if let loadedComments, loadedComments.bound, loadedComments.album != nil {
+                        self.neodbContext = loadedComments
+                    }
+                }
+                return
+            }
+
+            // 本地未绑定：才尝试服务端按需高置信度自动匹配（超过 150ms 时展示顶部轻量加载胶囊）
+            let delayIndicatorTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard let self, self.neodbRequestAlbumID == albumID else { return }
+                    if self.neodbContext == nil {
+                        self.isLoadingNeoDB = true
+                    }
+                }
+            }
+
+            let loadedNeoDB: AlbumNeoDBContextPreview? = try? await client.getJSON(
+                path: APIPath.albumNeoDBContextPreview(albumID: albumID),
+                queryItems: [
+                    URLQueryItem(name: "comment_limit", value: "5"),
+                    URLQueryItem(name: "review_limit", value: "0"),
+                    URLQueryItem(name: "auto_match", value: "1")
+                ]
+            )
+            delayIndicatorTask.cancel()
+
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self, self.neodbRequestAlbumID == albumID else { return }
+                self.isLoadingNeoDB = false
+                self.isLoadingNeoDBComments = false
+                if let loadedNeoDB, loadedNeoDB.bound, loadedNeoDB.album != nil {
+                    self.neodbContext = loadedNeoDB
+                    self.didAttemptNeoDBAutoMatch = false
+                } else {
+                    self.neodbContext = nil
+                    if loadedNeoDB != nil {
+                        self.didAttemptNeoDBAutoMatch = true
+                    }
+                }
+            }
         }
     }
 
@@ -232,6 +331,118 @@ final class AlbumDetailViewModel: ObservableObject {
             await load(using: server, albumID: albumID)
         } catch {
             // ignore link errors
+        }
+    }
+
+    func reloadNeoDBContext(using server: ServerConfig, albumID: Int64, autoMatch: Bool = false) async {
+        let client = APIClient(baseURL: server.baseURL)
+        do {
+            var queryItems = [
+                URLQueryItem(name: "comment_limit", value: "5"),
+                URLQueryItem(name: "review_limit", value: "0")
+            ]
+            if autoMatch {
+                queryItems.append(URLQueryItem(name: "auto_match", value: "1"))
+            }
+            let preview: AlbumNeoDBContextPreview = try await client.getJSON(
+                path: APIPath.albumNeoDBContextPreview(albumID: albumID),
+                queryItems: queryItems
+            )
+            if preview.bound && preview.album != nil {
+                neodbContext = preview
+                didAttemptNeoDBAutoMatch = false
+            } else {
+                neodbContext = nil
+                didAttemptNeoDBAutoMatch = true
+            }
+        } catch {
+            // 静默保持现状
+        }
+    }
+
+    func searchNeoDBCandidates(using server: ServerConfig, albumID: Int64, query: String = "") async {
+        guard !isSearchingNeoDBCandidates else { return }
+        isSearchingNeoDBCandidates = true
+        neodbErrorMessage = nil
+        defer { isSearchingNeoDBCandidates = false }
+
+        let client = APIClient(baseURL: server.baseURL)
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let queryItems = trimmed.isEmpty ? [] : [URLQueryItem(name: "q", value: trimmed)]
+        do {
+            let response: AlbumNeoDBCandidatesResponse = try await client.getJSON(
+                path: APIPath.albumNeoDBCandidates(albumID: albumID),
+                queryItems: queryItems,
+                timeout: 15
+            )
+            neodbCandidates = response.candidates
+        } catch {
+            neodbErrorMessage = "搜索 NeoDB 候选失败：\(error.localizedDescription)"
+        }
+    }
+
+    @discardableResult
+    func bindNeoDB(using server: ServerConfig, albumID: Int64, target: String) async -> Bool {
+        let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            neodbErrorMessage = "请输入 NeoDB 专辑链接或 UUID"
+            return false
+        }
+        guard !isMutatingNeoDB else { return false }
+        isMutatingNeoDB = true
+        neodbErrorMessage = nil
+        defer { isMutatingNeoDB = false }
+
+        let client = APIClient(baseURL: server.baseURL)
+        do {
+            let _: AlbumNeoDBMutationResponse = try await client.postJSON(
+                path: APIPath.albumNeoDBBind(albumID: albumID),
+                body: BindAlbumNeoDBRequest(neodbURL: trimmed),
+                timeout: 15
+            )
+            await reloadNeoDBContext(using: server, albumID: albumID)
+            return true
+        } catch {
+            neodbErrorMessage = "绑定 NeoDB 失败：\(error.localizedDescription)"
+            return false
+        }
+    }
+
+    func refreshNeoDB(using server: ServerConfig, albumID: Int64) async {
+        guard !isMutatingNeoDB else { return }
+        isMutatingNeoDB = true
+        neodbErrorMessage = nil
+        defer { isMutatingNeoDB = false }
+
+        let client = APIClient(baseURL: server.baseURL)
+        do {
+            let _: AlbumNeoDBMutationResponse = try await client.postJSON(
+                path: APIPath.albumNeoDBRefresh(albumID: albumID),
+                timeout: 15
+            )
+            await reloadNeoDBContext(using: server, albumID: albumID)
+        } catch {
+            neodbErrorMessage = "刷新 NeoDB 资料失败：\(error.localizedDescription)"
+        }
+    }
+
+    func unbindNeoDB(using server: ServerConfig, albumID: Int64) async {
+        guard !isMutatingNeoDB else { return }
+        isMutatingNeoDB = true
+        neodbErrorMessage = nil
+        defer { isMutatingNeoDB = false }
+
+        let client = APIClient(baseURL: server.baseURL)
+        do {
+            let _: AlbumNeoDBMutationResponse = try await client.deleteJSON(
+                path: APIPath.albumNeoDB(albumID: albumID),
+                timeout: 12
+            )
+            neodbContext = nil
+            didAttemptNeoDBAutoMatch = true
+            await searchNeoDBCandidates(using: server, albumID: albumID)
+        } catch {
+            neodbErrorMessage = "解除 NeoDB 绑定失败：\(error.localizedDescription)"
         }
     }
 
