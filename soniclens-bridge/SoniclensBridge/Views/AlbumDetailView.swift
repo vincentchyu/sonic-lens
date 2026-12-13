@@ -16,6 +16,8 @@ struct AlbumDetailView: View {
     @State private var isCurationExpanded: Bool = false
     @State private var selectedTab: AlbumDetailTab = .info
     @State private var isNeoDBManageSheetPresented: Bool = false
+    @State private var isCurationSheetPresented: Bool = false
+    @State private var isCurationSheetExpanded: Bool = true
 
     init(albumID: Int64, selectedTab: AlbumDetailTab = .info) {
         self.albumID = albumID
@@ -147,6 +149,42 @@ struct AlbumDetailView: View {
             .presentationDragIndicator(.visible)
             #endif
         }
+        .sheet(isPresented: $isCurationSheetPresented) {
+            if let detail = viewModel.detail {
+                NavigationStack {
+                    ScrollView {
+                        AlbumCurationSection(
+                            albumID: albumID,
+                            detail: detail,
+                            candidates: viewModel.candidates,
+                            isExpanded: $isCurationSheetExpanded,
+                            isCompact: isPhoneLayout,
+                            isSearchingCandidates: viewModel.isSearchingCandidates,
+                            onSearch: searchCandidates,
+                            onConfirm: confirmCandidate
+                        )
+                        .padding(isPhoneLayout ? 16 : 24)
+                    }
+                    .navigationTitle("版本归因维护")
+                    #if os(iOS)
+                    .navigationBarTitleDisplayMode(.inline)
+                    #endif
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") {
+                                isCurationSheetPresented = false
+                            }
+                        }
+                    }
+                }
+                #if os(macOS)
+                .frame(minWidth: 520, idealWidth: 580, minHeight: 460, idealHeight: 540)
+                #else
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                #endif
+            }
+        }
         #if os(macOS)
         .popover(isPresented: modelPickerPresentedBinding, arrowEdge: .top) {
             InsightModelPickerContent(
@@ -248,6 +286,12 @@ struct AlbumDetailView: View {
                     systemImage: "books.vertical"
                 )
             }
+        }
+
+        Button {
+            isCurationSheetPresented = true
+        } label: {
+            Label("匹配 MusicBrainz 版本…", systemImage: "opticaldisc")
         }
     }
 
@@ -664,7 +708,11 @@ private struct AlbumDetailTabContainer: View {
                             allInsights: albumInsights,
                             selectedInsightIndex: $selectedInsightIndex,
                             insightViewMode: $insightViewMode,
-                            showsContextHeader: false
+                            showsContextHeader: false,
+                            regenerateTitle: "重新生成",
+                            isRegenerateDisabled: albumInsightGenerationState == .loadingModels || albumInsightGenerationState == .generating,
+                            isRegenerating: albumInsightGenerationState == .loadingModels || albumInsightGenerationState == .generating,
+                            onRegenerate: onGenerateInsight
                         )
                     } else {
                         AlbumInsightPrimaryContentView(
@@ -725,17 +773,6 @@ private struct AlbumDetailContentView: View {
             } else if neodbContext?.bound == true && isLoadingNeoDBComments {
                 AlbumNeoDBCommentsLoadingCard(compact: heroLayout == .phone)
             }
-
-            AlbumCurationSection(
-                albumID: albumID,
-                detail: detail,
-                candidates: candidates,
-                isExpanded: $isCurationExpanded,
-                isCompact: heroLayout == .phone,
-                isSearchingCandidates: isSearchingCandidates,
-                onSearch: onSearch,
-                onConfirm: onConfirm
-            )
         }
         .animation(.easeInOut(duration: 0.24), value: neodbContext?.bound == true)
     }
@@ -744,13 +781,18 @@ private struct AlbumDetailContentView: View {
 struct AlbumInsightPrimaryContentView: View {
     let insight: AlbumInsight?
     let compact: Bool
+    var showsMetadataRow: Bool = true
     var emptyTitle: String = "暂无专辑音眸"
     var emptySubtitle: String = "当前专辑还没有可展示的音眸内容。"
 
     var body: some View {
         Group {
             if let insight, insight.hasDisplayContent {
-                AlbumInsightRichContentView(insight: insight, compact: compact)
+                AlbumInsightRichContentView(
+                    insight: insight,
+                    compact: compact,
+                    showsMetadataRow: showsMetadataRow
+                )
             } else {
                 DetailSectionCard(title: "内容状态", compact: compact) {
                     VStack(alignment: .leading, spacing: 8) {
@@ -770,6 +812,7 @@ struct AlbumInsightPrimaryContentView: View {
 private struct AlbumInsightRichContentView: View {
     let insight: AlbumInsight
     let compact: Bool
+    var showsMetadataRow: Bool = true
 
     private var extraSectionBlocks: [InsightSectionBlock] {
         insight.analysisBySection.values.keys
@@ -785,36 +828,52 @@ private struct AlbumInsightRichContentView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 14 : 18) {
-            if let providerLine = insight.providerLine {
-                Text(providerLine)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+        VStack(alignment: .leading, spacing: compact ? 22 : 28) {
+            if (showsMetadataRow && insight.providerLine != nil) || insight.metadata?.externalContextSummary != nil {
+                VStack(alignment: .leading, spacing: 8) {
+                    if showsMetadataRow, let providerLine = insight.providerLine {
+                        HStack(spacing: 6) {
+                            Image(systemName: "sparkles")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(SonicTheme.primary)
+                            Text(providerLine)
+                                .font(SonicTypography.metaLabel(compact: compact))
+                                .foregroundStyle(SonicTheme.textSecondary)
+                        }
+                    }
 
-            if let extSummary = insight.metadata?.externalContextSummary {
-                HStack(spacing: 6) {
-                    Image(systemName: "text.book.closed")
-                        .font(SonicTypography.metaLabel(compact: compact))
-                    Text(extSummary)
-                        .font(SonicTypography.metaLabel(compact: compact))
+                    if let extSummary = insight.metadata?.externalContextSummary {
+                        HStack(spacing: 6) {
+                            Image(systemName: "text.book.closed")
+                                .font(SonicTypography.metaLabel(compact: compact))
+                            Text(extSummary)
+                                .font(SonicTypography.metaLabel(compact: compact))
+                        }
+                        .foregroundStyle(SonicTheme.textSecondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.primary.opacity(0.05), in: Capsule())
+                    }
                 }
-                .foregroundStyle(SonicTheme.textSecondary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(Color.primary.opacity(0.05), in: Capsule())
             }
 
             if let summary = trimmed(insight.analysisSummary) {
-                AlbumInsightTextSectionCard(
+                AlbumInsightLeadSection(
                     title: "专辑总评",
                     text: summary,
                     compact: compact
                 )
             }
 
-            DetailSectionCard(title: "音眸分析", compact: compact) {
-                VStack(alignment: .leading, spacing: compact ? 10 : 12) {
+            VStack(alignment: .leading, spacing: compact ? 14 : 18) {
+                Divider()
+                    .opacity(0.32)
+
+                Text("音眸分析")
+                    .font(SonicTypography.editorialTitle(compact: true))
+                    .foregroundStyle(SonicTheme.textPrimary)
+
+                VStack(alignment: .leading, spacing: compact ? 16 : 20) {
                     ForEach(AlbumInsightSectionCatalog.orderedKeys, id: \.self) { key in
                         AlbumInsightSectionCard(
                             title: AlbumInsightSectionCatalog.titleMap[key] ?? key,
@@ -826,8 +885,15 @@ private struct AlbumInsightRichContentView: View {
             }
 
             if !extraSectionBlocks.isEmpty {
-                DetailSectionCard(title: "扩展分区", compact: compact) {
-                    VStack(alignment: .leading, spacing: compact ? 10 : 12) {
+                VStack(alignment: .leading, spacing: compact ? 14 : 18) {
+                    Divider()
+                        .opacity(0.32)
+
+                    Text("扩展分区")
+                        .font(SonicTypography.editorialTitle(compact: true))
+                        .foregroundStyle(SonicTheme.textPrimary)
+
+                    VStack(alignment: .leading, spacing: compact ? 16 : 20) {
                         ForEach(extraSectionBlocks) { block in
                             AlbumInsightSectionCard(
                                 title: block.title,
@@ -961,51 +1027,78 @@ private struct AlbumInsightActionCard: View {
         }
     }
 
+    private var hasActiveJobCard: Bool {
+        guard let activeInsightJob else { return false }
+        return !activeInsightJob.phase.isTerminal || activeInsightJob.phase == .failed || generationState == .generating
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                if hasInsight {
-                    Button(action: onGenerateInsight) {
-                        Label("重新生成", systemImage: "sparkles")
+        if !hasInsight || hasActiveJobCard || generationStatusMessage != nil || inFlightHint != nil {
+            VStack(alignment: .leading, spacing: 12) {
+                if !hasInsight {
+                    HStack(spacing: 10) {
+                        Button(action: onGenerateInsight) {
+                            Label("生成专辑音眸", systemImage: "sparkles")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(isActionDisabled)
+
+                        if generationState == .loadingModels || generationState == .generating {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
                     }
-                    .buttonStyle(.bordered)
-                    .disabled(isActionDisabled)
+                }
+
+                if let activeInsightJob, hasActiveJobCard {
+                    InsightJobProgressCardView(
+                        job: activeInsightJob,
+                        style: .standard,
+                        compact: isCompact
+                    )
                 } else {
-                    Button(action: onGenerateInsight) {
-                        Label("生成专辑音眸", systemImage: "sparkles")
+                    if let generationStatusMessage {
+                        Text(generationStatusMessage)
+                            .font(SonicTypography.metaValue(compact: isCompact))
+                            .foregroundStyle(generationState == .error ? Color.red : SonicTheme.textSecondary)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(isActionDisabled)
-                }
 
-                if generationState == .loadingModels || generationState == .generating {
-                    ProgressView()
-                        .controlSize(.small)
+                    if let inFlightHint {
+                        Text(inFlightHint)
+                            .font(SonicTypography.metaValue(compact: isCompact))
+                            .foregroundStyle(Color.orange)
+                    }
                 }
             }
-
-            if let activeInsightJob,
-               (!activeInsightJob.phase.isTerminal || activeInsightJob.phase == .failed || generationState == .generating) {
-                InsightJobProgressCardView(
-                    job: activeInsightJob,
-                    style: .standard,
-                    compact: isCompact
-                )
-            } else {
-                if let generationStatusMessage {
-                    Text(generationStatusMessage)
-                        .font(SonicTypography.metaValue(compact: isCompact))
-                        .foregroundStyle(generationState == .error ? Color.red : SonicTheme.textSecondary)
-                }
-
-                if let inFlightHint {
-                    Text(inFlightHint)
-                        .font(SonicTypography.metaValue(compact: isCompact))
-                        .foregroundStyle(Color.orange)
-                }
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct AlbumInsightLeadSection: View {
+    let title: String
+    let text: String
+    let compact: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 12 : 14) {
+            Text(title)
+                .font(SonicTypography.editorialTitle(compact: true))
+                .foregroundStyle(SonicTheme.textPrimary)
+
+            Text(text)
+                .font(SonicTypography.editorialBody(compact: compact))
+                .foregroundStyle(SonicTheme.textPrimary)
+                .lineSpacing(SonicTypography.editorialLineSpacing(compact: compact))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, 14)
+                .overlay(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .fill(SonicTheme.primary.opacity(0.45))
+                        .frame(width: 2.5)
+                        .padding(.vertical, 3)
+                }
+        }
     }
 }
 
@@ -1015,11 +1108,18 @@ private struct AlbumInsightTextSectionCard: View {
     let compact: Bool
 
     var body: some View {
-        DetailSectionCard(title: title, compact: compact) {
-            Text(text)
-                .font(SonicTypography.readingBody(compact: compact))
+        VStack(alignment: .leading, spacing: compact ? 12 : 14) {
+            Divider()
+                .opacity(0.32)
+
+            Text(title)
+                .font(SonicTypography.editorialTitle(compact: true))
                 .foregroundStyle(SonicTheme.textPrimary)
-                .lineSpacing(SonicTypography.readingLineSpacing(compact: compact))
+
+            Text(text)
+                .font(SonicTypography.editorialBody(compact: compact))
+                .foregroundStyle(SonicTheme.textPrimary)
+                .lineSpacing(SonicTypography.editorialLineSpacing(compact: compact))
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -1032,15 +1132,20 @@ private struct AlbumInsightSectionCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(SonicTypography.cardTitle(compact: compact))
-                .foregroundStyle(SonicTheme.textPrimary)
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(SonicTheme.primary.opacity(0.75))
+                    .frame(width: 5, height: 5)
+                Text(title)
+                    .font(SonicTypography.cardTitle(compact: compact))
+                    .foregroundStyle(SonicTheme.textPrimary)
+            }
 
             if let text = trimmed(text) {
                 Text(text)
-                    .font(SonicTypography.readingBody(compact: compact))
+                    .font(SonicTypography.editorialBody(compact: compact))
                     .foregroundStyle(SonicTheme.textPrimary)
-                    .lineSpacing(SonicTypography.readingLineSpacing(compact: compact))
+                    .lineSpacing(SonicTypography.editorialLineSpacing(compact: compact))
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
                 Text("本次结果暂未生成这一分区内容。")
@@ -1048,9 +1153,7 @@ private struct AlbumInsightSectionCard: View {
                     .foregroundStyle(SonicTheme.textSecondary)
             }
         }
-        .padding(compact ? 12 : 14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func trimmed(_ text: String?) -> String? {
@@ -1090,16 +1193,28 @@ struct AlbumTrackListSection: View {
     var albumArtist: String? = nil
 
     var body: some View {
-        DetailSectionCard(title: "曲目", compact: isCompact) {
-            VStack(alignment: .leading, spacing: isCompact ? 12 : 14) {
-                if isCompact {
+        VStack(alignment: .leading, spacing: isCompact ? 14 : 16) {
+            if isCompact {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("曲目")
+                        .font(SonicTypography.editorialTitle(compact: true))
+                        .foregroundStyle(SonicTheme.textPrimary)
+
                     AlbumTracksSummary(
                         trackCount: presentation.trackCount,
                         analyzedTrackCount: presentation.analyzedTrackCount,
                         totalDuration: presentation.totalDuration,
                         compact: true
                     )
-                } else {
+                }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text("曲目")
+                        .font(SonicTypography.editorialTitle(compact: true))
+                        .foregroundStyle(SonicTheme.textPrimary)
+
+                    Spacer()
+
                     HStack(spacing: 8) {
                         Text("共 \(presentation.trackCount) 首")
                         if presentation.totalDuration > 0 {
@@ -1118,22 +1233,26 @@ struct AlbumTrackListSection: View {
                     .foregroundStyle(SonicTheme.textSecondary)
                     .monospacedDigit()
                 }
+            }
 
-                if presentation.discGroups.count > 1 {
-                    LazyVStack(alignment: .leading, spacing: isCompact ? 14 : 18) {
-                        ForEach(presentation.discGroups) { discGroup in
-                            VStack(alignment: .leading, spacing: isCompact ? 6 : 8) {
-                                AlbumDiscHeader(title: discGroup.title, compact: isCompact)
+            Divider()
+                .opacity(0.35)
 
-                                trackGroupList(tracks: discGroup.tracks)
-                            }
+            if presentation.discGroups.count > 1 {
+                LazyVStack(alignment: .leading, spacing: isCompact ? 14 : 18) {
+                    ForEach(presentation.discGroups) { discGroup in
+                        VStack(alignment: .leading, spacing: isCompact ? 6 : 8) {
+                            AlbumDiscHeader(title: discGroup.title, compact: isCompact)
+
+                            trackGroupList(tracks: discGroup.tracks)
                         }
                     }
-                } else {
-                    trackGroupList(tracks: presentation.discGroups.first?.tracks ?? [])
                 }
+            } else {
+                trackGroupList(tracks: presentation.discGroups.first?.tracks ?? [])
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder
@@ -1178,10 +1297,15 @@ private struct AlbumDiscHeader: View {
     let compact: Bool
 
     var body: some View {
-        Text(title)
-            .font(SonicTypography.cardTitle(compact: compact))
-            .foregroundStyle(SonicTheme.textSecondary)
-            .padding(.top, compact ? 2 : 4)
+        HStack(spacing: 6) {
+            Image(systemName: "opticaldisc")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(SonicTheme.primary.opacity(0.85))
+            Text(title)
+                .font(SonicTypography.cardTitle(compact: compact))
+                .foregroundStyle(SonicTheme.textSecondary)
+        }
+        .padding(.top, compact ? 4 : 6)
     }
 }
 
@@ -1422,10 +1546,21 @@ struct AlbumHeroSection: View {
     var showNeoDBUnmatchedHint: Bool = false
     var onOpenNeoDBManage: (() -> Void)? = nil
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
+    private var eyebrowLabel: String {
+        if let releaseType = detail.releaseType?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !releaseType.isEmpty {
+            return releaseType.uppercased()
+        }
+        return "ALBUM ARCHIVE"
+    }
+
     var body: some View {
-        Group {
+        VStack(alignment: .leading, spacing: layout == .phone ? 18 : 22) {
             if layout == .phone {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 18) {
                     artwork
                         .frame(maxWidth: .infinity)
 
@@ -1435,22 +1570,25 @@ struct AlbumHeroSection: View {
                     }
                 }
             } else {
-                HStack(alignment: .center, spacing: 24) {
+                HStack(alignment: .center, spacing: 28) {
                     artwork
-                    VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 14) {
                         titleBlock
                         metaFlow
                     }
-                    Spacer()
+                    Spacer(minLength: 0)
                 }
             }
+
+            Divider()
+                .opacity(0.38)
         }
-        .padding(layout == .phone ? 16 : 22)
-        .glassCard(cornerRadius: layout == .phone ? 18 : 16, isSimplified: true)
+        .padding(.top, layout == .phone ? 4 : 8)
     }
 
     private var artwork: some View {
-        ArtworkSquareView(
+        let increasedContrast = colorSchemeContrast == .increased
+        return ArtworkSquareView(
             artworkURL: resolvedArtworkURL,
             fallbackTitle: detail.displayName,
             size: layout.artworkSize,
@@ -1458,16 +1596,31 @@ struct AlbumHeroSection: View {
             style: .vivid
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 18)
-                .stroke(Color.white.opacity(0.22), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(
+                    increasedContrast ? SonicTheme.highContrastBorder : Color.white.opacity(0.24),
+                    lineWidth: increasedContrast ? 1.4 : 1
+                )
         )
+        .shadow(color: Color.black.opacity(0.22), radius: 18, x: 0, y: 10)
     }
 
     private var titleBlock: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(SonicTheme.primary)
+                    .frame(width: 6, height: 6)
+                Text(eyebrowLabel)
+                    .font(SonicTypography.metaLabel(compact: layout == .phone))
+                    .tracking(0.8)
+                    .foregroundStyle(SonicTheme.textSecondary)
+            }
+
             Text(detail.displayName)
-                .font(SonicTypography.heroTitle(compact: layout == .phone))
+                .font(SonicTypography.editorialTitle(compact: layout == .phone))
                 .foregroundStyle(SonicTheme.textPrimary)
+
             Text(detail.artist)
                 .font(SonicTypography.heroSubtitle(compact: layout == .phone))
                 .foregroundStyle(SonicTheme.textSecondary)
@@ -1479,9 +1632,6 @@ struct AlbumHeroSection: View {
         var items: [String] = []
         if let genre = detail.genre, !genre.isEmpty {
             items.append(genre)
-        }
-        if let releaseType = detail.releaseType, !releaseType.isEmpty {
-            items.append(releaseType.uppercased())
         }
         if let trackCountOverride {
             items.append("\(trackCountOverride) 首")
@@ -1545,9 +1695,9 @@ struct AlbumHeroSection: View {
                 }
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: isLoadingNeoDB)
-        .animation(.easeInOut(duration: 0.22), value: showNeoDBUnmatchedHint)
-        .animation(.easeInOut(duration: 0.22), value: neodbInfo?.formattedRating != nil)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isLoadingNeoDB)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: showNeoDBUnmatchedHint)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: neodbInfo?.formattedRating != nil)
     }
 
     private func formatDuration(_ seconds: Int64) -> String {

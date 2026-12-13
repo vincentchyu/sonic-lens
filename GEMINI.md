@@ -78,6 +78,9 @@ SonicLens 核心架构蓝图、领域规则、开发规范与防坑记忆。AI A
 - **iOS 户外 Apple Music 离线捕获与补录 (`AppleMusicScrobbleCoordinator` / `MobileScrobbleStore`)**：
   - 采用 `MPMediaLibrary` 静默水位基线差量扫描 + `systemMusicPlayer` 实时监听双引擎采集，待同步队列独立存储于 `soniclens-mobile-scrobble.sqlite`，严禁混入轻量曲库索引 `LibraryIndexStore`。
   - iOS/iPadOS 启动恢复失败时自动降级进入**离线浏览模式**（保留最近服务端目标，展示 `SnapshotCache` 首页缓存与本地 SQLite 曲库，提供 `OfflineModeBanner` 一键重连/切换服务端）；回前台或握手建连后自动恢复在线并调用 `POST /api/scrobbler/mobile/batch` 批量补录，服务端通过 `IngestAppleMusicPlaybackBatch` 统一走 60 秒窗幂等去重与 `HandleTrackPlaybackThreshold`（严格禁用宿主 macOS AppleScript 收藏探针）。
+- **正在播放与音眸统一排版（UI 2.0 个人声音志）**：
+  - 首页与全站详情页统一采用「黑曜石/宣纸白 × 暖琥珀金」去框化编辑部视觉体系（`1px` 细线分隔，禁用密集卡片边框）；首页支持 `7 / 30 / 90 / 365` 天全维度周期联动与双画布（`SONIC JOURNAL` + `SONIC ARCHIVE`），热力图与脉冲条统一“最新日期在左、向右回溯历史”；
+  - 专辑详情、曲目详情与三端正在播放页统一复用 `InsightWorkbenchHeaderBar`（iOS/iPadOS 沉浸式共复用 `ImmersiveInsightVersionPanel`）实现多版本音眸切换与读者注记式反馈。
 - **音眸与分享 (ShareKit)**：
   - 音眸契约以 `core/ai/agent_insight_*.go` JSON Schema 为准；任务统一走 `/api/insight-jobs` 异步主链 + WS 推送 + 深链回流；iOS 关联 Live Activity 进度。
   - 分享统一走 `ShareKit`（iPhone 390pt 长图 / macOS 16:9 Bento Grid 双栏流式分页），全面废弃直接 View 截图。

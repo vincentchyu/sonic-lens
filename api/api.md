@@ -57,16 +57,16 @@
 | 功能 | 方法 | 路径 | 核心参数 | 返回 | 后端关联 |
 |---|---|---|---|---|---|
 | 核心统计卡片 | GET | `/api/dashboard/stats` | 无 | 总播放/曲目/艺人/专辑 | `trackService.GetTotalPlayCount/GetTrackCounts/GetArtistCounts/GetAlbumCounts` |
-| 趋势（日+小时） | GET | `/api/dashboard/trend` | `range`(7/30/90) | `daily`, `hourly` | `GetPlayTrendByDays`，失败回退 `GetRecentPlayRecordsByDays` |
-| 热门艺人（播放） | GET | `/api/dashboard/top-artists/plays` | `limit` | 艺人榜（含 `rank`、`play_count`，可选 `avatar_url/avatar_object_key/avatar_mime`） | `GetTopArtistsByPlayCount` |
-| 热门艺人（曲目数） | GET | `/api/dashboard/top-artists/tracks` | `limit` | 艺人榜（含 `rank`、`track_count`，可选 `avatar_url/avatar_object_key/avatar_mime`） | `GetTopArtistsByTrackCount` |
+| 趋势（日+小时） | GET | `/api/dashboard/trend` | `range`(7/30/90/365) | `daily`, `hourly` | `GetPlayTrendByDays`，失败回退 `GetRecentPlayRecordsByDays` |
+| 热门艺人（播放） | GET | `/api/dashboard/top-artists/plays` | `limit`, 可选 `days`(0=全历史/7/30/90/365) | 艺人榜（含 `rank`、`play_count`，可选 `avatar_url/avatar_object_key/avatar_mime`） | `GetTopArtistsByPlayCountByDays` |
+| 热门艺人（曲目数） | GET | `/api/dashboard/top-artists/tracks` | `limit`, 可选 `days`(0=全历史/7/30/90/365) | 艺人榜（含 `rank`、`track_count`，可选 `avatar_url/avatar_object_key/avatar_mime`） | `GetTopArtistsByTrackCountByDays` |
 | 艺术家资料列表 | GET | `/api/artist-profiles` | `limit`, `offset`, `keyword` | `items`, `total` | `artistprofilelogic.Service.ListProfiles` |
 | 热门艺术家候选 | GET | `/api/artist-profiles/top-artists` | `limit` | `items[]` | `artistprofilelogic.Service.ListTopArtistSources` |
 | 艺术家头像上传 | POST | `/api/artist-profiles/avatar` | `artist_name`, `data`(data URL/base64) | `profile` | `artistprofilelogic.Service.UploadAvatar` + `objectstorage` |
-| 来源播放占比 | GET | `/api/dashboard/play-counts-by-source` | 无 | source->count | `GetPlayCountsBySource` |
-| 热门专辑 | GET | `/api/dashboard/top-albums` | `days`, `limit` | 专辑榜（含 `album_id`、封面字段） | `GetTopAlbumsByPlayCount` |
-| 热门曲目 | GET | `/api/dashboard/top-tracks` | `days`, `limit` | 曲目榜（基于 `track_rank_stat`，含 `track_id`、封面字段、`rank`） | `GetTopTracksByPlayCount` |
-| 热门流派 | GET | `/api/dashboard/top-genres` | `limit` (默认 50，最大 100) | TopGenre 列表（含 `rank`） | `genreService.GetTopGenresWithDetails` |
+| 来源播放占比 | GET | `/api/dashboard/play-counts-by-source` | 可选 `days`(0=全历史/7/30/90/365) | source->count | `GetPlayCountsBySourceByDays` |
+| 热门专辑 | GET | `/api/dashboard/top-albums` | `days`(7/30/90/365), `limit` | 专辑榜（含 `album_id`、封面字段） | `GetTopAlbumsByPlayCount` |
+| 热门曲目 | GET | `/api/dashboard/top-tracks` | `days`(0=all/7/30/90/365), `limit` | 曲目榜（基于 `track_rank_stat`，含 `track_id`、封面字段、`rank`） | `GetTopTracksByPlayCount` |
+| 热门流派 | GET | `/api/dashboard/top-genres` | `limit`(默认 50，最大 100), 可选 `days`(0=全历史/7/30/90/365) | TopGenre 列表（含 `rank`） | `genreService.GetTopGenresWithDetailsByDays` |
 
 ## 2.5 AI 解析、异步任务与歌词
 

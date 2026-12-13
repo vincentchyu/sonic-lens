@@ -30,21 +30,55 @@ enum SonicTheme {
     )
 
     static let textSecondary = dynamicColor(
-        light: .sonicRGBA(0.4, 0.45, 0.55, 1),
+        light: .sonicRGBA(0.32, 0.37, 0.47, 1),
         dark: .sonicRGBA(0.67, 0.71, 0.79, 1)
+    )
+
+    /// 无障碍降透明回退底面（Reduce Transparency）
+    static let opaqueCardPlatformColor = PlatformColor.sonicDynamic(
+        light: .sonicWhite(1.0, alpha: 1.0),
+        dark: .sonicRGBA(0.11, 0.12, 0.15, 1.0)
+    )
+
+    static let opaqueCard = Color(platformColor: opaqueCardPlatformColor)
+
+    /// 增强对比度边框色（Increase Contrast）
+    static let highContrastBorderPlatformColor = PlatformColor.sonicDynamic(
+        light: .sonicWhite(0.0, alpha: 0.28),
+        dark: .sonicWhite(1.0, alpha: 0.32)
+    )
+
+    static let highContrastBorder = Color(platformColor: highContrastBorderPlatformColor)
+
+    /// 内容层语义表面色，与悬浮功能层 Liquid Glass 明确隔离
+    static let contentSurface = dynamicColor(
+        light: .sonicRGBA(1.0, 1.0, 1.0, 0.92),
+        dark: .sonicRGBA(0.11, 0.13, 0.17, 0.88)
+    )
+
+    /// 全局品牌暖琥珀金（浅色 #B87D1E，深色 #D99B38）
+    static let amberAccent = dynamicColor(
+        light: .sonicRGBA(0.72, 0.49, 0.12, 1),
+        dark: .sonicRGBA(0.85, 0.61, 0.22, 1)
+    )
+
+    /// 侧边导航栏表面色（比主画布略亮一阶的深炭灰 / 浅冷灰）
+    static let sidebarBackground = dynamicColor(
+        light: .sonicRGBA(0.94, 0.95, 0.97, 1),
+        dark: .sonicRGBA(0.085, 0.092, 0.108, 1)
     )
 
     // 渐变色定义，用于 Ambient 背景和图标
     static let accentGradient = LinearGradient(
-        colors: [Color.accentColor, Color.accentColor.opacity(0.7)],
+        colors: [amberAccent, amberAccent.opacity(0.72)],
         startPoint: .topLeading,
         endPoint: .bottomTrailing
     )
 
-    static let primary = Color.accentColor
-    static let accent = Color.accentColor // 别名兼容
-    static let lyricsAccent = Color.accentColor // 别名兼容
-    static let secondaryAccent = Color.blue
+    static let primary = amberAccent
+    static let accent = amberAccent // 别名兼容
+    static let lyricsAccent = amberAccent // 别名兼容
+    static let secondaryAccent = amberAccent.opacity(0.82)
 
     static let progressTrack = dynamicColor(
         light: .sonicWhite(0, alpha: 0.1),
@@ -67,7 +101,7 @@ enum SonicTypography {
         #if os(macOS)
         return .system(size: compact ? 22 : 26, weight: .bold)
         #else
-        return .system(size: compact ? 22 : 26, weight: .bold)
+        return compact ? .title2.weight(.bold) : .title.weight(.bold)
         #endif
     }
 
@@ -75,7 +109,7 @@ enum SonicTypography {
         #if os(macOS)
         return .system(size: compact ? 15 : 16, weight: .medium)
         #else
-        return .system(size: compact ? 15 : 16, weight: .medium)
+        return compact ? .subheadline.weight(.medium) : .callout.weight(.medium)
         #endif
     }
 
@@ -83,7 +117,7 @@ enum SonicTypography {
         #if os(macOS)
         return .system(size: compact ? 16 : 18, weight: .semibold)
         #else
-        return .system(size: compact ? 17 : 18, weight: .semibold)
+        return compact ? .headline.weight(.semibold) : .title3.weight(.semibold)
         #endif
     }
 
@@ -91,7 +125,7 @@ enum SonicTypography {
         #if os(macOS)
         return .system(size: compact ? 14 : 15, weight: .semibold)
         #else
-        return .system(size: compact ? 15 : 16, weight: .semibold)
+        return compact ? .subheadline.weight(.semibold) : .headline.weight(.semibold)
         #endif
     }
 
@@ -99,7 +133,7 @@ enum SonicTypography {
         #if os(macOS)
         return .system(size: compact ? 14 : 14.5, weight: .regular)
         #else
-        return .system(size: compact ? 15 : 15.5, weight: .regular)
+        return compact ? .callout : .body
         #endif
     }
 
@@ -111,7 +145,7 @@ enum SonicTypography {
         #if os(macOS)
         return .system(size: compact ? 13.5 : 14, weight: .medium)
         #else
-        return .system(size: compact ? 15 : 15, weight: .medium)
+        return .body.weight(.medium)
         #endif
     }
 
@@ -119,7 +153,7 @@ enum SonicTypography {
         #if os(macOS)
         return .system(size: compact ? 12.5 : 13, weight: .regular)
         #else
-        return .system(size: compact ? 13 : 14, weight: .regular)
+        return compact ? .footnote : .subheadline
         #endif
     }
 
@@ -127,7 +161,7 @@ enum SonicTypography {
         #if os(macOS)
         return .system(size: compact ? 12 : 13, weight: .medium)
         #else
-        return .system(size: compact ? 12.5 : 13, weight: .medium)
+        return compact ? .footnote.weight(.medium) : .subheadline.weight(.medium)
         #endif
     }
 
@@ -135,12 +169,121 @@ enum SonicTypography {
         #if os(macOS)
         return .system(size: compact ? 11.5 : 12, weight: .medium)
         #else
-        return .system(size: compact ? 11.5 : 12, weight: .medium)
+        return .caption.weight(.medium)
         #endif
     }
 
     static func monoMeta(compact: Bool = false) -> Font {
-        .system(size: compact ? 11.5 : 12, weight: .regular, design: .monospaced)
+        #if os(macOS)
+        return .system(size: compact ? 11.5 : 12, weight: .regular, design: .monospaced)
+        #else
+        return .system(.caption, design: .monospaced)
+        #endif
+    }
+
+    // MARK: - Editorial Tokens（供深度乐评与音乐志阅读层使用）
+
+    static func editorialTitle(compact: Bool = false) -> Font {
+        #if os(macOS)
+        return .system(size: compact ? 22 : 26, weight: .bold, design: .serif)
+        #else
+        return compact
+            ? .system(.title2, design: .serif).weight(.bold)
+            : .system(.title, design: .serif).weight(.bold)
+        #endif
+    }
+
+    static func editorialQuote(compact: Bool = false) -> Font {
+        #if os(macOS)
+        return .system(size: compact ? 15 : 16.5, weight: .regular, design: .serif)
+        #else
+        return compact
+            ? .system(.callout, design: .serif)
+            : .system(.title3, design: .serif)
+        #endif
+    }
+
+    static func editorialBody(compact: Bool = false) -> Font {
+        #if os(macOS)
+        return .system(size: compact ? 14.5 : 15.5, weight: .regular)
+        #else
+        return .body
+        #endif
+    }
+
+    static func editorialLineSpacing(compact: Bool = false) -> CGFloat {
+        compact ? 6.5 : 8
+    }
+}
+
+/// 跨端统一导航元数据真源（macOS / iPadOS / iOS 共享）
+enum SonicNavigationMeta {
+    enum Destination: String, CaseIterable {
+        case home
+        case albums
+        case tracks
+        case sonicLens
+        case unreported
+    }
+
+    static func title(for destination: Destination) -> String {
+        switch destination {
+        case .home:
+            return "主页"
+        case .albums:
+            return "专辑"
+        case .tracks:
+            return "曲目"
+        case .sonicLens:
+            return "音眸"
+        case .unreported:
+            return "未上报"
+        }
+    }
+
+    static func subtitle(for destination: Destination) -> String {
+        switch destination {
+        case .home:
+            return "近期聆听与播放概览"
+        case .albums:
+            return "专辑画廊与曲目整理"
+        case .tracks:
+            return "搜索、筛选与收藏"
+        case .sonicLens:
+            return "深度乐评与音乐洞察"
+        case .unreported:
+            return "待同步的播放记录"
+        }
+    }
+
+    static func sidebarSymbol(for destination: Destination) -> String {
+        switch destination {
+        case .home:
+            return "house"
+        case .albums:
+            return "square.stack"
+        case .tracks:
+            return "music.note.list"
+        case .sonicLens:
+            return "sparkles.rectangle.stack"
+        case .unreported:
+            return "clock.badge.exclamationmark"
+        }
+    }
+
+    static func tabBarSymbol(for destination: Destination) -> String {
+        switch destination {
+        case .home:
+            return "house.fill"
+        case .albums:
+            return "square.stack.fill"
+        case .tracks:
+            return "music.note.list"
+        case .sonicLens:
+            return "sparkles.rectangle.stack.fill"
+        case .unreported:
+            return "clock.badge.exclamationmark"
+        }
     }
 }
 
@@ -151,6 +294,8 @@ struct GlassPanel<Content: View>: View {
     let content: Content
     @Environment(\.sonicPerformanceModeEnabled) private var performanceModeEnabled
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     init(
         cornerRadius: CGFloat = 16,
@@ -165,7 +310,8 @@ struct GlassPanel<Content: View>: View {
     }
 
     var body: some View {
-        let simplified = performanceModeEnabled
+        let simplified = performanceModeEnabled || reduceTransparency
+        let increasedContrast = colorSchemeContrast == .increased
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
         #if os(macOS)
@@ -184,6 +330,8 @@ struct GlassPanel<Content: View>: View {
             MacGlassPanelBackdrop(
                 cornerRadius: cornerRadius,
                 simplified: simplified,
+                reduceTransparency: reduceTransparency,
+                increasedContrast: increasedContrast,
                 colorScheme: colorScheme
             )
         }
@@ -201,7 +349,7 @@ struct GlassPanel<Content: View>: View {
         .background {
             // 阴影挂在纯圆角背景形状上，走硬件解析阴影，避免复杂内容离屏栅格化
             shape
-                .fill(SonicTheme.card)
+                .fill(reduceTransparency ? SonicTheme.opaqueCard : SonicTheme.card)
                 .shadow(
                     color: Color.black.opacity(simplified ? 0.04 : 0.06),
                     radius: simplified ? 6 : 10,
@@ -211,7 +359,10 @@ struct GlassPanel<Content: View>: View {
         }
         .overlay {
             shape
-                .stroke(SonicTheme.glassBorder, lineWidth: 1)
+                .stroke(
+                    increasedContrast ? SonicTheme.highContrastBorder : SonicTheme.glassBorder,
+                    lineWidth: increasedContrast ? 1.2 : 1
+                )
         }
         #endif
     }
@@ -221,22 +372,38 @@ struct GlassPanel<Content: View>: View {
 struct MacGlassPanelBackdrop: NSViewRepresentable {
     let cornerRadius: CGFloat
     let simplified: Bool
+    var reduceTransparency: Bool = false
+    var increasedContrast: Bool = false
     let colorScheme: ColorScheme
 
     func makeNSView(context: Context) -> MacGlassPanelBackdropView {
         let view = MacGlassPanelBackdropView(frame: .zero)
-        view.configure(cornerRadius: cornerRadius, simplified: simplified, colorScheme: colorScheme)
+        view.configure(
+            cornerRadius: cornerRadius,
+            simplified: simplified,
+            reduceTransparency: reduceTransparency,
+            increasedContrast: increasedContrast,
+            colorScheme: colorScheme
+        )
         return view
     }
 
     func updateNSView(_ nsView: MacGlassPanelBackdropView, context: Context) {
-        nsView.configure(cornerRadius: cornerRadius, simplified: simplified, colorScheme: colorScheme)
+        nsView.configure(
+            cornerRadius: cornerRadius,
+            simplified: simplified,
+            reduceTransparency: reduceTransparency,
+            increasedContrast: increasedContrast,
+            colorScheme: colorScheme
+        )
     }
 }
 
 final class MacGlassPanelBackdropView: NSView {
     private var cornerRadius: CGFloat = 16
     private var simplified: Bool = false
+    private var reduceTransparency: Bool = false
+    private var increasedContrast: Bool = false
     private var colorScheme: ColorScheme = .dark
     private var lastShadowBounds: CGRect = .zero
     private var lastShadowCornerRadius: CGFloat = -1
@@ -262,12 +429,24 @@ final class MacGlassPanelBackdropView: NSView {
         nil
     }
 
-    func configure(cornerRadius: CGFloat, simplified: Bool, colorScheme: ColorScheme) {
-        let needsAppearanceSync = self.simplified != simplified || self.colorScheme != colorScheme || self.appearance == nil
+    func configure(
+        cornerRadius: CGFloat,
+        simplified: Bool,
+        reduceTransparency: Bool,
+        increasedContrast: Bool,
+        colorScheme: ColorScheme
+    ) {
+        let needsAppearanceSync = self.simplified != simplified
+            || self.reduceTransparency != reduceTransparency
+            || self.increasedContrast != increasedContrast
+            || self.colorScheme != colorScheme
+            || self.appearance == nil
         let needsGeometrySync = self.cornerRadius != cornerRadius
 
         self.cornerRadius = cornerRadius
         self.simplified = simplified
+        self.reduceTransparency = reduceTransparency
+        self.increasedContrast = increasedContrast
         self.colorScheme = colorScheme
 
         let targetAppearanceName: NSAppearance.Name = colorScheme == .dark ? .darkAqua : .aqua
@@ -297,10 +476,13 @@ final class MacGlassPanelBackdropView: NSView {
     private func applyChrome() {
         guard let layer else { return }
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer.backgroundColor = SonicTheme.cardPlatformColor.cgColor
-            layer.borderColor = SonicTheme.glassBorderPlatformColor.cgColor
+            let fillColor = reduceTransparency ? SonicTheme.opaqueCardPlatformColor : SonicTheme.cardPlatformColor
+            let borderColor = increasedContrast ? SonicTheme.highContrastBorderPlatformColor : SonicTheme.glassBorderPlatformColor
+            layer.backgroundColor = fillColor.cgColor
+            layer.borderColor = borderColor.cgColor
             layer.shadowColor = NSColor.black.withAlphaComponent(simplified ? 0.04 : 0.06).cgColor
         }
+        layer.borderWidth = increasedContrast ? 1.2 : 1
         layer.cornerRadius = cornerRadius
         layer.shadowOpacity = 1
         layer.shadowRadius = simplified ? 6 : 10
@@ -340,10 +522,11 @@ struct AmbientBackgroundView: View {
 
     @State private var animate = false
     @Environment(\.sonicPerformanceModeEnabled) private var performanceModeEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let simplified = performanceModeEnabled || renderingStyle != .standard
-        let animated = !performanceModeEnabled && renderingStyle == .standard
+        let animated = !performanceModeEnabled && !reduceMotion && renderingStyle == .standard
         let visibleOrbs = renderingStyle == .standard ? Array(orbs.prefix(2)) : Array(orbs.prefix(1))
 
         Group {

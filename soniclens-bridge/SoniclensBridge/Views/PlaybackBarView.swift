@@ -692,17 +692,24 @@ private struct MacOSOrFallbackSurfaceModifier: ViewModifier {
     let performanceModeEnabled: Bool
     let colorScheme: ColorScheme
 
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
     @ViewBuilder
     func body(content: Content) -> some View {
-        if performanceModeEnabled {
+        let useOpaqueFallback = performanceModeEnabled || reduceTransparency
+        let effectiveBorderColor = colorSchemeContrast == .increased ? SonicTheme.highContrastBorder : borderColor
+        let borderWidth: CGFloat = colorSchemeContrast == .increased ? 1.2 : 1
+
+        if useOpaqueFallback {
             content
                 .clipShape(shape)
                 .background {
                     shape
-                        .fill(SonicTheme.card.opacity(0.92))
+                        .fill(reduceTransparency ? SonicTheme.opaqueCard : SonicTheme.card.opacity(0.92))
                         .shadow(color: Color.black.opacity(0.03), radius: 6, x: 0, y: 2)
                 }
-                .overlay(shape.stroke(borderColor, lineWidth: 1))
+                .overlay(shape.stroke(effectiveBorderColor, lineWidth: borderWidth))
         } else {
             #if os(macOS)
             if #available(macOS 26.0, *) {
@@ -740,7 +747,7 @@ private struct MacOSOrFallbackSurfaceModifier: ViewModifier {
                                 .fill(colorScheme == .dark ? Color.black.opacity(0.24) : Color.white.opacity(0.08))
                         }
                 }
-                .overlay(shape.stroke(borderColor, lineWidth: 1))
+                .overlay(shape.stroke(effectiveBorderColor, lineWidth: borderWidth))
                 .clipShape(shape)
                 .shadow(color: Color.black.opacity(0.10), radius: 10, x: 0, y: 4)
             #endif
@@ -1135,7 +1142,13 @@ struct ArtworkSquareView: View, Equatable {
             )
         case .vivid:
             return LinearGradient(
-                colors: [Color.accentColor.opacity(0.55), Color.accentColor.opacity(0.18)],
+                colors: [
+                    SonicTheme.amberAccent.opacity(0.42),
+                    SonicTheme.dynamicColor(
+                        light: .sonicRGBA(0.86, 0.80, 0.70, 0.65),
+                        dark: .sonicRGBA(0.16, 0.14, 0.12, 0.92)
+                    )
+                ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )

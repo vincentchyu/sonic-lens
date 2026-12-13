@@ -50,8 +50,11 @@ enum SharePayloadPaginator {
     #if os(iOS)
     static let contentMeasurementWidth: CGFloat = 310
     static var defaultTargetPageHeight: CGFloat {
-        let screenHeight = UIScreen.main.bounds.height
-        return max(screenHeight, 844)
+        let activeSceneHeight = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }?
+            .screen.bounds.height
+        return max(activeSceneHeight ?? 844, 844)
     }
     #else
     /// macOS Right Canvas is ~1432px wide. We split into two columns of ~704px each.

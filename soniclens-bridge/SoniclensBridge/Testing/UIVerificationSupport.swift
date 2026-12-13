@@ -304,7 +304,59 @@ enum UIVerificationFixtures {
         let recentPlays = [
             RecentPlayRecord(id: 501, artist: "Pink Floyd", album: "The Dark Side of the Moon", albumSubtitle: "50th Anniversary", track: isLong ? "The Great Gig in the Sky (2023 Remastered High-Resolution Studio Master)" : "Time", genre: "Progressive Rock", duration: 413, trackNumber: 4, discNumber: 1, resolvedTrackID: 101, playTime: "2026-11-20 10:30:00", coverArtPath: nil),
             RecentPlayRecord(id: 502, artist: "万能青年旅店", album: "冀西南林路行", albumSubtitle: nil, track: "采石", genre: "Alternative Rock", duration: 365, trackNumber: 5, discNumber: 1, resolvedTrackID: 102, playTime: "2026-11-20 09:48:00", coverArtPath: nil),
-            RecentPlayRecord(id: 503, artist: "Radiohead", album: "In Rainbows", albumSubtitle: nil, track: "Nude", genre: "Art Rock", duration: 255, trackNumber: 3, discNumber: 1, resolvedTrackID: 103, playTime: "2026-11-19 22:14:00", coverArtPath: nil)
+            RecentPlayRecord(id: 503, artist: "Radiohead", album: "In Rainbows", albumSubtitle: nil, track: "Nude", genre: "Art Rock", duration: 255, trackNumber: 3, discNumber: 1, resolvedTrackID: 103, playTime: "2026-11-19 22:14:00", coverArtPath: nil),
+            RecentPlayRecord(id: 504, artist: "Bob Dylan", album: "The Freewheelin' Bob Dylan", albumSubtitle: nil, track: "Blowin' in the Wind", genre: "Folk Rock", duration: 168, trackNumber: 1, discNumber: 1, resolvedTrackID: 105, playTime: "2026-11-19 21:05:00", coverArtPath: nil)
+        ]
+
+        let featuredInsights = [
+            InsightSummary(
+                id: 901,
+                analysisTargetType: .track,
+                trackID: 101,
+                albumID: 1,
+                artist: "Pink Floyd",
+                album: "The Dark Side of the Moon",
+                track: isLong ? "Shine On You Crazy Diamond (Parts I–V) — Live at Wembley 1974" : "Wish You Were Here",
+                analysisSummary: "这是一首写给缺席者的挽歌。木吉他十二弦泛音像电台里传来的遥远信号，刻意营造出“隔着客厅收音机听往事”的疏离感，在现代工业异化与私人记忆之间拉起一条温柔而脆弱的弦。",
+                llmProvider: "Gemini 2.5 Pro",
+                createdAt: "2026-11-20 10:12:00"
+            ),
+            InsightSummary(
+                id: 902,
+                analysisTargetType: .track,
+                trackID: 102,
+                albumID: 2,
+                artist: "万能青年旅店",
+                album: "冀西南林路行",
+                track: "山雀",
+                analysisSummary: "号角与大提琴在华北工业灰调之上劈出一道闪电，用自然界的微观振翅反衬时代大雾中的静默求索。",
+                llmProvider: "Gemini 2.5 Pro",
+                createdAt: "2026-11-19 23:40:00"
+            ),
+            InsightSummary(
+                id: 903,
+                analysisTargetType: .track,
+                trackID: 103,
+                albumID: 3,
+                artist: "Radiohead",
+                album: "In Rainbows",
+                track: "Weird Fishes / Arpeggi",
+                analysisSummary: "层叠互锁的吉他分解和弦如同深海暗流，在节拍微移间完成从沉溺到跃出海面的失重释放。",
+                llmProvider: "Claude 3.7 Sonnet",
+                createdAt: "2026-11-19 20:15:00"
+            ),
+            InsightSummary(
+                id: 904,
+                analysisTargetType: .track,
+                trackID: 105,
+                albumID: 5,
+                artist: "Bob Dylan",
+                album: "The Freewheelin' Bob Dylan",
+                track: "Blowin' in the Wind",
+                analysisSummary: "九个无法即刻回答的反问句与口琴余韵，将六十年代民谣的抗议锋芒收束成叩问世代良知的永恒风声。",
+                llmProvider: "GPT-4.1",
+                createdAt: "2026-11-18 19:30:00"
+            )
         ]
 
         return HomeSnapshot(
@@ -318,7 +370,8 @@ enum UIVerificationFixtures {
             recentPlays: recentPlays,
             trendPoints: trend.points,
             hourlyData: trend.hourlyData,
-            selectedTrendRange: days
+            selectedTrendRange: days,
+            featuredInsights: featuredInsights
         )
     }
 

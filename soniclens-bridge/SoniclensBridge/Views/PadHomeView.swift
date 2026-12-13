@@ -6,26 +6,18 @@ struct PadHomeView: View {
     @StateObject private var viewModel = HomeViewModel()
     @State private var selectedRecentTrack: Track?
     @State private var selectedAlbumID: Int64?
+    @State private var selectedInsightSummary: InsightSummary?
+    @State private var showTrendDetailSheet: Bool = false
 
     let onOpenNowPlaying: () -> Void
 
     var body: some View {
         ZStack {
-            AmbientBackgroundView(
-                gradient: LinearGradient(
-                    colors: [SonicTheme.background, SonicTheme.background.opacity(0.98), Color.accentColor.opacity(0.10)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                orbs: [
-                    AmbientOrb(color: SonicTheme.primary.opacity(0.26), size: 520, blur: 140, opacity: 0.7, offsetFrom: CGSize(width: -220, height: -280), offsetTo: CGSize(width: -140, height: -160), duration: 20),
-                    AmbientOrb(color: SonicTheme.secondaryAccent.opacity(0.18), size: 420, blur: 150, opacity: 0.7, offsetFrom: CGSize(width: 280, height: 120), offsetTo: CGSize(width: 180, height: 220), duration: 26)
-                ],
-                renderingStyle: .staticHome
-            )
+            SonicTheme.background
+                .ignoresSafeArea()
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 26) {
                     if store.currentServer == nil && store.isOfflineBrowsing {
                         OfflineModeBanner()
                     }
@@ -34,113 +26,207 @@ struct PadHomeView: View {
                         ErrorBanner(message: message)
                     }
 
-                    PadHomeHero(onOpenNowPlaying: onOpenNowPlaying)
+                    let hotPresentation = viewModel.hotModulePresentation
+                    let pulseSnapshot = viewModel.journalPulseSnapshot
+                    let pulseDays = pulseSnapshot.rangeDays > 0 ? pulseSnapshot.rangeDays : viewModel.topAlbumsDays
+                    let selectedAccent = hotPresentation.primaryAccentKey
+
+                    SonicJournalMasthead(
+                        narrative: viewModel.journalNarrative,
+                        selectedPeriod: viewModel.topAlbumsDays,
+                        compact: false,
+                        onSelectPeriod: { days in
+                            Task {
+                                await viewModel.selectJournalPeriod(days, using: store.currentServer)
+                            }
+                        }
+                    )
+                    .equatable()
+
+                    PadHomeHeroNowPlayingSlot(onOpenNowPlaying: onOpenNowPlaying)
 
                     MobileScrobbleStatusCard()
 
-                    let hotPresentation = viewModel.hotModulePresentation
-                    let trendSnapshot = viewModel.trendSnapshot
-                    let selectedAccent = hotPresentation.primaryAccentKey
+                    AdaptiveWidthContainer(minWidth: 900) {
+                        HStack(alignment: .top, spacing: 28) {
+                            SonicJournalAlbumStage(
+                                items: Array(hotPresentation.albums.prefix(4)),
+                                artworkBaseURL: store.currentServer?.artworkBaseURL,
+                                totalAlbumsCount: hotPresentation.totalAlbumsCount,
+                                periodDays: viewModel.topAlbumsDays,
+                                maxCompanions: 3,
+                                compact: false,
+                                onAlbumTap: { selectedAlbumID = $0 }
+                            )
+                            .equatable()
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
 
-                    VStack(alignment: .leading, spacing: 14) {
-                        // HotModuleSectionHeader(
-                        //     title: "听觉版图",
-                        //     subtitle: "在 iPad 上先铺开热门专辑、艺术家和曲目，再把口味与播放渠道压进同一张聆听画像里。",
-                        //     accentKey: selectedAccent
-                        //  )
+                            Rectangle()
+                                .fill(Color.primary.opacity(0.08))
+                                .frame(width: 1)
+                                .padding(.vertical, 4)
 
-                        DashboardTrendSection(
-                            points: trendSnapshot.points,
-                            hourlyData: trendSnapshot.hourlyData,
-                            title: "聆听趋势",
-                            subtitle: "按日期展开 24 小时播放分布，自动折叠连续空档，完整呈现近 90 天活跃时段。",
-                            heatmapLayout: .fixedWidthScrollable(cellWidth: 7),
-                            axisLabelStyle: .dayStride(step: 3, rotationDegrees: 42)
-                        )
-                        .equatable()
-                        .frame(maxWidth: .infinity)
-
-                        ListeningProfileCard(
-                            summaryText: hotPresentation.combinedSummaryText,
-                            footnoteText: hotPresentation.profileFootnoteText,
-                            genres: hotPresentation.genres,
-                            sources: hotPresentation.sources,
-                            accentKey: selectedAccent,
-                            layoutStyle: .split
-                        )
-
-                        AdaptiveWidthContainer(minWidth: 900) {
-                            Grid(horizontalSpacing: 16, verticalSpacing: 16) {
-                                GridRow {
-                                    VStack(spacing: 16) {
-                                        AlbumShelfCard(
-                                            items: Array(hotPresentation.albums.prefix(6)),
-                                            artworkBaseURL: store.currentServer?.artworkBaseURL,
-                                            style: .rail,
-                                            collectionCount: hotPresentation.totalAlbumsCount,
-                                            accentKey: selectedAccent,
-                                            onAlbumTap: { selectedAlbumID = $0 }
-                                        )
-                                        .frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity)
-
-                                        ArtistLadderCard(
-                                            items: Array(hotPresentation.artists.prefix(6)),
-                                            artworkBaseURL: store.currentServer?.artworkBaseURL,
-                                            collectionCount: hotPresentation.totalArtistsCount,
-                                            accentKey: selectedAccent
-                                        )
-                                        .frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity)
-                                    }
-                                    .frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity)
-
-                                        TrackShelfCard(
-                                            items: Array(hotPresentation.tracks.prefix(6)),
-                                            artworkBaseURL: store.currentServer?.artworkBaseURL,
-                                            style: .rail,
-                                            totalTracksCount: hotPresentation.totalTracksCount,
-                                            accentKey: selectedAccent,
-                                            onTrackTap: { selectedRecentTrack = $0.bridgeTrack }
-                                        )
-                                    .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
+                            SonicJournalPulsePanel(
+                                rangeDays: pulseDays,
+                                points: pulseSnapshot.points,
+                                hourlyData: pulseSnapshot.hourlyData,
+                                genres: hotPresentation.genres,
+                                sources: hotPresentation.sources,
+                                availableWidth: 440,
+                                onOpenTrendDetail: {
+                                    showTrendDetailSheet = true
                                 }
-                            }
-                        } narrowContent: {
-                            VStack(spacing: 16) {
-                                AlbumShelfCard(
-                                    items: Array(hotPresentation.albums.prefix(6)),
-                                    artworkBaseURL: store.currentServer?.artworkBaseURL,
-                                    style: .rail,
-                                    collectionCount: hotPresentation.totalAlbumsCount,
-                                    accentKey: selectedAccent,
-                                    onAlbumTap: { selectedAlbumID = $0 }
-                                )
+                            )
+                            .equatable()
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                        }
+                    } narrowContent: {
+                        VStack(alignment: .leading, spacing: 22) {
+                            SonicJournalAlbumStage(
+                                items: Array(hotPresentation.albums.prefix(4)),
+                                artworkBaseURL: store.currentServer?.artworkBaseURL,
+                                totalAlbumsCount: hotPresentation.totalAlbumsCount,
+                                periodDays: viewModel.topAlbumsDays,
+                                maxCompanions: 3,
+                                compact: false,
+                                onAlbumTap: { selectedAlbumID = $0 }
+                            )
+                            .equatable()
 
-                                ArtistLadderCard(
-                                    items: Array(hotPresentation.artists.prefix(6)),
-                                    artworkBaseURL: store.currentServer?.artworkBaseURL,
-                                    collectionCount: hotPresentation.totalArtistsCount,
-                                    accentKey: selectedAccent
-                                )
+                            Divider()
+                                .opacity(0.28)
 
-                                TrackShelfCard(
-                                    items: Array(hotPresentation.tracks.prefix(6)),
-                                    artworkBaseURL: store.currentServer?.artworkBaseURL,
-                                    style: .rail,
-                                    totalTracksCount: hotPresentation.totalTracksCount,
-                                    accentKey: selectedAccent,
-                                    onTrackTap: { selectedRecentTrack = $0.bridgeTrack }
-                                )
-                            }
+                            SonicJournalPulsePanel(
+                                rangeDays: pulseDays,
+                                points: pulseSnapshot.points,
+                                hourlyData: pulseSnapshot.hourlyData,
+                                genres: hotPresentation.genres,
+                                sources: hotPresentation.sources,
+                                availableWidth: 520,
+                                onOpenTrendDetail: {
+                                    showTrendDetailSheet = true
+                                }
+                            )
+                            .equatable()
+                            .frame(maxWidth: .infinity)
                         }
                     }
 
-                    RecentPlaysSection(
-                        items: viewModel.recentPlays,
-                        artworkURLs: viewModel.recentPlayArtworkURLs,
-                        totalPlaysCount: hotPresentation.totalPlaysCount,
-                        accentKey: selectedAccent,
-                        onTrackTap: { selectedRecentTrack = $0 }
+                    Divider()
+                        .opacity(0.28)
+
+                    AdaptiveWidthContainer(minWidth: 820) {
+                        HStack(alignment: .top, spacing: 28) {
+                            SonicJournalTrackList(
+                                items: Array(hotPresentation.tracks.prefix(5)),
+                                artworkBaseURL: store.currentServer?.artworkBaseURL,
+                                totalTracksCount: hotPresentation.totalTracksCount,
+                                compact: false,
+                                onTrackTap: { selectedRecentTrack = $0.bridgeTrack }
+                            )
+                            .equatable()
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+
+                            Rectangle()
+                                .fill(Color.primary.opacity(0.08))
+                                .frame(width: 1)
+                                .padding(.vertical, 4)
+
+                            RecentPlaysSection(
+                                items: viewModel.recentPlays,
+                                artworkURLs: viewModel.recentPlayArtworkURLs,
+                                totalPlaysCount: hotPresentation.totalPlaysCount,
+                                accentKey: selectedAccent,
+                                isEditorialStyle: true,
+                                maxEditorialItems: 4,
+                                onTrackTap: { selectedRecentTrack = $0 }
+                            )
+                            .equatable()
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                        }
+                    } narrowContent: {
+                        VStack(alignment: .leading, spacing: 22) {
+                            SonicJournalTrackList(
+                                items: Array(hotPresentation.tracks.prefix(5)),
+                                artworkBaseURL: store.currentServer?.artworkBaseURL,
+                                totalTracksCount: hotPresentation.totalTracksCount,
+                                compact: false,
+                                onTrackTap: { selectedRecentTrack = $0.bridgeTrack }
+                            )
+                            .equatable()
+
+                            Divider()
+                                .opacity(0.28)
+
+                            RecentPlaysSection(
+                                items: viewModel.recentPlays,
+                                artworkURLs: viewModel.recentPlayArtworkURLs,
+                                totalPlaysCount: hotPresentation.totalPlaysCount,
+                                accentKey: selectedAccent,
+                                isEditorialStyle: true,
+                                maxEditorialItems: 4,
+                                onTrackTap: { selectedRecentTrack = $0 }
+                            )
+                            .equatable()
+                        }
+                    }
+
+                    Divider()
+                        .opacity(0.24)
+
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(SonicTheme.amberAccent)
+                            .frame(width: 5, height: 5)
+                        Text("SONIC ARCHIVE · 个人声音档案")
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .tracking(0.8)
+                            .foregroundStyle(SonicTheme.textSecondary)
+                    }
+
+                    let archiveArtworkLookup = SonicJournalInsightMagazineSection.buildArtworkLookup(
+                        albums: hotPresentation.albums,
+                        recentPlays: viewModel.recentPlays
                     )
+
+                    if !viewModel.featuredInsights.isEmpty {
+                        SonicJournalInsightMagazineSection(
+                            items: viewModel.featuredInsights,
+                            artworkBaseURL: store.currentServer?.artworkBaseURL,
+                            artworkLookup: archiveArtworkLookup,
+                            resolvedArtworkURLs: viewModel.featuredInsightArtworkURLs,
+                            compact: false,
+                            onSelectInsight: { selectedInsightSummary = $0 }
+                        )
+                        .equatable()
+
+                        Divider()
+                            .opacity(0.24)
+                    }
+
+                    SonicJournalArchiveOverviewSection(
+                        totalPlaysCount: hotPresentation.totalPlaysCount,
+                        totalAlbumsCount: hotPresentation.totalAlbumsCount,
+                        totalTracksCount: hotPresentation.totalTracksCount,
+                        totalArtistsCount: hotPresentation.totalArtistsCount,
+                        clock: viewModel.listeningClock,
+                        wideLayout: true,
+                        compact: false
+                    )
+                    .equatable()
+
+                    Divider()
+                        .opacity(0.24)
+
+                    SonicJournalArtistStrip(
+                        items: hotPresentation.artists,
+                        itemsByTracks: hotPresentation.artistsByTracks,
+                        artworkBaseURL: store.currentServer?.artworkBaseURL,
+                        totalArtistsCount: hotPresentation.totalArtistsCount,
+                        availableWidth: 920,
+                        compact: false
+                    )
+                    .equatable()
                 }
                 .padding(.horizontal, 24)
                 .padding(.top, 20)
@@ -172,6 +258,17 @@ struct PadHomeView: View {
         }
         .navigationDestination(item: $selectedAlbumID) { albumID in
             albumDetailDestination(albumID: albumID)
+        }
+        .navigationDestination(item: $selectedInsightSummary) { summary in
+            InsightDetailLoaderView(summary: summary)
+        }
+        .sheet(isPresented: $showTrendDetailSheet) {
+            let pulse = viewModel.journalPulseSnapshot
+            TrendDetailModalSheet(
+                rangeDays: pulse.rangeDays > 0 ? pulse.rangeDays : viewModel.topAlbumsDays,
+                points: pulse.points,
+                hourlyData: pulse.hourlyData
+            )
         }
     }
 }

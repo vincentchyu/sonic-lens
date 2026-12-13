@@ -8,29 +8,33 @@ import UIKit
 
 // MARK: - OS 26+ Liquid Glass 渐进增强修饰器
 
-extension View {
-    /// 胶囊形 Liquid Glass 控件样式：OS 26+ 使用原生 `.glassEffect`，旧版本或性能模式自动回退。
-    @ViewBuilder
-    func sonicLiquidGlassCapsule(
-        tint: Color? = nil,
-        isActive: Bool = false,
-        performanceModeEnabled: Bool = false
-    ) -> some View {
-        if !performanceModeEnabled, #available(macOS 26.0, iOS 26.0, *) {
+private struct SonicLiquidGlassCapsuleModifier: ViewModifier {
+    let tint: Color?
+    let isActive: Bool
+    let performanceModeEnabled: Bool
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
+    func body(content: Content) -> some View {
+        let useOpaqueFallback = performanceModeEnabled || reduceTransparency
+        let borderOpacity = colorSchemeContrast == .increased ? 0.38 : (isActive ? 0.28 : 0.16)
+
+        if !useOpaqueFallback, #available(macOS 26.0, iOS 26.0, *) {
             if let tint {
-                self.glassEffect(
+                content.glassEffect(
                     .regular.tint(tint.opacity(isActive ? 0.42 : 0.22)).interactive(),
                     in: .capsule
                 )
             } else {
-                self.glassEffect(.regular.interactive(), in: .capsule)
+                content.glassEffect(.regular.interactive(), in: .capsule)
             }
         } else {
-            self
+            content
                 .background {
-                    if performanceModeEnabled {
+                    if useOpaqueFallback {
                         Capsule()
-                            .fill(isActive ? (tint ?? Color.blue).opacity(0.32) : SonicTheme.card.opacity(0.92))
+                            .fill(isActive ? (tint ?? Color.blue).opacity(0.32) : SonicTheme.opaqueCard)
                     } else if let tint, isActive {
                         Capsule()
                             .fill(tint.opacity(0.28))
@@ -42,34 +46,40 @@ extension View {
                 }
                 .overlay(
                     Capsule()
-                        .stroke(.white.opacity(isActive ? 0.28 : 0.16), lineWidth: 1)
+                        .stroke(.white.opacity(borderOpacity), lineWidth: colorSchemeContrast == .increased ? 1.2 : 1)
                 )
         }
     }
+}
 
-    /// 圆角矩形 Liquid Glass 控件样式：OS 26+ 使用原生 `.glassEffect`，旧版本或性能模式自动回退。
-    @ViewBuilder
-    func sonicLiquidGlassRoundedRect(
-        cornerRadius: CGFloat = 12,
-        tint: Color? = nil,
-        isActive: Bool = false,
-        performanceModeEnabled: Bool = false
-    ) -> some View {
+private struct SonicLiquidGlassRoundedRectModifier: ViewModifier {
+    let cornerRadius: CGFloat
+    let tint: Color?
+    let isActive: Bool
+    let performanceModeEnabled: Bool
+
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
+    func body(content: Content) -> some View {
+        let useOpaqueFallback = performanceModeEnabled || reduceTransparency
+        let borderOpacity = colorSchemeContrast == .increased ? 0.36 : (isActive ? 0.26 : 0.14)
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        if !performanceModeEnabled, #available(macOS 26.0, iOS 26.0, *) {
+
+        if !useOpaqueFallback, #available(macOS 26.0, iOS 26.0, *) {
             if let tint {
-                self.glassEffect(
+                content.glassEffect(
                     .regular.tint(tint.opacity(isActive ? 0.40 : 0.20)).interactive(),
                     in: .rect(cornerRadius: cornerRadius)
                 )
             } else {
-                self.glassEffect(.regular.interactive(), in: .rect(cornerRadius: cornerRadius))
+                content.glassEffect(.regular.interactive(), in: .rect(cornerRadius: cornerRadius))
             }
         } else {
-            self
+            content
                 .background {
-                    if performanceModeEnabled {
-                        shape.fill(isActive ? (tint ?? Color.blue).opacity(0.28) : Color.white.opacity(0.12))
+                    if useOpaqueFallback {
+                        shape.fill(isActive ? (tint ?? Color.blue).opacity(0.28) : SonicTheme.opaqueCard)
                     } else if let tint, isActive {
                         shape
                             .fill(tint.opacity(0.28))
@@ -79,9 +89,43 @@ extension View {
                     }
                 }
                 .overlay(
-                    shape.stroke(.white.opacity(isActive ? 0.26 : 0.14), lineWidth: 1)
+                    shape.stroke(.white.opacity(borderOpacity), lineWidth: colorSchemeContrast == .increased ? 1.2 : 1)
                 )
         }
+    }
+}
+
+extension View {
+    /// 胶囊形 Liquid Glass 控件样式：OS 26+ 使用原生 `.glassEffect`，旧版本、性能模式或系统降低透明度时自动回退。
+    func sonicLiquidGlassCapsule(
+        tint: Color? = nil,
+        isActive: Bool = false,
+        performanceModeEnabled: Bool = false
+    ) -> some View {
+        modifier(
+            SonicLiquidGlassCapsuleModifier(
+                tint: tint,
+                isActive: isActive,
+                performanceModeEnabled: performanceModeEnabled
+            )
+        )
+    }
+
+    /// 圆角矩形 Liquid Glass 控件样式：OS 26+ 使用原生 `.glassEffect`，旧版本、性能模式或系统降低透明度时自动回退。
+    func sonicLiquidGlassRoundedRect(
+        cornerRadius: CGFloat = 12,
+        tint: Color? = nil,
+        isActive: Bool = false,
+        performanceModeEnabled: Bool = false
+    ) -> some View {
+        modifier(
+            SonicLiquidGlassRoundedRectModifier(
+                cornerRadius: cornerRadius,
+                tint: tint,
+                isActive: isActive,
+                performanceModeEnabled: performanceModeEnabled
+            )
+        )
     }
 }
 

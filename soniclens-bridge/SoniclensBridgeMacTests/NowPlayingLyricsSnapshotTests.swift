@@ -684,6 +684,13 @@ final class NowPlayingLyricsSnapshotTests: XCTestCase {
                             }
                             .frame(width: metrics.leftColumnWidth, height: stageHeight, alignment: .topLeading)
 
+                            if !showsArtworkColumn {
+                                Rectangle()
+                                    .fill(Color.white.opacity(0.10))
+                                    .frame(width: 1)
+                                    .padding(.vertical, 6)
+                            }
+
                             Group {
                                 if showsLyricsInPrimary {
                                     NowPlayingLyricsPanel(
@@ -711,14 +718,22 @@ final class NowPlayingLyricsSnapshotTests: XCTestCase {
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
                             if metrics.stageMode == .wideTheaterTriple, let rightWidth = metrics.rightColumnWidth {
-                                MacNowPlayingTheaterInsightColumn(
-                                    items: insights,
-                                    selectedInsightIndex: .constant(0),
-                                    insightViewMode: .constant(.current),
-                                    actionState: insightActionState,
-                                    onGenerateInsight: onGenerateInsight,
-                                    onCollapse: {}
-                                )
+                                HStack(alignment: .top, spacing: 20) {
+                                    Rectangle()
+                                        .fill(Color.white.opacity(0.10))
+                                        .frame(width: 1)
+                                        .padding(.vertical, 6)
+
+                                    MacNowPlayingTheaterInsightColumn(
+                                        items: insights,
+                                        selectedInsightIndex: .constant(0),
+                                        insightViewMode: .constant(.current),
+                                        actionState: insightActionState,
+                                        onGenerateInsight: onGenerateInsight,
+                                        onCollapse: {}
+                                    )
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                                }
                                 .frame(width: rightWidth, height: stageHeight, alignment: .topLeading)
                             }
                         }

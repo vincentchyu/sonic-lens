@@ -1,12 +1,12 @@
 import SwiftUI
 import Foundation
 
-private enum InsightWorkbenchSelection: Hashable {
+enum InsightWorkbenchSelection: Hashable {
     case primary
     case history(Int64)
 }
 
-private struct InsightWorkbenchVersionCard: Identifiable {
+struct InsightWorkbenchVersionCard: Identifiable {
     let id: Int64
     let selection: InsightWorkbenchSelection
     let title: String
@@ -113,6 +113,10 @@ struct InsightDetailView: View {
     @Binding var selectedInsightIndex: Int
     @Binding var insightViewMode: InsightViewMode
     let showsContextHeader: Bool
+    let regenerateTitle: String?
+    let isRegenerateDisabled: Bool
+    let isRegenerating: Bool
+    let onRegenerate: (() -> Void)?
 
     @StateObject private var feedbackViewModel = InsightFeedbackViewModel()
     @State private var historySummaries: [InsightSummary] = []
@@ -129,19 +133,28 @@ struct InsightDetailView: View {
     @State private var historyPreviewRequestToken = UUID()
     @State private var historyPreviewTask: Task<Void, Never>?
     @State private var isVersionRailExpanded: Bool = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         insight: Insight,
         allInsights: [Insight] = [],
         selectedInsightIndex: Binding<Int> = .constant(0),
         insightViewMode: Binding<InsightViewMode> = .constant(.current),
-        showsContextHeader: Bool = true
+        showsContextHeader: Bool = true,
+        regenerateTitle: String? = nil,
+        isRegenerateDisabled: Bool = false,
+        isRegenerating: Bool = false,
+        onRegenerate: (() -> Void)? = nil
     ) {
         self.insight = insight
         self.allInsights = allInsights
         self._selectedInsightIndex = selectedInsightIndex
         self._insightViewMode = insightViewMode
         self.showsContextHeader = showsContextHeader
+        self.regenerateTitle = regenerateTitle
+        self.isRegenerateDisabled = isRegenerateDisabled
+        self.isRegenerating = isRegenerating
+        self.onRegenerate = onRegenerate
     }
 
     private var isPhoneLayout: Bool {
@@ -282,37 +295,55 @@ struct InsightDetailView: View {
         }
     }
 
+    private var hasHeaderToolbarLine: Bool {
+        versionCards.count > 1 || onRegenerate != nil
+    }
+
+    @ViewBuilder
     private var workbenchBody: some View {
+        let shouldShowRail = versionCards.count > 1 && isVersionRailExpanded
+        let readingMaxWidth: CGFloat? = showsContextHeader ? (shouldShowRail ? 1080 : 740) : nil
+
         VStack(alignment: .leading, spacing: layoutMetrics.pageSectionSpacing) {
             if showsContextHeader {
                 InsightDetailHeader(insight: insight)
             }
 
-            VStack(alignment: .leading, spacing: layoutMetrics.headerContentSpacing) {
+            VStack(alignment: .leading, spacing: hasHeaderToolbarLine ? 12 : layoutMetrics.headerContentSpacing) {
                 workbenchHeader
                 workbenchContent
             }
         }
-        .textSelection(.enabled)
+        .frame(maxWidth: readingMaxWidth, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: showsContextHeader ? .center : .leading)
     }
 
+    @ViewBuilder
     private var workbenchHeader: some View {
-        InsightWorkbenchHeaderBar(
-            subtitle: versionCards.count > 1
-                ? "默认展示推荐版本，点击胶囊可快速切换历史版本对比。"
-                : "沉浸阅读排版，专注查看当前音眸解读内容。",
-            versionCountText: versionCountText,
-            cards: versionCards,
-            selectedSelection: selectedWorkbenchVersion,
-            isCompact: isPhoneLayout,
-            isRailExpanded: isVersionRailExpanded,
-            onSelectCard: selectVersionCard,
-            onToggleRail: {
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    isVersionRailExpanded.toggle()
-                }
-            }
-        )
+        if hasHeaderToolbarLine {
+            InsightWorkbenchHeaderBar(
+                versionCountText: versionCountText,
+                cards: versionCards,
+                selectedSelection: selectedWorkbenchVersion,
+                isCompact: isPhoneLayout,
+                isRailExpanded: isVersionRailExpanded,
+                activeProviderLine: displayedInsight.providerLine,
+                regenerateTitle: regenerateTitle,
+                isRegenerateDisabled: isRegenerateDisabled,
+                isRegenerating: isRegenerating,
+                onSelectCard: selectVersionCard,
+                onToggleRail: {
+                    if reduceMotion {
+                        isVersionRailExpanded.toggle()
+                    } else {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            isVersionRailExpanded.toggle()
+                        }
+                    }
+                },
+                onRegenerate: onRegenerate
+            )
+        }
     }
 
     @ViewBuilder
@@ -387,37 +418,38 @@ struct InsightDetailView: View {
     }
 
     private var versionPreviewCard: some View {
-        DetailSectionCard(title: previewCardTitle, compact: isPhoneLayout) {
-            VStack(alignment: .leading, spacing: 16) {
-                if historyPreviewLoading {
-                    ProgressView("正在加载所选版本...")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 18)
-                } else if let historyPreviewErrorMessage {
-                    versionPreviewErrorState(message: historyPreviewErrorMessage)
-                } else {
-                    previewIdentityLine
+        VStack(alignment: .leading, spacing: 24) {
+            if historyPreviewLoading {
+                ProgressView("正在加载所选版本...")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 18)
+            } else if let historyPreviewErrorMessage {
+                versionPreviewErrorState(message: historyPreviewErrorMessage)
+            } else {
+                let baseStyle = isPhoneLayout ? InsightRenderStyle.phoneCompact : InsightRenderStyle.detail
+                InsightPrimaryContentView(
+                    insight: displayedInsight,
+                    style: hasHeaderToolbarLine ? baseStyle.hidingProviderLine() : baseStyle,
+                    emptyTitle: "暂无音眸",
+                    emptySubtitle: "当前选中版本还没有可展示的音眸内容。"
+                )
 
-                    InsightPrimaryContentView(
-                        insight: displayedInsight,
-                        style: isPhoneLayout ? .phoneCompact : .detail,
-                        emptyTitle: "暂无音眸",
-                        emptySubtitle: "当前选中版本还没有可展示的音眸内容。"
-                    )
+                Divider()
+                    .opacity(0.35)
 
-                    InsightFeedbackSection(
-                        summary: feedbackViewModel.summary,
-                        history: feedbackViewModel.history,
-                        isLoading: feedbackViewModel.isLoading,
-                        isSubmitting: feedbackViewModel.isSubmitting,
-                        errorMessage: feedbackViewModel.errorMessage,
-                        isCompact: isPhoneLayout,
-                        onHelpful: submitHelpfulFeedback,
-                        onSubmitIssue: submitIssueFeedback
-                    )
-                }
+                InsightFeedbackSection(
+                    summary: feedbackViewModel.summary,
+                    history: feedbackViewModel.history,
+                    isLoading: feedbackViewModel.isLoading,
+                    isSubmitting: feedbackViewModel.isSubmitting,
+                    errorMessage: feedbackViewModel.errorMessage,
+                    isCompact: isPhoneLayout,
+                    onHelpful: submitHelpfulFeedback,
+                    onSubmitIssue: submitIssueFeedback
+                )
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func loadHistoryIfNeeded() async {
@@ -630,6 +662,10 @@ struct AlbumInsightDetailView: View {
     @Binding var selectedInsightIndex: Int
     @Binding var insightViewMode: InsightViewMode
     let showsContextHeader: Bool
+    let regenerateTitle: String?
+    let isRegenerateDisabled: Bool
+    let isRegenerating: Bool
+    let onRegenerate: (() -> Void)?
 
     @StateObject private var feedbackViewModel = InsightFeedbackViewModel()
     @State private var historySummaries: [InsightSummary] = []
@@ -646,19 +682,32 @@ struct AlbumInsightDetailView: View {
     @State private var historyPreviewRequestToken = UUID()
     @State private var historyPreviewTask: Task<Void, Never>?
     @State private var isVersionRailExpanded: Bool = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(
         insight: AlbumInsight,
         allInsights: [AlbumInsight] = [],
         selectedInsightIndex: Binding<Int> = .constant(0),
         insightViewMode: Binding<InsightViewMode> = .constant(.current),
-        showsContextHeader: Bool = true
+        showsContextHeader: Bool = true,
+        regenerateTitle: String? = nil,
+        isRegenerateDisabled: Bool = false,
+        isRegenerating: Bool = false,
+        onRegenerate: (() -> Void)? = nil
     ) {
         self.insight = insight
         self.allInsights = allInsights
         self._selectedInsightIndex = selectedInsightIndex
         self._insightViewMode = insightViewMode
         self.showsContextHeader = showsContextHeader
+        self.regenerateTitle = regenerateTitle
+        self.isRegenerateDisabled = isRegenerateDisabled
+        self.isRegenerating = isRegenerating
+        self.onRegenerate = onRegenerate
+    }
+
+    private var hasHeaderToolbarLine: Bool {
+        versionCards.count > 1 || onRegenerate != nil
     }
 
     private var isPhoneLayout: Bool {
@@ -799,37 +848,51 @@ struct AlbumInsightDetailView: View {
         }
     }
 
+    @ViewBuilder
     private var workbenchBody: some View {
+        let shouldShowRail = versionCards.count > 1 && isVersionRailExpanded
+        let readingMaxWidth: CGFloat? = showsContextHeader ? (shouldShowRail ? 1080 : 740) : nil
+
         VStack(alignment: .leading, spacing: layoutMetrics.pageSectionSpacing) {
             if showsContextHeader {
                 AlbumInsightDetailHeader(insight: insight)
             }
 
-            VStack(alignment: .leading, spacing: layoutMetrics.headerContentSpacing) {
+            VStack(alignment: .leading, spacing: hasHeaderToolbarLine ? 12 : layoutMetrics.headerContentSpacing) {
                 workbenchHeader
                 workbenchContent
             }
         }
-        .textSelection(.enabled)
+        .frame(maxWidth: readingMaxWidth, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: showsContextHeader ? .center : .leading)
     }
 
+    @ViewBuilder
     private var workbenchHeader: some View {
-        InsightWorkbenchHeaderBar(
-            subtitle: versionCards.count > 1
-                ? "默认展示推荐版本，点击胶囊可快速切换历史版本对比。"
-                : "沉浸阅读排版，专注查看当前专辑音眸解析。",
-            versionCountText: versionCountText,
-            cards: versionCards,
-            selectedSelection: selectedWorkbenchVersion,
-            isCompact: isPhoneLayout,
-            isRailExpanded: isVersionRailExpanded,
-            onSelectCard: selectVersionCard,
-            onToggleRail: {
-                withAnimation(.easeInOut(duration: 0.18)) {
-                    isVersionRailExpanded.toggle()
-                }
-            }
-        )
+        if hasHeaderToolbarLine {
+            InsightWorkbenchHeaderBar(
+                versionCountText: versionCountText,
+                cards: versionCards,
+                selectedSelection: selectedWorkbenchVersion,
+                isCompact: isPhoneLayout,
+                isRailExpanded: isVersionRailExpanded,
+                activeProviderLine: displayedInsight.providerLine,
+                regenerateTitle: regenerateTitle,
+                isRegenerateDisabled: isRegenerateDisabled,
+                isRegenerating: isRegenerating,
+                onSelectCard: selectVersionCard,
+                onToggleRail: {
+                    if reduceMotion {
+                        isVersionRailExpanded.toggle()
+                    } else {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            isVersionRailExpanded.toggle()
+                        }
+                    }
+                },
+                onRegenerate: onRegenerate
+            )
+        }
     }
 
     @ViewBuilder
@@ -904,37 +967,38 @@ struct AlbumInsightDetailView: View {
     }
 
     private var versionPreviewCard: some View {
-        DetailSectionCard(title: previewCardTitle, compact: isPhoneLayout) {
-            VStack(alignment: .leading, spacing: 16) {
-                if historyPreviewLoading {
-                    ProgressView("正在加载所选版本...")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 18)
-                } else if let historyPreviewErrorMessage {
-                    versionPreviewErrorState(message: historyPreviewErrorMessage)
-                } else {
-                    previewIdentityLine
+        VStack(alignment: .leading, spacing: 24) {
+            if historyPreviewLoading {
+                ProgressView("正在加载所选版本...")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 18)
+            } else if let historyPreviewErrorMessage {
+                versionPreviewErrorState(message: historyPreviewErrorMessage)
+            } else {
+                AlbumInsightPrimaryContentView(
+                    insight: displayedInsight,
+                    compact: isPhoneLayout,
+                    showsMetadataRow: !hasHeaderToolbarLine,
+                    emptyTitle: "暂无专辑音眸",
+                    emptySubtitle: "当前选中版本还没有可展示的音眸内容。"
+                )
 
-                    AlbumInsightPrimaryContentView(
-                        insight: displayedInsight,
-                        compact: isPhoneLayout,
-                        emptyTitle: "暂无专辑音眸",
-                        emptySubtitle: "当前选中版本还没有可展示的音眸内容。"
-                    )
+                Divider()
+                    .opacity(0.35)
 
-                    InsightFeedbackSection(
-                        summary: feedbackViewModel.summary,
-                        history: feedbackViewModel.history,
-                        isLoading: feedbackViewModel.isLoading,
-                        isSubmitting: feedbackViewModel.isSubmitting,
-                        errorMessage: feedbackViewModel.errorMessage,
-                        isCompact: isPhoneLayout,
-                        onHelpful: submitHelpfulFeedback,
-                        onSubmitIssue: submitIssueFeedback
-                    )
-                }
+                InsightFeedbackSection(
+                    summary: feedbackViewModel.summary,
+                    history: feedbackViewModel.history,
+                    isLoading: feedbackViewModel.isLoading,
+                    isSubmitting: feedbackViewModel.isSubmitting,
+                    errorMessage: feedbackViewModel.errorMessage,
+                    isCompact: isPhoneLayout,
+                    onHelpful: submitHelpfulFeedback,
+                    onSubmitIssue: submitIssueFeedback
+                )
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func loadHistoryIfNeeded() async {
@@ -1139,110 +1203,156 @@ struct AlbumInsightDetailView: View {
     }
 }
 
-private struct InsightWorkbenchHeaderBar: View {
-    let subtitle: String
+struct InsightWorkbenchHeaderBar: View {
     let versionCountText: String
     let cards: [InsightWorkbenchVersionCard]
     let selectedSelection: InsightWorkbenchSelection
-    let isCompact: Bool
-    let isRailExpanded: Bool
+    var isCompact: Bool
+    var isRailExpanded: Bool
+    var isImmersiveDark: Bool = false
+    var activeProviderLine: String? = nil
+    var regenerateTitle: String? = nil
+    var isRegenerateDisabled: Bool = false
+    var isRegenerating: Bool = false
     let onSelectCard: (InsightWorkbenchVersionCard) -> Void
     let onToggleRail: () -> Void
+    var onRegenerate: (() -> Void)? = nil
 
     private var hasMultipleVersions: Bool {
         cards.count > 1
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if isCompact {
-                VStack(alignment: .leading, spacing: 8) {
-                    headerTexts
-                    actionControls
-                }
-            } else {
-                HStack(alignment: .center, spacing: 12) {
-                    headerTexts
-                    Spacer(minLength: 12)
-                    actionControls
-                }
-            }
+    private var selectedCard: InsightWorkbenchVersionCard? {
+        cards.first(where: { $0.selection == selectedSelection }) ?? cards.first
+    }
 
-            if hasMultipleVersions {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
+    private var selectedBadgeLabel: String {
+        guard let selectedCard else { return "版本" }
+        if selectedCard.badges.contains("当前推荐") {
+            return "推荐"
+        }
+        if let score = selectedCard.score, score != 0 {
+            return score > 0 ? "+\(score)" : "\(score)"
+        }
+        return "历史"
+    }
+
+    var body: some View {
+        if hasMultipleVersions || onRegenerate != nil {
+            HStack(alignment: .center, spacing: 8) {
+                if let line = compactProviderLine(activeProviderLine) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(SonicTheme.amberAccent)
+                        Text(line)
+                            .font(SonicTypography.metaLabel(compact: isCompact))
+                            .foregroundStyle(isImmersiveDark ? Color.white.opacity(0.68) : SonicTheme.textSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+
+                if hasMultipleVersions {
+                    Menu {
                         ForEach(cards) { card in
                             let isSelected = selectedSelection == card.selection
+                            let providerText = card.provider?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                                ? (card.provider ?? card.title)
+                                : card.title
+                            let scoreSuffix = (card.score ?? 0) != 0
+                                ? " (\(card.score! > 0 ? "+\(card.score!)" : "\(card.score!)"))"
+                                : ""
+                            let badgeSuffix = card.badges.contains("当前推荐") ? " · 推荐" : ""
                             Button {
                                 onSelectCard(card)
                             } label: {
-                                HStack(spacing: 6) {
-                                    Text(card.provider?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? (card.provider ?? card.title) : card.title)
-                                        .font(SonicTypography.metaValue(compact: isCompact))
-                                        .lineLimit(1)
-                                    if let score = card.score, score != 0 {
-                                        Text(score > 0 ? "+\(score)" : "\(score)")
-                                            .font(SonicTypography.metaLabel(compact: isCompact))
-                                            .monospacedDigit()
-                                            .foregroundStyle(score > 0 ? Color.green : Color.red)
-                                    }
-                                    if card.badges.contains("当前推荐") {
-                                        Text("推荐")
-                                            .font(SonicTypography.metaLabel(compact: true))
-                                            .foregroundStyle(SonicTheme.primary)
-                                    }
+                                if isSelected {
+                                    Label("\(providerText)\(scoreSuffix)\(badgeSuffix)", systemImage: "checkmark")
+                                } else {
+                                    Text("\(providerText)\(scoreSuffix)\(badgeSuffix)")
                                 }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
-                                .background(
-                                    isSelected ? SonicTheme.primary.opacity(0.16) : Color.primary.opacity(0.05),
-                                    in: Capsule()
-                                )
-                                .overlay(
-                                    Capsule()
-                                        .stroke(isSelected ? SonicTheme.primary.opacity(0.45) : Color.clear, lineWidth: 1)
-                                )
                             }
-                            .buttonStyle(.plain)
                         }
-                    }
-                }
-            }
-        }
-    }
 
-    private var headerTexts: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("版本工作台")
-                .font(SonicTypography.cardTitle(compact: isCompact))
-                .foregroundStyle(SonicTheme.textPrimary)
-            Text(subtitle)
-                .font(SonicTypography.listSecondary(compact: isCompact))
-                .foregroundStyle(SonicTheme.textSecondary)
-        }
-    }
+                        Divider()
 
-    private var actionControls: some View {
-        HStack(spacing: 8) {
-            if hasMultipleVersions {
-                Button(action: onToggleRail) {
-                    Label(isRailExpanded ? "收起版本列表" : "展开版本列表", systemImage: isRailExpanded ? "sidebar.left" : "list.bullet.rectangle")
+                        Button(action: onToggleRail) {
+                            Label(
+                                isRailExpanded ? "收起版本对照列表" : "展开版本对照列表",
+                                systemImage: isRailExpanded ? "sidebar.left" : "list.bullet.rectangle"
+                            )
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("\(selectedBadgeLabel) · \(versionCountText)")
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8.5, weight: .semibold))
+                        }
                         .font(SonicTypography.metaLabel(compact: isCompact))
-                        .foregroundStyle(SonicTheme.primary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(SonicTheme.primary.opacity(0.10), in: Capsule())
+                        .foregroundStyle(SonicTheme.amberAccent)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3.5)
+                        .background(SonicTheme.amberAccent.opacity(0.12), in: Capsule())
+                        .overlay(
+                            Capsule()
+                                .stroke(SonicTheme.amberAccent.opacity(0.28), lineWidth: 0.7)
+                        )
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
                 }
-                .buttonStyle(.plain)
-            }
 
-            Text(versionCountText)
-                .font(SonicTypography.metaLabel(compact: isCompact))
-                .foregroundStyle(SonicTheme.textSecondary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Color.primary.opacity(0.06), in: Capsule())
+                Spacer(minLength: 6)
+
+                if let regenerateTitle, let onRegenerate {
+                    Button(action: onRegenerate) {
+                        HStack(spacing: 4) {
+                            if isRegenerating {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                            }
+                            Text(regenerateTitle)
+                                .font(SonicTypography.metaValue(compact: isCompact))
+                        }
+                        .foregroundStyle(
+                            isRegenerateDisabled
+                                ? (isImmersiveDark ? Color.white.opacity(0.35) : SonicTheme.textSecondary.opacity(0.45))
+                                : SonicTheme.amberAccent
+                        )
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(
+                            isImmersiveDark ? Color.white.opacity(0.08) : Color.primary.opacity(0.045),
+                            in: Capsule()
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isRegenerateDisabled)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private func compactProviderLine(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let parts = trimmed.components(separatedBy: " · ")
+        guard parts.count == 2 else { return trimmed }
+        let provider = parts[0]
+        var dateText = parts[1]
+        if let tRange = dateText.range(of: "T"), dateText.count >= 16 {
+            let clean = dateText.replacingOccurrences(of: "T", with: " ")
+            dateText = String(clean.prefix(16))
+            _ = tRange
+        }
+        return "\(provider) · \(dateText)"
     }
 }
 
@@ -1250,17 +1360,30 @@ struct InsightDetailHeader: View {
     let insight: Insight
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(SonicTheme.primary)
+                    .frame(width: 6, height: 6)
+                Text("LINER NOTES · 曲目音眸")
+                    .font(SonicTypography.metaLabel())
+                    .tracking(0.8)
+                    .foregroundStyle(SonicTheme.textSecondary)
+            }
+
             Text(insight.track)
-                .font(SonicTypography.heroTitle())
+                .font(SonicTypography.editorialTitle())
                 .foregroundStyle(SonicTheme.textPrimary)
+
             Text("\(insight.artist) · \(insight.album)")
                 .font(SonicTypography.heroSubtitle())
                 .foregroundStyle(SonicTheme.textSecondary)
+
+            Divider()
+                .opacity(0.45)
+                .padding(.top, 6)
         }
-        .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .glassCard(cornerRadius: 16)
     }
 }
 
@@ -1268,17 +1391,30 @@ struct AlbumInsightDetailHeader: View {
     let insight: AlbumInsight
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(SonicTheme.primary)
+                    .frame(width: 6, height: 6)
+                Text("LINER NOTES · 专辑音眸")
+                    .font(SonicTypography.metaLabel())
+                    .tracking(0.8)
+                    .foregroundStyle(SonicTheme.textSecondary)
+            }
+
             Text(insight.album)
-                .font(SonicTypography.heroTitle())
+                .font(SonicTypography.editorialTitle())
                 .foregroundStyle(SonicTheme.textPrimary)
+
             Text(insight.artist)
                 .font(SonicTypography.heroSubtitle())
                 .foregroundStyle(SonicTheme.textSecondary)
+
+            Divider()
+                .opacity(0.45)
+                .padding(.top, 6)
         }
-        .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .glassCard(cornerRadius: 16)
     }
 }
 
@@ -1642,39 +1778,41 @@ struct InsightRenderStyle {
     let explainBackground: Color
     let plainBlockBackground: Color
     let plainBlockBorder: Color
+    var useEditorialLayout: Bool = false
 
     static let detail = InsightRenderStyle(
-        sectionSpacing: 20,
-        blockSpacing: 22,
-        blockPadding: 14,
-        innerSpacing: 14,
-        rowSpacing: 12,
+        sectionSpacing: 22,
+        blockSpacing: 30,
+        blockPadding: 0,
+        innerSpacing: 16,
+        rowSpacing: 14,
         stacksTaggedRows: false,
         wrapBlocksInCards: false,
         showProviderLine: true,
         simplifiedCards: true,
         translationUsesItalic: false,
         providerFont: SonicTypography.metaLabel(),
-        blockTitleFont: SonicTypography.sectionTitle(),
+        blockTitleFont: SonicTypography.editorialTitle(compact: true),
         sectionTitleFont: SonicTypography.cardTitle(),
-        bodyFont: SonicTypography.readingBody(),
+        bodyFont: SonicTypography.editorialBody(),
         originalFont: SonicTypography.listPrimary(),
-        translationFont: SonicTypography.readingBody(),
-        explainFont: SonicTypography.readingBody(),
+        translationFont: SonicTypography.editorialBody(),
+        explainFont: SonicTypography.editorialBody(),
         textColor: SonicTheme.textPrimary,
         secondaryTextColor: SonicTheme.textSecondary,
         originalColor: SonicTheme.textPrimary,
         translationColor: SonicTheme.textSecondary,
         explainColor: SonicTheme.textPrimary.opacity(0.92),
         explainBackground: SonicTheme.primary.opacity(0.06),
-        plainBlockBackground: Color.primary.opacity(0.03),
-        plainBlockBorder: .clear
+        plainBlockBackground: .clear,
+        plainBlockBorder: .clear,
+        useEditorialLayout: true
     )
 
     static let immersive = InsightRenderStyle(
-        sectionSpacing: 18,
-        blockSpacing: 18,
-        blockPadding: 18,
+        sectionSpacing: 20,
+        blockSpacing: 26,
+        blockPadding: 0,
         innerSpacing: 14,
         rowSpacing: 12,
         stacksTaggedRows: false,
@@ -1682,111 +1820,57 @@ struct InsightRenderStyle {
         showProviderLine: true,
         simplifiedCards: true,
         translationUsesItalic: false,
-        providerFont: .system(size: 13, weight: .medium),
-        blockTitleFont: .system(size: 20, weight: .bold, design: .rounded),
-        sectionTitleFont: .system(size: 16, weight: .semibold),
-        bodyFont: .system(size: 19, weight: .medium),
-        originalFont: .system(size: 17, weight: .medium),
-        translationFont: .system(size: 17, weight: .medium),
-        explainFont: .system(size: 21, weight: .bold),
-        textColor: .white.opacity(0.95),
-        secondaryTextColor: .white.opacity(0.8),
-        originalColor: .white.opacity(0.8),
-        translationColor: .white.opacity(0.62),
-        explainColor: .white.opacity(0.95),
-        explainBackground: Color.white.opacity(0.045),
-        plainBlockBackground: .clear,
-        plainBlockBorder: .clear
-    )
-
-    static let compactImmersive = InsightRenderStyle(
-        sectionSpacing: 16,
-        blockSpacing: 16,
-        blockPadding: 14,
-        innerSpacing: 12,
-        rowSpacing: 10,
-        stacksTaggedRows: true,
-        wrapBlocksInCards: false,
-        showProviderLine: true,
-        simplifiedCards: true,
-        translationUsesItalic: false,
         providerFont: .system(size: 12.5, weight: .medium),
-        blockTitleFont: .system(size: 18, weight: .bold, design: .rounded),
-        sectionTitleFont: .system(size: 14.5, weight: .semibold),
-        bodyFont: .system(size: 15.5, weight: .regular),
-        originalFont: .system(size: 15, weight: .medium),
-        translationFont: .system(size: 14.5, weight: .regular),
-        explainFont: .system(size: 15.5, weight: .medium),
+        blockTitleFont: .system(size: 21, weight: .semibold, design: .serif),
+        sectionTitleFont: .system(size: 15, weight: .semibold),
+        bodyFont: .system(size: 16.5, weight: .regular),
+        originalFont: .system(size: 15.5, weight: .medium),
+        translationFont: .system(size: 15.5, weight: .regular),
+        explainFont: .system(size: 16.5, weight: .regular),
         textColor: .white.opacity(0.94),
         secondaryTextColor: .white.opacity(0.76),
         originalColor: .white.opacity(0.86),
-        translationColor: .white.opacity(0.66),
-        explainColor: .white.opacity(0.95),
-        explainBackground: Color.white.opacity(0.055),
+        translationColor: .white.opacity(0.64),
+        explainColor: .white.opacity(0.94),
+        explainBackground: Color.white.opacity(0.05),
         plainBlockBackground: .clear,
-        plainBlockBorder: .clear
+        plainBlockBorder: .clear,
+        useEditorialLayout: true
     )
 
-    static let theaterCompanion = InsightRenderStyle(
-        sectionSpacing: 14,
-        blockSpacing: 16,
-        blockPadding: 14,
-        innerSpacing: 10,
-        rowSpacing: 8,
+    static let compactImmersive = InsightRenderStyle(
+        sectionSpacing: 18,
+        blockSpacing: 22,
+        blockPadding: 0,
+        innerSpacing: 12,
+        rowSpacing: 10,
         stacksTaggedRows: true,
         wrapBlocksInCards: false,
         showProviderLine: true,
         simplifiedCards: true,
         translationUsesItalic: false,
         providerFont: .system(size: 12, weight: .medium),
-        blockTitleFont: .system(size: 16, weight: .bold, design: .rounded),
-        sectionTitleFont: .system(size: 13.5, weight: .semibold),
-        bodyFont: .system(size: 15, weight: .regular),
+        blockTitleFont: .system(size: 19, weight: .semibold, design: .serif),
+        sectionTitleFont: .system(size: 14.5, weight: .semibold),
+        bodyFont: .system(size: 15.5, weight: .regular),
         originalFont: .system(size: 14.5, weight: .medium),
-        translationFont: .system(size: 13.5, weight: .regular),
-        explainFont: .system(size: 15.5, weight: .semibold),
+        translationFont: .system(size: 14.5, weight: .regular),
+        explainFont: .system(size: 15.5, weight: .regular),
         textColor: .white.opacity(0.94),
-        secondaryTextColor: .white.opacity(0.72),
+        secondaryTextColor: .white.opacity(0.76),
         originalColor: .white.opacity(0.86),
-        translationColor: .white.opacity(0.60),
-        explainColor: .white.opacity(0.95),
-        explainBackground: Color.white.opacity(0.05),
+        translationColor: .white.opacity(0.64),
+        explainColor: .white.opacity(0.94),
+        explainBackground: Color.white.opacity(0.055),
         plainBlockBackground: .clear,
-        plainBlockBorder: .clear
+        plainBlockBorder: .clear,
+        useEditorialLayout: true
     )
 
-    static let phoneCompact = InsightRenderStyle(
-        sectionSpacing: 14,
-        blockSpacing: 12,
-        blockPadding: 14,
-        innerSpacing: 10,
-        rowSpacing: 8,
-        stacksTaggedRows: true,
-        wrapBlocksInCards: false,
-        showProviderLine: true,
-        simplifiedCards: true,
-        translationUsesItalic: true,
-        providerFont: .caption,
-        blockTitleFont: .system(size: 18, weight: .bold, design: .rounded),
-        sectionTitleFont: .system(size: 13, weight: .semibold),
-        bodyFont: .system(size: 16, weight: .medium),
-        originalFont: .system(size: 15, weight: .medium),
-        translationFont: .system(size: 14, weight: .medium),
-        explainFont: .system(size: 17, weight: .semibold),
-        textColor: SonicTheme.textPrimary,
-        secondaryTextColor: SonicTheme.textSecondary,
-        originalColor: SonicTheme.textPrimary,
-        translationColor: SonicTheme.textSecondary,
-        explainColor: SonicTheme.textPrimary,
-        explainBackground: Color.black.opacity(0.04),
-        plainBlockBackground: Color.black.opacity(0.03),
-        plainBlockBorder: Color.black.opacity(0.07)
-    )
-
-    static let phoneImmersive = InsightRenderStyle(
+    static let theaterCompanion = InsightRenderStyle(
         sectionSpacing: 16,
-        blockSpacing: 16,
-        blockPadding: 14,
+        blockSpacing: 22,
+        blockPadding: 0,
         innerSpacing: 12,
         rowSpacing: 10,
         stacksTaggedRows: true,
@@ -1794,21 +1878,80 @@ struct InsightRenderStyle {
         showProviderLine: true,
         simplifiedCards: true,
         translationUsesItalic: false,
-        providerFont: .system(size: 13, weight: .medium),
-        blockTitleFont: .system(size: 19, weight: .bold, design: .rounded),
+        providerFont: .system(size: 12, weight: .medium),
+        blockTitleFont: .system(size: 18.5, weight: .semibold, design: .serif),
         sectionTitleFont: .system(size: 14, weight: .semibold),
-        bodyFont: .system(size: 17, weight: .medium),
-        originalFont: .system(size: 16, weight: .medium),
-        translationFont: .system(size: 15, weight: .medium),
-        explainFont: .system(size: 18, weight: .semibold),
-        textColor: .white.opacity(0.95),
-        secondaryTextColor: .white.opacity(0.72),
+        bodyFont: .system(size: 15, weight: .regular),
+        originalFont: .system(size: 14.5, weight: .medium),
+        translationFont: .system(size: 13.5, weight: .regular),
+        explainFont: .system(size: 15, weight: .regular),
+        textColor: .white.opacity(0.94),
+        secondaryTextColor: .white.opacity(0.74),
         originalColor: .white.opacity(0.86),
         translationColor: .white.opacity(0.62),
+        explainColor: .white.opacity(0.94),
+        explainBackground: Color.white.opacity(0.05),
+        plainBlockBackground: .clear,
+        plainBlockBorder: .clear,
+        useEditorialLayout: true
+    )
+
+    static let phoneCompact = InsightRenderStyle(
+        sectionSpacing: 16,
+        blockSpacing: 24,
+        blockPadding: 0,
+        innerSpacing: 12,
+        rowSpacing: 10,
+        stacksTaggedRows: true,
+        wrapBlocksInCards: false,
+        showProviderLine: true,
+        simplifiedCards: true,
+        translationUsesItalic: true,
+        providerFont: SonicTypography.metaLabel(compact: true),
+        blockTitleFont: SonicTypography.editorialTitle(compact: true),
+        sectionTitleFont: SonicTypography.cardTitle(compact: true),
+        bodyFont: SonicTypography.editorialBody(compact: true),
+        originalFont: SonicTypography.listPrimary(compact: true),
+        translationFont: SonicTypography.listSecondary(compact: true),
+        explainFont: SonicTypography.editorialBody(compact: true),
+        textColor: SonicTheme.textPrimary,
+        secondaryTextColor: SonicTheme.textSecondary,
+        originalColor: SonicTheme.textPrimary,
+        translationColor: SonicTheme.textSecondary,
+        explainColor: SonicTheme.textPrimary,
+        explainBackground: SonicTheme.primary.opacity(0.06),
+        plainBlockBackground: .clear,
+        plainBlockBorder: .clear,
+        useEditorialLayout: true
+    )
+
+    static let phoneImmersive = InsightRenderStyle(
+        sectionSpacing: 18,
+        blockSpacing: 20,
+        blockPadding: 0,
+        innerSpacing: 12,
+        rowSpacing: 10,
+        stacksTaggedRows: true,
+        wrapBlocksInCards: false,
+        showProviderLine: true,
+        simplifiedCards: true,
+        translationUsesItalic: false,
+        providerFont: .system(size: 12, weight: .medium),
+        blockTitleFont: .system(size: 18.5, weight: .semibold, design: .serif),
+        sectionTitleFont: .system(size: 15.5, weight: .semibold, design: .serif),
+        bodyFont: .system(size: 16, weight: .regular),
+        originalFont: .system(size: 15, weight: .medium),
+        translationFont: .system(size: 14.5, weight: .regular),
+        explainFont: .system(size: 16, weight: .regular),
+        textColor: .white.opacity(0.95),
+        secondaryTextColor: .white.opacity(0.74),
+        originalColor: .white.opacity(0.86),
+        translationColor: .white.opacity(0.64),
         explainColor: .white.opacity(0.95),
         explainBackground: Color.white.opacity(0.06),
         plainBlockBackground: .clear,
-        plainBlockBorder: .clear
+        plainBlockBorder: .clear,
+        useEditorialLayout: true
     )
 
     func hidingProviderLine() -> InsightRenderStyle {
@@ -1837,7 +1980,8 @@ struct InsightRenderStyle {
             explainColor: explainColor,
             explainBackground: explainBackground,
             plainBlockBackground: plainBlockBackground,
-            plainBlockBorder: plainBlockBorder
+            plainBlockBorder: plainBlockBorder,
+            useEditorialLayout: useEditorialLayout
         )
     }
 }
@@ -1864,15 +2008,32 @@ struct InsightRichContentView: View {
     let style: InsightRenderStyle
 
     var body: some View {
-        LazyVStack(alignment: .leading, spacing: style.blockSpacing) {
+        let blocks = insight.displayBlocks
+        VStack(alignment: .leading, spacing: style.blockSpacing) {
             if style.showProviderLine, let providerLine = insight.providerLine {
-                Text(providerLine)
-                    .font(style.providerFont)
-                    .foregroundStyle(style.secondaryTextColor)
+                if style.useEditorialLayout {
+                    HStack(spacing: 6) {
+                        Image(systemName: "sparkles")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(SonicTheme.amberAccent)
+                        Text(providerLine)
+                            .font(style.providerFont)
+                            .foregroundStyle(style.secondaryTextColor)
+                    }
+                    .padding(.bottom, 2)
+                } else {
+                    Text(providerLine)
+                        .font(style.providerFont)
+                        .foregroundStyle(style.secondaryTextColor)
+                }
             }
 
-            ForEach(insight.displayBlocks) { block in
-                InsightDisplayBlockView(block: block, style: style)
+            ForEach(Array(blocks.enumerated()), id: \.element.id) { index, block in
+                InsightDisplayBlockView(
+                    block: block,
+                    style: style,
+                    isLeadBlock: index == 0
+                )
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1882,23 +2043,53 @@ struct InsightRichContentView: View {
 private struct InsightDisplayBlockView: View {
     let block: InsightDisplayBlock
     let style: InsightRenderStyle
+    var isLeadBlock: Bool = false
 
     var body: some View {
         let content = VStack(alignment: .leading, spacing: style.innerSpacing) {
+            if style.useEditorialLayout && !isLeadBlock {
+                Rectangle()
+                    .fill(style.secondaryTextColor.opacity(0.18))
+                    .frame(height: 1)
+                    .padding(.bottom, 6)
+            }
+
             Text(blockTitle)
                 .font(style.blockTitleFont)
                 .foregroundStyle(style.textColor)
 
             switch block {
             case let .text(_, _, text):
-                InsightTaggedContentView(text: text, style: style)
+                if style.useEditorialLayout && isLeadBlock {
+                    InsightTaggedContentView(text: text, style: style)
+                        .padding(.leading, 14)
+                        .overlay(alignment: .leading) {
+                            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                                .fill(SonicTheme.amberAccent.opacity(0.75))
+                                .frame(width: 2.5)
+                                .padding(.vertical, 3)
+                        }
+                } else {
+                    InsightTaggedContentView(text: text, style: style)
+                }
             case let .sections(_, _, sections):
                 VStack(alignment: .leading, spacing: style.sectionSpacing) {
                     ForEach(sections) { section in
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("【\(section.title)】")
-                                .font(style.sectionTitleFont)
-                                .foregroundStyle(style.secondaryTextColor)
+                            if style.useEditorialLayout {
+                                HStack(spacing: 8) {
+                                    Circle()
+                                        .fill(SonicTheme.amberAccent.opacity(0.85))
+                                        .frame(width: 5, height: 5)
+                                    Text(section.title)
+                                        .font(style.sectionTitleFont)
+                                        .foregroundStyle(style.textColor)
+                                }
+                            } else {
+                                Text("【\(section.title)】")
+                                    .font(style.sectionTitleFont)
+                                    .foregroundStyle(style.secondaryTextColor)
+                            }
                             InsightTaggedContentView(text: section.content, style: style)
                         }
                     }
@@ -1911,6 +2102,9 @@ private struct InsightDisplayBlockView: View {
             content
                 .padding(style.blockPadding)
                 .glassCard(cornerRadius: 14, isSimplified: style.simplifiedCards)
+        } else if style.useEditorialLayout {
+            content
+                .padding(.vertical, style.blockPadding)
         } else {
             content
                 .padding(style.blockPadding)
@@ -1942,7 +2136,12 @@ private struct InsightTaggedContentView: View {
                 ForEach(Array(segments.enumerated()), id: \.offset) { item in
                     switch item.element {
                     case let .text(text):
-                        InsightBodyText(text: text, color: style.textColor, font: style.bodyFont)
+                        InsightBodyText(
+                            text: text,
+                            color: style.textColor,
+                            font: style.bodyFont,
+                            lineSpacing: style.useEditorialLayout ? SonicTypography.editorialLineSpacing() : SonicTypography.readingLineSpacing()
+                        )
                     case let .rows(rows):
                         InsightTaggedRowsView(rows: rows, style: style)
                     case let .explain(text):
@@ -1951,7 +2150,12 @@ private struct InsightTaggedContentView: View {
                 }
             }
         } else {
-            InsightBodyText(text: text, color: style.textColor, font: style.bodyFont)
+            InsightBodyText(
+                text: text,
+                color: style.textColor,
+                font: style.bodyFont,
+                lineSpacing: style.useEditorialLayout ? SonicTypography.editorialLineSpacing() : SonicTypography.readingLineSpacing()
+            )
         }
     }
 }
@@ -1961,7 +2165,7 @@ private struct InsightTaggedRowsView: View {
     let style: InsightRenderStyle
 
     var body: some View {
-        LazyVStack(alignment: .leading, spacing: style.rowSpacing) {
+        VStack(alignment: .leading, spacing: style.rowSpacing) {
             ForEach(Array(rows.enumerated()), id: \.offset) { item in
                 let row = item.element
                 if style.stacksTaggedRows {
@@ -2017,13 +2221,14 @@ private struct InsightBodyText: View {
     let text: String
     let color: Color
     let font: Font
+    var lineSpacing: CGFloat = SonicTypography.readingLineSpacing()
 
     var body: some View {
         Text(text.replacingOccurrences(of: "\\n", with: "\n"))
             .font(font)
             .foregroundStyle(color)
-            .lineSpacing(SonicTypography.readingLineSpacing())
-            .fixedSize(horizontal: false, vertical: true)
+            .lineSpacing(lineSpacing)
+            .multilineTextAlignment(.leading)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -2033,7 +2238,12 @@ private struct InsightExplainText: View {
     let style: InsightRenderStyle
 
     var body: some View {
-        InsightBodyText(text: text, color: style.explainColor, font: style.explainFont)
+        InsightBodyText(
+            text: text,
+            color: style.explainColor,
+            font: style.explainFont,
+            lineSpacing: style.useEditorialLayout ? SonicTypography.editorialLineSpacing() : SonicTypography.readingLineSpacing()
+        )
             .padding(.leading, 14)
             .padding(.trailing, 12)
             .padding(.vertical, 10)
@@ -2068,5 +2278,121 @@ private struct InsightEmptyStateCard: View {
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(style.plainBlockBorder, lineWidth: 1)
         )
+    }
+}
+
+/// 移动端/平板沉浸式播放页共享音眸容器：支持多版本下拉切换与编辑部排版
+struct ImmersiveInsightVersionPanel: View {
+    let items: [Insight]
+    let style: InsightRenderStyle
+    let isCompact: Bool
+    var horizontalPadding: CGFloat = 12
+    var verticalPadding: CGFloat = 12
+
+    @State private var selectedIndex: Int = 0
+    @State private var showHistoryList: Bool = false
+
+    private var currentInsight: Insight? {
+        guard !items.isEmpty else { return nil }
+        return items.indices.contains(selectedIndex) ? items[selectedIndex] : items.first
+    }
+
+    private var workbenchCards: [InsightWorkbenchVersionCard] {
+        items.enumerated().map { index, item in
+            InsightWorkbenchVersionCard(
+                id: item.id,
+                selection: index == 0 ? .primary : .history(item.id),
+                title: index == 0 ? "当前推荐" : "历史版本",
+                provider: item.llmProvider,
+                createdAt: item.createdAt,
+                score: item.totalScore,
+                feedbackStatusText: "",
+                analysisSummary: item.analysisSummary,
+                badges: index == 0 ? ["当前推荐"] : []
+            )
+        }
+    }
+
+    private var selectedSelection: InsightWorkbenchSelection {
+        guard items.indices.contains(selectedIndex), selectedIndex > 0 else {
+            return .primary
+        }
+        return .history(items[selectedIndex].id)
+    }
+
+    private var hasMultipleVersions: Bool {
+        items.count > 1
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if hasMultipleVersions {
+                InsightWorkbenchHeaderBar(
+                    versionCountText: "共 \(items.count) 个版本",
+                    cards: workbenchCards,
+                    selectedSelection: selectedSelection,
+                    isCompact: isCompact,
+                    isRailExpanded: showHistoryList,
+                    isImmersiveDark: true,
+                    activeProviderLine: currentInsight?.providerLine,
+                    onSelectCard: { card in
+                        switch card.selection {
+                        case .primary:
+                            selectedIndex = 0
+                        case let .history(id):
+                            if let idx = items.firstIndex(where: { $0.id == id }) {
+                                selectedIndex = idx
+                            }
+                        }
+                        showHistoryList = false
+                    },
+                    onToggleRail: {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            showHistoryList.toggle()
+                        }
+                    }
+                )
+                .padding(.horizontal, horizontalPadding)
+                .padding(.top, 4)
+            }
+
+            ScrollView(.vertical, showsIndicators: false) {
+                if showHistoryList && hasMultipleVersions {
+                    InsightHistoryList(
+                        insights: items,
+                        selectedIndex: Binding(
+                            get: { selectedIndex },
+                            set: {
+                                selectedIndex = $0
+                                showHistoryList = false
+                            }
+                        )
+                    )
+                    .padding(.horizontal, horizontalPadding)
+                    .padding(.vertical, verticalPadding)
+                } else {
+                    InsightPrimaryContentView(
+                        insight: currentInsight,
+                        style: hasMultipleVersions ? style.hidingProviderLine() : style,
+                        emptyTitle: "暂无音眸",
+                        emptySubtitle: "当前曲目还没有生成洞察内容。"
+                    )
+                    .padding(.horizontal, horizontalPadding)
+                    .padding(.vertical, verticalPadding)
+                    .id("immersive-insight-\(currentInsight?.id ?? 0)")
+                }
+            }
+            .mask(
+                LinearGradient(
+                    colors: [.clear, .black.opacity(0.94), .black, .black.opacity(0.94), .clear],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+        }
+        .onChange(of: items.first?.id) { _, _ in
+            selectedIndex = 0
+            showHistoryList = false
+        }
     }
 }

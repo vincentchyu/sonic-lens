@@ -58,7 +58,7 @@ struct PadNowPlayingView: View {
                     .padding(.top, topInset)
 
                     if landscape {
-                        HStack(alignment: .center, spacing: 36) {
+                        HStack(alignment: .center, spacing: 28) {
                             PadNowPlayingArtworkColumn(
                                 nowPlaying: current,
                                 insightTeaser: viewModel.insights.primaryInsight?.teaserText,
@@ -66,19 +66,22 @@ struct PadNowPlayingView: View {
                                 favoriteStatusTagTone: favoriteStatusTagTone
                             )
                             .frame(maxWidth: 420)
-                            //.offset(x: 80)   // 向右移动 80
+
+                            Rectangle()
+                                .fill(Color.white.opacity(0.10))
+                                .frame(width: 1)
+                                .padding(.vertical, 24)
+
                             PadNowPlayingContentColumn(
                                 viewModel: viewModel,
                                 selectedTab: selectedTab,
                                 lyricsFollowMode: $lyricsFollowMode,
                                 performanceModeEnabled: performanceModeEnabled
                             )
-                            //.offset(x: 80)   // 向右移动 80
                             .padding(.bottom, 60)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-                        .padding(.horizontal, 50)
-                         //.offset(x: 80)   // 向右移动 80
+                        .padding(.horizontal, 44)
                         
                     } else {
                         ScrollView(.vertical, showsIndicators: false) {
@@ -309,10 +312,20 @@ private struct PadNowPlayingTopBar: View {
                         }) {
                             Label(lyricsFollowMode ? "跟随播放" : "自由浏览", systemImage: lyricsFollowMode ? "dot.radiowaves.left.and.right" : "hand.draw")
                                 .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(lyricsFollowMode ? SonicTheme.amberAccent : .white.opacity(0.86))
                                 .padding(.horizontal, 14)
-                                .padding(.vertical, 10)
-                                .background(Color.white.opacity(0.12), in: Capsule())
+                                .padding(.vertical, 9)
+                                .background(
+                                    (lyricsFollowMode ? SonicTheme.amberAccent.opacity(0.18) : Color.white.opacity(0.10)),
+                                    in: Capsule()
+                                )
+                                .overlay(
+                                    Capsule()
+                                        .stroke(
+                                            lyricsFollowMode ? SonicTheme.amberAccent.opacity(0.35) : Color.white.opacity(0.14),
+                                            lineWidth: 0.8
+                                        )
+                                )
                         }
                         .buttonStyle(.plain)
 
@@ -325,29 +338,59 @@ private struct PadNowPlayingTopBar: View {
                         Button(action: onClose) {
                             Image(systemName: "xmark")
                                 .font(.system(size: 16, weight: .bold))
-                                .foregroundStyle(.white)
+                                .foregroundStyle(.white.opacity(0.92))
                                 .frame(width: 40, height: 40)
                                 .background {
                                     if performanceModeEnabled {
                                         Circle()
-                                            .fill(SonicTheme.card.opacity(0.92))
+                                            .fill(Color.white.opacity(0.12))
                                     } else {
                                         Circle()
                                             .fill(.ultraThinMaterial)
+                                    }
+                                }
+                                .overlay(
+                                    Circle()
+                                        .stroke(Color.white.opacity(0.16), lineWidth: 0.8)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                HStack(spacing: 4) {
+                    ForEach(PadNowPlayingTab.allCases, id: \.self) { tab in
+                        let isSelected = selectedTab == tab
+                        Button {
+                            withAnimation(performanceModeEnabled ? nil : .easeInOut(duration: 0.16)) {
+                                selectedTab = tab
+                            }
+                        } label: {
+                            Text(tab.rawValue)
+                                .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
+                                .foregroundStyle(isSelected ? SonicTheme.amberAccent : .white.opacity(0.76))
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 6)
+                                .background {
+                                    if isSelected {
+                                        Capsule()
+                                            .fill(SonicTheme.amberAccent.opacity(0.18))
+                                            .overlay(
+                                                Capsule()
+                                                    .stroke(SonicTheme.amberAccent.opacity(0.32), lineWidth: 0.8)
+                                            )
                                     }
                                 }
                         }
                         .buttonStyle(.plain)
                     }
                 }
-
-                Picker("", selection: $selectedTab) {
-                    ForEach(PadNowPlayingTab.allCases, id: \.self) { tab in
-                        Text(tab.rawValue).tag(tab)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(maxWidth: 168)
+                .padding(3)
+                .background(Color.white.opacity(0.08), in: Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(Color.white.opacity(0.12), lineWidth: 0.8)
+                )
             }
 
             if let favoriteActionNotice {
@@ -447,22 +490,12 @@ private struct PadNowPlayingInsightPanel: View {
     let items: [Insight]
 
     var body: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            InsightPrimaryContentView(
-                insight: items.primaryInsight,
-                style: .immersive,
-                emptyTitle: "暂无音眸",
-                emptySubtitle: "当前曲目还没有生成洞察内容。"
-            )
-            .padding(.horizontal, 12)
-            .padding(.vertical, 16)
-        }
-        .mask(
-            LinearGradient(
-                colors: [.clear, .black.opacity(0.94), .black, .black.opacity(0.94), .clear],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+        ImmersiveInsightVersionPanel(
+            items: items,
+            style: .immersive,
+            isCompact: false,
+            horizontalPadding: 12,
+            verticalPadding: 16
         )
     }
 }

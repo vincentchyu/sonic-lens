@@ -2,61 +2,36 @@ import SwiftUI
 
 enum SidebarDestination: String, CaseIterable, Hashable {
     case home
-    case futureFeatures
     case albums
     case tracks
     case sonicLens
     case unreported
 
-    var title: String {
+    private var metaDestination: SonicNavigationMeta.Destination {
         switch self {
         case .home:
-            return "主页"
-        case .futureFeatures:
-            return "未来功能"
+            return .home
         case .albums:
-            return "专辑"
+            return .albums
         case .tracks:
-            return "曲目"
+            return .tracks
         case .sonicLens:
-            return "音眸"
+            return .sonicLens
         case .unreported:
-            return "未上报"
+            return .unreported
         }
+    }
+
+    var title: String {
+        SonicNavigationMeta.title(for: metaDestination)
     }
 
     var systemImage: String {
-        switch self {
-        case .home:
-            return "house"
-        case .futureFeatures:
-            return "sparkles"
-        case .albums:
-            return "square.grid.2x2"
-        case .tracks:
-            return "music.note.list"
-        case .sonicLens:
-            return "waveform.and.magnifyingglass"
-        case .unreported:
-            return "exclamationmark.triangle"
-        }
+        SonicNavigationMeta.sidebarSymbol(for: metaDestination)
     }
 
     var subtitle: String? {
-        switch self {
-        case .home:
-            return "仪表盘与播放中入口"
-        case .futureFeatures:
-            return "规划中的能力"
-        case .albums:
-            return "本地分页浏览"
-        case .tracks:
-            return "搜索、筛选与收藏"
-        case .sonicLens:
-            return "洞察与解析"
-        case .unreported:
-            return "待上报记录"
-        }
+        SonicNavigationMeta.subtitle(for: metaDestination)
     }
 
     var keyboardShortcutKey: KeyEquivalent {
@@ -71,8 +46,6 @@ enum SidebarDestination: String, CaseIterable, Hashable {
             return "4"
         case .sonicLens:
             return "5"
-        case .futureFeatures:
-            return "6"
         }
     }
 }
@@ -93,6 +66,7 @@ struct AppLayoutView: View {
     @StateObject private var libraryViewModel = LibraryViewModel()
     @StateObject private var navigationCoordinator = NavigationCoordinator()
     @AppStorage("soniclens.performanceMode") private var performanceModeEnabled: Bool = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var nowPlayingOverlayController = NowPlayingWindowOverlayController()
     @State private var quickFavoriteShortcutMonitor = MacNowPlayingShortcutMonitor()
     @State private var didApplyUIVerificationLaunchConfig = false
@@ -108,7 +82,14 @@ struct AppLayoutView: View {
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
-            SidebarView(selection: sidebarSelectionBinding)
+            SidebarView(
+                selection: sidebarSelectionBinding,
+                onOpenNowPlaying: {
+                    if store.playbackStore.hasActiveNowPlaying {
+                        showNowPlaying = true
+                    }
+                }
+            )
         } detail: {
             NavigationStack(path: $navigationCoordinator.path) {
                 contentView
@@ -137,23 +118,26 @@ struct AppLayoutView: View {
                             toolbarPageOperations
                         }
                     }
+                    .toolbarBackground(.hidden, for: .windowToolbar)
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if !showNowPlaying {
-                    Color.clear
-                        .frame(height: PlaybackBarView.regularHeight + 14)
-                        .allowsHitTesting(false)
+            .overlay(alignment: .bottomTrailing) {
+                if columnVisibility == .detailOnly {
+                    SidebarMiniPlayerLiveSlot(
+                        onOpenNowPlaying: {
+                            if store.playbackStore.hasActiveNowPlaying {
+                                showNowPlaying = true
+                            }
+                        },
+                        isFloatingCorner: true
+                    )
+                    .padding(.trailing, 22)
+                    .padding(.bottom, 18)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
+            .animation(.easeInOut(duration: 0.2), value: columnVisibility == .detailOnly)
         }
         .navigationSplitViewStyle(.balanced)
-        .overlay(alignment: .bottom) {
-            if !showNowPlaying {
-                PlaybackBarView(isExpanded: $showNowPlaying)
-                    .accessibilityIdentifier("mac_floating_playback_bar")
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-        }
         .environment(\.sonicPerformanceModeEnabled, performanceModeEnabled)
         .environmentObject(navigationCoordinator)
         .background(
@@ -215,26 +199,38 @@ struct AppLayoutView: View {
             #endif
         }
         .frame(minWidth: 760, minHeight: 560)
+        .onReceive(NotificationCenter.default.publisher(for: .sonicMenuNavigateToTab)) { notification in
+            guard let rawValue = notification.object as? String,
+                  let destination = SidebarDestination(rawValue: rawValue) else {
+                return
+            }
+            navigationCoordinator.selectTab(destination)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .sonicMenuGoBack)) { _ in
+            navigationCoordinator.goBack()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .sonicMenuGoForward)) { _ in
+            navigationCoordinator.goForward()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .sonicMenuToggleSidebar)) { _ in
+            toggleSidebarVisibility()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .sonicMenuTogglePlayback)) { _ in
+            guard store.currentServer != nil else { return }
+            triggerPlaybackToggleFromShortcut()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .sonicMenuQuickFavorite)) { _ in
+            triggerQuickFavoriteFromShortcut()
+        }
         .background(
-            Group {
-                Button("") { navigationCoordinator.goBack() }.keyboardShortcut("[", modifiers: .command)
-                Button("") { navigationCoordinator.goForward() }.keyboardShortcut("]", modifiers: .command)
-                Button("") { toggleSidebarVisibility() }.keyboardShortcut("b", modifiers: .command)
-                Button("") { navigationCoordinator.selectTab(.home) }.keyboardShortcut("1", modifiers: .control)
-                Button("") { navigationCoordinator.selectTab(.albums) }.keyboardShortcut("2", modifiers: .control)
-                Button("") { navigationCoordinator.selectTab(.tracks) }.keyboardShortcut("3", modifiers: .control)
-                Button("") { navigationCoordinator.selectTab(.unreported) }.keyboardShortcut("4", modifiers: .control)
-                Button("") { navigationCoordinator.selectTab(.sonicLens) }.keyboardShortcut("5", modifiers: .control)
-                Button("") { navigationCoordinator.selectTab(.futureFeatures) }.keyboardShortcut("6", modifiers: .control)
-                MacWindowHostProbe { window in
-                    quickFavoriteShortcutMonitor.start(
-                        window: window,
-                        canTriggerQuickFavorite: { store.playbackStore.hasActiveNowPlaying },
-                        onTriggerQuickFavorite: triggerQuickFavoriteFromShortcut,
-                        canTriggerSpacePlayback: { store.currentServer != nil && (store.playbackStore.hasActiveNowPlaying || store.playbackStore.nowPlaying != nil) },
-                        onTriggerSpacePlayback: triggerPlaybackToggleFromShortcut
-                    )
-                }
+            MacWindowHostProbe { window in
+                quickFavoriteShortcutMonitor.start(
+                    window: window,
+                    canTriggerQuickFavorite: { store.playbackStore.hasActiveNowPlaying },
+                    onTriggerQuickFavorite: triggerQuickFavoriteFromShortcut,
+                    canTriggerSpacePlayback: { store.currentServer != nil && (store.playbackStore.hasActiveNowPlaying || store.playbackStore.nowPlaying != nil) },
+                    onTriggerSpacePlayback: triggerPlaybackToggleFromShortcut
+                )
             }
             .opacity(0)
             .allowsHitTesting(false)
@@ -248,8 +244,12 @@ struct AppLayoutView: View {
         ) else {
             return
         }
-        withAnimation(.easeInOut(duration: 0.22)) {
+        if reduceMotion {
             columnVisibility = nextVisibility
+        } else {
+            withAnimation(.easeInOut(duration: 0.22)) {
+                columnVisibility = nextVisibility
+            }
         }
     }
 
@@ -312,8 +312,6 @@ struct AppLayoutView: View {
         switch navigationCoordinator.selectedTab {
         case .home:
             HomeView()
-        case .futureFeatures:
-            FutureFeaturesView()
         case .albums:
             AlbumGridView(
                 viewModel: libraryViewModel,
@@ -388,18 +386,13 @@ private struct MacPlaybackOverlayHostView: View {
                     }
                 )
             )
-            .background(
-                Button("") {
-                    if showNowPlaying {
-                        showNowPlaying = false
-                    } else if playbackStore.hasActiveNowPlaying {
-                        showNowPlaying = true
-                    }
+            .onReceive(NotificationCenter.default.publisher(for: .sonicMenuToggleNowPlaying)) { _ in
+                if showNowPlaying {
+                    showNowPlaying = false
+                } else if playbackStore.hasActiveNowPlaying {
+                    showNowPlaying = true
                 }
-                .keyboardShortcut("j", modifiers: .command)
-                .opacity(0)
-                .allowsHitTesting(false)
-            )
+            }
             .onChange(of: hasActiveNowPlaying) { _, active in
                 guard !active else { return }
                 showNowPlaying = false
@@ -409,105 +402,294 @@ private struct MacPlaybackOverlayHostView: View {
 
 struct SidebarView: View {
     @Binding var selection: SidebarDestination
+    var onOpenNowPlaying: (() -> Void)? = nil
+    var previewNowPlaying: SidebarMiniPlayerSnapshot? = nil
 
-    private let browseItems: [SidebarDestination] = [.home, .albums, .tracks, .unreported]
-    private let deepContentItems: [SidebarDestination] = [.sonicLens]
-    private let planningItems: [SidebarDestination] = [.futureFeatures]
+    private let items: [SidebarDestination] = [.home, .albums, .tracks, .unreported, .sonicLens]
 
     var body: some View {
-        List(selection: $selection) {
-            Section("浏览") {
-                ForEach(browseItems, id: \.self) { item in
-                    SidebarItemView(item: item)
-                        .tag(item)
-                        .listRowInsets(EdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6))
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                ZStack {
+                    Circle()
+                        .fill(SonicTheme.amberAccent.opacity(0.18))
+                        .frame(width: 26, height: 26)
+                    Image(systemName: "record.circle")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(SonicTheme.amberAccent)
+                }
+
+                Text("SonicLens Bridge")
+                    .font(SonicTypography.cardTitle())
+                    .foregroundStyle(SonicTheme.textPrimary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 16)
+            .padding(.bottom, 18)
+
+            VStack(spacing: 4) {
+                ForEach(items, id: \.self) { item in
+                    SidebarItemView(
+                        item: item,
+                        isSelected: selection == item
+                    ) {
+                        selection = item
+                    }
                 }
             }
+            .padding(.horizontal, 10)
 
-            Section("深度内容") {
-                ForEach(deepContentItems, id: \.self) { item in
-                    SidebarItemView(item: item)
-                        .tag(item)
-                        .listRowInsets(EdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6))
-                }
-            }
+            Spacer(minLength: 12)
 
-            Section("规划") {
-                ForEach(planningItems, id: \.self) { item in
-                    SidebarItemView(item: item)
-                        .tag(item)
-                        .listRowInsets(EdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6))
-                }
+            if let previewNowPlaying {
+                SidebarMiniPlayerContent(
+                    snapshot: previewNowPlaying,
+                    isControlLoading: false,
+                    onActivate: { onOpenNowPlaying?() },
+                    onTogglePlayPause: {}
+                )
+            } else {
+                SidebarMiniPlayerLiveSlot(onOpenNowPlaying: onOpenNowPlaying)
             }
         }
-        .listStyle(.sidebar)
+        .frame(minWidth: 210, idealWidth: 220, maxWidth: 244, maxHeight: .infinity, alignment: .topLeading)
+        .background(SonicTheme.sidebarBackground)
         .navigationTitle("音眸")
-        .frame(minWidth: 220, idealWidth: 220, maxWidth: 260)
     }
 }
 
 struct SidebarItemView: View {
     let item: SidebarDestination
+    var isSelected: Bool = false
+    var action: (() -> Void)? = nil
+
+    @State private var isHovered = false
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: item.systemImage)
-                .font(.system(size: 14, weight: .semibold))
-                .frame(width: 18)
-            Text(item.title)
-                .font(.body)
-            Spacer(minLength: 0)
+        Button {
+            action?()
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: item.systemImage)
+                    .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? SonicTheme.amberAccent : (isHovered ? SonicTheme.textPrimary : SonicTheme.textSecondary))
+                    .frame(width: 18)
+
+                Text(item.title)
+                    .font(.system(size: 13.5, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected ? SonicTheme.textPrimary : (isHovered ? SonicTheme.textPrimary : SonicTheme.textSecondary))
+
+                Spacer(minLength: 6)
+
+                if isSelected {
+                    Circle()
+                        .fill(SonicTheme.amberAccent)
+                        .frame(width: 6, height: 6)
+                }
+            }
+            .padding(.vertical, 8)
+            .padding(.horizontal, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(
+                        isSelected
+                        ? SonicTheme.amberAccent.opacity(0.14)
+                        : (isHovered ? Color.primary.opacity(0.05) : Color.clear)
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .stroke(isSelected ? SonicTheme.amberAccent.opacity(0.28) : Color.clear, lineWidth: 0.8)
+            )
+            .contentShape(Rectangle())
         }
-        .padding(.vertical, 6)
-        .padding(.horizontal, 8)
-        .contentShape(Rectangle())
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            isHovered = hovering
+        }
         .accessibilityIdentifier(UIAccessibilityID.sidebarTab(item.rawValue))
+    }
+}
+
+struct SidebarMiniPlayerSnapshot: Equatable {
+    let track: String
+    let artist: String
+    let artworkURL: String?
+    let isPaused: Bool
+    let isActive: Bool
+}
+
+private struct SidebarMiniPlayerLiveSlot: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(PlaybackStore.self) private var playbackStore
+    let onOpenNowPlaying: (() -> Void)?
+    var isFloatingCorner: Bool = false
+
+    private var snapshot: SidebarMiniPlayerSnapshot {
+        if let nowPlaying = playbackStore.nowPlaying, playbackStore.hasActiveNowPlaying {
+            return SidebarMiniPlayerSnapshot(
+                track: nowPlaying.track,
+                artist: nowPlaying.artist,
+                artworkURL: nowPlaying.artwork,
+                isPaused: nowPlaying.isPaused,
+                isActive: true
+            )
+        }
+        return SidebarMiniPlayerSnapshot(
+            track: "无活动播放",
+            artist: store.currentServer?.displayName ?? "等待播放器连接",
+            artworkURL: nil,
+            isPaused: true,
+            isActive: false
+        )
+    }
+
+    var body: some View {
+        if isFloatingCorner && !playbackStore.hasActiveNowPlaying {
+            EmptyView()
+        } else {
+            SidebarMiniPlayerContent(
+                snapshot: snapshot,
+                isControlLoading: playbackStore.isPlaybackControlInFlight,
+                isFloatingCorner: isFloatingCorner,
+                onActivate: {
+                    guard playbackStore.hasActiveNowPlaying else { return }
+                    onOpenNowPlaying?()
+                },
+                onTogglePlayPause: {
+                    Task { @MainActor in
+                        let outcome = await store.controlPlayback()
+                        if case .failed(let message) = outcome {
+                            ToastManager.shared.show(message, style: .info, duration: 2.5)
+                        }
+                    }
+                }
+            )
+        }
+    }
+}
+
+struct SidebarMiniPlayerContent: View {
+    let snapshot: SidebarMiniPlayerSnapshot
+    let isControlLoading: Bool
+    var isFloatingCorner: Bool = false
+    let onActivate: () -> Void
+    let onTogglePlayPause: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if !isFloatingCorner {
+                Divider()
+                    .opacity(0.28)
+            }
+
+            HStack(spacing: 10) {
+                Button(action: onActivate) {
+                    HStack(spacing: 10) {
+                        ArtworkSquareView(
+                            artworkURL: snapshot.artworkURL,
+                            fallbackTitle: snapshot.track,
+                            size: isFloatingCorner ? 34 : 36,
+                            cornerRadius: 8,
+                            style: .subtle
+                        )
+                        .equatable()
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(snapshot.track)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(snapshot.isActive ? SonicTheme.textPrimary : SonicTheme.textSecondary)
+                                .lineLimit(1)
+
+                            Text(snapshot.artist)
+                                .font(.system(size: 11, weight: .regular))
+                                .foregroundStyle(SonicTheme.textSecondary)
+                                .lineLimit(1)
+                        }
+
+                        Spacer(minLength: 4)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!snapshot.isActive)
+
+                if snapshot.isActive {
+                    Button(action: onTogglePlayPause) {
+                        Group {
+                            if isControlLoading {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            } else {
+                                Image(systemName: snapshot.isPaused ? "play.fill" : "pause.fill")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(SonicTheme.textPrimary)
+                            }
+                        }
+                        .frame(width: 26, height: 26)
+                        .background(Color.primary.opacity(0.08), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isControlLoading)
+                    .help(snapshot.isPaused ? "继续播放（空格）" : "暂停播放（空格）")
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, isFloatingCorner ? 8 : 10)
+            .background(
+                RoundedRectangle(cornerRadius: isFloatingCorner ? 14 : 12, style: .continuous)
+                    .fill(
+                        isFloatingCorner
+                        ? SonicTheme.sidebarBackground.opacity(0.94)
+                        : Color.primary.opacity(0.04)
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: isFloatingCorner ? 14 : 12, style: .continuous)
+                    .stroke(isFloatingCorner ? SonicTheme.glassBorder : Color.clear, lineWidth: 0.8)
+            )
+            .shadow(
+                color: isFloatingCorner ? Color.black.opacity(0.28) : .clear,
+                radius: isFloatingCorner ? 14 : 0,
+                x: 0,
+                y: isFloatingCorner ? 6 : 0
+            )
+            .frame(maxWidth: isFloatingCorner ? 240 : .infinity)
+            .padding(isFloatingCorner ? 0 : 10)
+        }
+        .accessibilityIdentifier(isFloatingCorner ? "mac_corner_floating_playback_bar" : "mac_floating_playback_bar")
     }
 }
 
 struct AppWindowBackground: View {
     var useMaterial: Bool = true
     @Environment(\.sonicPerformanceModeEnabled) private var performanceModeEnabled
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        let simplified = performanceModeEnabled || !useMaterial
-        ZStack {
-            LinearGradient(
-                colors: [
-                    Color(nsColor: NSColor.windowBackgroundColor),
-                    Color(nsColor: NSColor.controlBackgroundColor),
-                    Color(nsColor: NSColor.controlBackgroundColor).opacity(0.7)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            .opacity(0.95)
-
-            if !simplified {
-                Rectangle()
-                    .fill(.ultraThinMaterial)
-                    .opacity(0.28)
-            }
-        }
-        .ignoresSafeArea()
+        SonicTheme.background
+            .ignoresSafeArea()
     }
 }
 
 struct AppBackground: View {
     var useMaterial: Bool = true
     @Environment(\.sonicPerformanceModeEnabled) private var performanceModeEnabled
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        AppWindowBackground(useMaterial: useMaterial && !performanceModeEnabled)
+        AppWindowBackground(useMaterial: useMaterial && !performanceModeEnabled && !reduceTransparency)
     }
 }
 #else
 struct AppBackground: View {
     var useMaterial: Bool = true
     @Environment(\.sonicPerformanceModeEnabled) private var performanceModeEnabled
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
-        let simplified = performanceModeEnabled || !useMaterial
+        let simplified = performanceModeEnabled || reduceTransparency || !useMaterial
         ZStack {
             LinearGradient(
                 colors: [
@@ -530,28 +712,6 @@ struct AppBackground: View {
     }
 }
 #endif
-
-struct FutureFeaturesView: View {
-    private let ideas = [
-        ("跨播放器统一控制", "Apple Music / Roon / Audirvana 一处掌控"),
-        ("AI 赏析深度报告", "曲目故事、歌词翻译、时代背景"),
-        ("智能混音", "根据喜好自动生成歌单"),
-        ("空间聆听", "为不同场景优化听感")
-    ]
-
-    var body: some View {
-        ViewportScrollView { _ in
-            VStack(alignment: .leading, spacing: 20) {
-                SectionHeader(title: "未来功能")
-
-                ForEach(ideas, id: \.0) { idea in
-                    FeatureCard(title: idea.0, subtitle: idea.1)
-                }
-            }
-            .padding(32)
-        }
-    }
-}
 
 struct FeatureCard: View {
     let title: String
@@ -877,6 +1037,14 @@ struct ToolbarIconButton: View {
         }
     }
 
+    private var minHitSize: CGFloat {
+        #if os(iOS)
+        44
+        #else
+        28
+        #endif
+    }
+
     private var content: some View {
         HStack(spacing: 4) {
             Image(systemName: systemImage)
@@ -906,6 +1074,7 @@ struct ToolbarIconButton: View {
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .stroke(isActive ? activeTint.opacity(0.35) : (isHovered ? Color.primary.opacity(0.18) : Color.primary.opacity(0.08)), lineWidth: 1)
         )
+        .frame(minWidth: minHitSize, minHeight: minHitSize)
         .contentShape(Rectangle())
         .onHover { hovering in
             withAnimation(.easeInOut(duration: 0.12)) {
@@ -918,6 +1087,7 @@ struct ToolbarIconButton: View {
 struct UnifiedLibraryToolbarGroup<Controls: View>: ToolbarContent {
     @Binding var performanceModeEnabled: Bool
     @EnvironmentObject private var store: AppStore
+    @State private var isDisconnectConfirmationPresented = false
     @ViewBuilder var pageControls: () -> Controls
 
     init(performanceModeEnabled: Binding<Bool>, @ViewBuilder pageControls: @escaping () -> Controls = { EmptyView() }) {
@@ -937,21 +1107,9 @@ struct UnifiedLibraryToolbarGroup<Controls: View>: ToolbarContent {
         ToolbarItemGroup(placement: groupPlacement) {
             pageControls()
 
-            ToolbarDivider()
-
-            PerformanceModeToolbarButton(isEnabled: $performanceModeEnabled)
-                .accessibilityIdentifier(UIAccessibilityID.toolbarPerformanceMode)
-
-            if store.currentServer != nil {
-                Button {
-                    store.disconnect()
-                } label: {
-                    ToolbarIconButton(systemImage: "power", helpText: "断开当前服务端")
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("断开当前服务端")
-                .accessibilityIdentifier(UIAccessibilityID.toolbarDisconnect)
-            } else if store.isOfflineBrowsing {
+            #if os(macOS)
+            if store.currentServer == nil && store.isOfflineBrowsing {
+                ToolbarDivider()
                 Button {
                     store.isConnectionSheetPresented = true
                 } label: {
@@ -960,6 +1118,44 @@ struct UnifiedLibraryToolbarGroup<Controls: View>: ToolbarContent {
                 .buttonStyle(.plain)
                 .accessibilityLabel("连接服务端")
             }
+            #else
+            Menu {
+                Toggle(isOn: $performanceModeEnabled) {
+                    Label("性能模式（极简渲染）", systemImage: performanceModeEnabled ? "gauge.with.dots.needle.50percent" : "speedometer")
+                }
+
+                if store.currentServer != nil {
+                    Divider()
+                    Button(role: .destructive) {
+                        isDisconnectConfirmationPresented = true
+                    } label: {
+                        Label("断开当前服务端", systemImage: "power")
+                    }
+                } else if store.isOfflineBrowsing {
+                    Divider()
+                    Button {
+                        store.isConnectionSheetPresented = true
+                    } label: {
+                        Label("连接服务端", systemImage: "antenna.radiowaves.left.and.right")
+                    }
+                }
+            } label: {
+                ToolbarIconButton(systemImage: "ellipsis.circle", helpText: "更多选项")
+            }
+            .accessibilityLabel("更多选项")
+            .confirmationDialog(
+                "确定断开当前服务端？",
+                isPresented: $isDisconnectConfirmationPresented,
+                titleVisibility: .visible
+            ) {
+                Button("断开连接", role: .destructive) {
+                    store.disconnect()
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("断开后将回到服务端选择页面。")
+            }
+            #endif
         }
     }
 }
@@ -1026,7 +1222,6 @@ struct ToolbarTitleMenu: View {
 
     private let browseItems: [SidebarDestination] = [.home, .albums, .tracks, .unreported]
     private let deepContentItems: [SidebarDestination] = [.sonicLens]
-    private let planningItems: [SidebarDestination] = [.futureFeatures]
 
     var body: some View {
         Menu {
@@ -1038,12 +1233,6 @@ struct ToolbarTitleMenu: View {
 
             Section("深度内容") {
                 ForEach(deepContentItems, id: \.self) { item in
-                    destinationButton(for: item)
-                }
-            }
-
-            Section("规划") {
-                ForEach(planningItems, id: \.self) { item in
                     destinationButton(for: item)
                 }
             }
@@ -1075,7 +1264,7 @@ struct ToolbarTitleMenu: View {
                 isHovered = hovering
             }
         }
-        .help("点击快速切换模块 (⌃1~⌃6)")
+        .help("点击快速切换模块 (⌃1~⌃5)")
         .accessibilityIdentifier(UIAccessibilityID.toolbarTitleMenu)
     }
 

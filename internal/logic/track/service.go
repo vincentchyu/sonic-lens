@@ -69,13 +69,19 @@ type TrackService interface {
 	// GetPlayTrendByDays 获取指定天数的趋势聚合数据
 	GetPlayTrendByDays(ctx context.Context, days int) (map[string]int, map[string]*model.HourlyPlayTrendData, error)
 	// GetTopArtistsByPlayCount 获取按播放次数统计的热门艺术家
-	GetTopArtistsByPlayCount(ctx context.Context, limit int) ([]map[string]interface{}, error)
+	GetTopArtistsByPlayCount(ctx context.Context, limit int) ([]map[string]any, error)
+	// GetTopArtistsByPlayCountByDays 按周期天数获取播放次数最多的艺术家，days <= 0 表示全历史
+	GetTopArtistsByPlayCountByDays(ctx context.Context, days int, limit int) ([]map[string]any, error)
 	// GetTopArtistsByTrackCount 获取按曲目数统计的热门艺术家
-	GetTopArtistsByTrackCount(ctx context.Context, limit int) ([]map[string]interface{}, error)
+	GetTopArtistsByTrackCount(ctx context.Context, limit int) ([]map[string]any, error)
+	// GetTopArtistsByTrackCountByDays 按周期天数获取曲目数最多的艺术家，days <= 0 表示全历史
+	GetTopArtistsByTrackCountByDays(ctx context.Context, days int, limit int) ([]map[string]any, error)
 	// GetTrackPlayCountsByPeriod 获取指定时间段内的曲目播放统计
 	GetTrackPlayCountsByPeriod(ctx context.Context, limit, offset int, period string, keyword string) ([]*model.Track, error)
 	// GetPlayCountsBySource 获取按来源统计的播放次数
 	GetPlayCountsBySource(ctx context.Context) (map[string]int64, error)
+	// GetPlayCountsBySourceByDays 按周期天数获取按来源统计的播放次数，days <= 0 表示全历史
+	GetPlayCountsBySourceByDays(ctx context.Context, days int) (map[string]int64, error)
 	// GetUnscrobbledRecordsWithPagination 分页获取未同步到Last.fm的播放记录
 	GetUnscrobbledRecordsWithPagination(ctx context.Context, limit, offset int) ([]*model.TrackPlayRecord, error)
 	// GetUnscrobbledRecordsCount 获取未同步到Last.fm的播放记录总数
@@ -245,8 +251,15 @@ func (s *TrackServiceImpl) GetPlayTrendByDays(
 }
 
 // GetTopArtistsByPlayCount 获取按播放次数统计的热门艺术家
-func (s *TrackServiceImpl) GetTopArtistsByPlayCount(ctx context.Context, limit int) ([]map[string]interface{}, error) {
-	items, err := model.GetTopArtistsByPlayCount(ctx, limit)
+func (s *TrackServiceImpl) GetTopArtistsByPlayCount(ctx context.Context, limit int) ([]map[string]any, error) {
+	return s.GetTopArtistsByPlayCountByDays(ctx, 0, limit)
+}
+
+// GetTopArtistsByPlayCountByDays 按周期天数获取播放次数最多的艺术家，days <= 0 表示全历史
+func (s *TrackServiceImpl) GetTopArtistsByPlayCountByDays(
+	ctx context.Context, days int, limit int,
+) ([]map[string]any, error) {
+	items, err := model.GetTopArtistsByPlayCountWithDays(ctx, days, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -254,8 +267,15 @@ func (s *TrackServiceImpl) GetTopArtistsByPlayCount(ctx context.Context, limit i
 }
 
 // GetTopArtistsByTrackCount 获取按曲目数统计的热门艺术家
-func (s *TrackServiceImpl) GetTopArtistsByTrackCount(ctx context.Context, limit int) ([]map[string]interface{}, error) {
-	items, err := model.GetTopArtistsByTrackCount(ctx, limit)
+func (s *TrackServiceImpl) GetTopArtistsByTrackCount(ctx context.Context, limit int) ([]map[string]any, error) {
+	return s.GetTopArtistsByTrackCountByDays(ctx, 0, limit)
+}
+
+// GetTopArtistsByTrackCountByDays 按周期天数获取曲目数最多的艺术家，days <= 0 表示全历史
+func (s *TrackServiceImpl) GetTopArtistsByTrackCountByDays(
+	ctx context.Context, days int, limit int,
+) ([]map[string]any, error) {
+	items, err := model.GetTopArtistsByTrackCountWithDays(ctx, days, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -271,7 +291,12 @@ func (s *TrackServiceImpl) GetTrackPlayCountsByPeriod(
 
 // GetPlayCountsBySource 获取按来源统计的播放次数
 func (s *TrackServiceImpl) GetPlayCountsBySource(ctx context.Context) (map[string]int64, error) {
-	return model.GetPlayCountsBySource(ctx)
+	return s.GetPlayCountsBySourceByDays(ctx, 0)
+}
+
+// GetPlayCountsBySourceByDays 按周期天数获取按来源统计的播放次数，days <= 0 表示全历史
+func (s *TrackServiceImpl) GetPlayCountsBySourceByDays(ctx context.Context, days int) (map[string]int64, error) {
+	return model.GetPlayCountsBySourceWithDays(ctx, days)
 }
 
 // GetTopAlbumsByPlayCount 获取按播放次数统计的热门专辑

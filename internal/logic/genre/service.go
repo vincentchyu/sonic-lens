@@ -19,6 +19,7 @@ type GenreService interface {
 	GetGenreCount(ctx context.Context) (int64, error)
 	GetTopGenresByPlayCount(ctx context.Context, limit int) ([]*model.Genre, error)
 	GetTopGenresWithDetails(ctx context.Context, limit int) ([]*model.TopGenre, error)
+	GetTopGenresWithDetailsByDays(ctx context.Context, days int, limit int) ([]*model.TopGenre, error)
 	GetAlbumsByGenre(ctx context.Context, genre string, limit, offset int, sortBy string) ([]*model.Album, error)
 	GetAlbumsByGenreCount(ctx context.Context, genre string) (int64, error)
 	ResolveGenreTest(ctx context.Context, rawTag string) (segment string, canonicalEng string, canonicalZh string, isMatched bool, normalized string)
@@ -85,6 +86,13 @@ func (s *GenreServiceImpl) GetTopGenresByPlayCount(ctx context.Context, limit in
 // GetTopGenresWithDetails 获取热门流派的详细信息
 func (s *GenreServiceImpl) GetTopGenresWithDetails(ctx context.Context, limit int) ([]*model.TopGenre, error) {
 	return model.GetTopGenresWithDetails(ctx, limit)
+}
+
+// GetTopGenresWithDetailsByDays 按指定周期天数获取热门流派详情，days <= 0 表示全历史
+func (s *GenreServiceImpl) GetTopGenresWithDetailsByDays(
+	ctx context.Context, days int, limit int,
+) ([]*model.TopGenre, error) {
+	return model.GetTopGenresWithDetailsByDays(ctx, days, limit)
 }
 
 // GetAlbumsByGenre 根据英文流派标准名检索关联专辑

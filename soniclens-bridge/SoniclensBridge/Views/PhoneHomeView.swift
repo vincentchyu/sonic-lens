@@ -6,10 +6,9 @@ struct PhoneHomeView: View {
     @StateObject private var viewModel = HomeViewModel(defaultTrendRange: 30)
     @State private var selectedRecentTrack: Track?
     @State private var selectedAlbumID: Int64?
+    @State private var selectedInsight: InsightSummary?
     @State private var selectedProfileDetail: ListeningProfileDetailMode?
     @State private var isShowingTrendDetail = false
-    @State private var showAllArtists = false
-    @State private var showAllAlbums = false
     @State private var showAllTracks = false
 
     private let profilePreviewCount = 3
@@ -19,21 +18,11 @@ struct PhoneHomeView: View {
 
     var body: some View {
         ZStack {
-            AmbientBackgroundView(
-                gradient: LinearGradient(
-                    colors: [SonicTheme.background, SonicTheme.background.opacity(0.96), Color.accentColor.opacity(0.12)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                orbs: [
-                    AmbientOrb(color: SonicTheme.primary.opacity(0.22), size: 360, blur: 120, opacity: 0.68, offsetFrom: CGSize(width: -140, height: -220), offsetTo: CGSize(width: -80, height: -120), duration: 18),
-                    AmbientOrb(color: SonicTheme.secondaryAccent.opacity(0.14), size: 280, blur: 110, opacity: 0.62, offsetFrom: CGSize(width: 180, height: 120), offsetTo: CGSize(width: 120, height: 180), duration: 24)
-                ],
-                renderingStyle: .staticHome
-            )
+            SonicTheme.background
+                .ignoresSafeArea()
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 20) {
                     if store.currentServer == nil && store.isOfflineBrowsing {
                         OfflineModeBanner()
                     }
@@ -42,86 +31,144 @@ struct PhoneHomeView: View {
                         ErrorBanner(message: message)
                     }
 
-                    PhoneHomeHero(onOpenNowPlaying: onOpenNowPlaying)
+                    let hotPresentation = viewModel.hotModulePresentation
+                    let pulseSnapshot = viewModel.journalPulseSnapshot
+                    let artworkLookup = SonicJournalInsightMagazineSection.buildArtworkLookup(
+                        albums: hotPresentation.albums,
+                        recentPlays: viewModel.recentPlays
+                    )
+
+                    SonicJournalMasthead(
+                        narrative: viewModel.journalNarrative,
+                        selectedPeriod: viewModel.topAlbumsDays,
+                        compact: true,
+                        onSelectPeriod: { days in
+                            Task {
+                                await viewModel.selectJournalPeriod(days, using: store.currentServer)
+                            }
+                        }
+                    )
+                    .equatable()
+
+                    PhoneHomeHeroNowPlayingSlot(onOpenNowPlaying: onOpenNowPlaying)
 
                     MobileScrobbleStatusCard()
 
-                    let hotPresentation = viewModel.hotModulePresentation
-                    let trendSnapshot = viewModel.trendSnapshot
-                    let selectedAccent = hotPresentation.primaryAccentKey
+                    SonicJournalAlbumStage(
+                        items: Array(hotPresentation.albums.prefix(6)),
+                        artworkBaseURL: store.currentServer?.artworkBaseURL,
+                        totalAlbumsCount: hotPresentation.totalAlbumsCount,
+                        periodDays: viewModel.topAlbumsDays,
+                        compact: true,
+                        onAlbumTap: { selectedAlbumID = $0 }
+                    )
+                    .equatable()
 
-                    VStack(alignment: .leading, spacing: 14) {
-                        // HotModuleSectionHeader(
-                        //     title: "听觉版图",
-                        //     subtitle: "把最近最热的专辑、创作者和曲目压进首屏摘要，再把口味流派和播放渠道拆成两个更好扫读的卡片。",
-                        //    accentKey: selectedAccent
-                        // )
+                    Divider()
+                        .opacity(0.28)
 
-                        DashboardTrendSection(
-                            points: trendSnapshot.points,
-                            hourlyData: trendSnapshot.hourlyData,
-                            title: "聆听趋势",
-                            subtitle: "聚焦最近 30 天，保留更清晰的日期列和时段密度。",
-                            heatmapHeight: 264,
-                            heatmapLayout: .fitted(minCellWidth: 6),
-                            axisLabelStyle: .dayStride(step: 4, rotationDegrees: 35),
-                            actionPlacement: .metricsTrailing,
-                            actionTitle: "查看 90 天",
-                            onAction: { isShowingTrendDetail = true }
-                        )
-                        .equatable()
-                        .frame(maxWidth: .infinity)
+                    SonicJournalCompactPulseStrip(
+                        points: pulseSnapshot.points,
+                        hourlyData: pulseSnapshot.hourlyData,
+                        periodDays: viewModel.topAlbumsDays,
+                        onExpand: { isShowingTrendDetail = true }
+                    )
+                    .equatable()
 
-                        ListeningProfileRingPairCard(
-                            summaryText: hotPresentation.combinedSummaryText,
-                            genres: Array(hotPresentation.genres.prefix(profilePreviewCount)),
-                            sources: Array(hotPresentation.sources.prefix(profilePreviewCount)),
-                            accentKey: selectedAccent,
-                            onSelect: { selectedProfileDetail = $0 }
-                        )
-
-                        AlbumShelfCard(
-                            items: Array(showAllAlbums ? hotPresentation.albums.prefix(profileExpandedCount) : hotPresentation.albums.prefix(profilePreviewCount)),
-                            artworkBaseURL: store.currentServer?.artworkBaseURL,
-                            style: showAllAlbums ? .compactGrid : .rail,
-                            collectionCount: hotPresentation.totalAlbumsCount,
-                            accentKey: selectedAccent,
-                            actionTitle: showAllAlbums ? "收起" : "查看全部",
-                            onAction: { showAllAlbums.toggle() },
-                            onAlbumTap: { selectedAlbumID = $0 }
-                        )
-
-                        ArtistLadderCard(
-                            items: Array(showAllArtists ? hotPresentation.artists.prefix(profileExpandedCount) : hotPresentation.artists.prefix(profilePreviewCount)),
-                            artworkBaseURL: store.currentServer?.artworkBaseURL,
-                            collectionCount: hotPresentation.totalArtistsCount,
-                            accentKey: selectedAccent,
-                            actionTitle: showAllArtists ? "收起" : "查看全部",
-                            onAction: { showAllArtists.toggle() }
-                        )
-
-                        TrackShelfCard(
-                            items: Array(showAllTracks ? hotPresentation.tracks.prefix(profileExpandedCount) : hotPresentation.tracks.prefix(profilePreviewCount)),
-                            artworkBaseURL: store.currentServer?.artworkBaseURL,
-                            style: showAllTracks ? .compactGrid : .rail,
-                            totalTracksCount: hotPresentation.totalTracksCount,
-                            accentKey: selectedAccent,
-                            actionTitle: showAllTracks ? "收起" : "查看全部",
-                            onAction: { showAllTracks.toggle() },
-                            onTrackTap: { selectedRecentTrack = $0.bridgeTrack }
-                        )
-                    }
+                    Divider()
+                        .opacity(0.28)
 
                     RecentPlaysSection(
-                        items: viewModel.recentPlays,
+                        items: Array(viewModel.recentPlays.prefix(6)),
                         artworkURLs: viewModel.recentPlayArtworkURLs,
                         totalPlaysCount: hotPresentation.totalPlaysCount,
-                        accentKey: selectedAccent,
+                        accentKey: hotPresentation.primaryAccentKey,
+                        isEditorialStyle: true,
+                        maxEditorialItems: 5,
+                        compactTrailingTimestamp: true,
                         onTrackTap: { selectedRecentTrack = $0 }
                     )
+                    .equatable()
+
+                    // MARK: - 第二画布：SONIC ARCHIVE 个人声音档案
+                    Divider()
+                        .opacity(0.32)
+                        .padding(.top, 4)
+
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(SonicTheme.amberAccent)
+                            .frame(width: 5, height: 5)
+                        Text("SONIC ARCHIVE · 个人声音档案")
+                            .font(SonicTypography.metaLabel(compact: true))
+                            .tracking(0.8)
+                            .foregroundStyle(SonicTheme.textSecondary)
+                    }
+
+                    if !viewModel.featuredInsights.isEmpty {
+                        SonicJournalInsightMagazineSection(
+                            items: viewModel.featuredInsights,
+                            artworkBaseURL: store.currentServer?.artworkBaseURL,
+                            artworkLookup: artworkLookup,
+                            resolvedArtworkURLs: viewModel.featuredInsightArtworkURLs,
+                            compact: true,
+                            onSelectInsight: { selectedInsight = $0 }
+                        )
+                        .equatable()
+
+                        Divider()
+                            .opacity(0.28)
+                    }
+
+                    SonicJournalTrackList(
+                        items: Array(showAllTracks ? hotPresentation.tracks.prefix(profileExpandedCount) : hotPresentation.tracks.prefix(5)),
+                        artworkBaseURL: store.currentServer?.artworkBaseURL,
+                        totalTracksCount: hotPresentation.totalTracksCount,
+                        compact: true,
+                        actionTitle: showAllTracks ? "收起" : "查看全部",
+                        onAction: { showAllTracks.toggle() },
+                        onTrackTap: { selectedRecentTrack = $0.bridgeTrack }
+                    )
+                    .equatable()
+
+                    Divider()
+                        .opacity(0.28)
+
+                    SonicJournalArchiveOverviewSection(
+                        totalPlaysCount: hotPresentation.totalPlaysCount,
+                        totalAlbumsCount: hotPresentation.totalAlbumsCount,
+                        totalTracksCount: hotPresentation.totalTracksCount,
+                        totalArtistsCount: hotPresentation.totalArtistsCount,
+                        clock: viewModel.listeningClock,
+                        wideLayout: false,
+                        compact: true
+                    )
+                    .equatable()
+
+                    Divider()
+                        .opacity(0.28)
+
+                    SonicJournalArtistStrip(
+                        items: Array(hotPresentation.artists.prefix(10)),
+                        itemsByTracks: Array(hotPresentation.artistsByTracks.prefix(10)),
+                        artworkBaseURL: store.currentServer?.artworkBaseURL,
+                        totalArtistsCount: hotPresentation.totalArtistsCount,
+                        compact: true
+                    )
+                    .equatable()
+
+                    Divider()
+                        .opacity(0.28)
+
+                    SonicJournalAmberProfileRingsSection(
+                        genres: Array(hotPresentation.genres.prefix(profilePreviewCount)),
+                        sources: Array(hotPresentation.sources.prefix(profilePreviewCount)),
+                        onSelect: { selectedProfileDetail = $0 }
+                    )
+                    .equatable()
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 16)
+                .padding(.top, 10)
                 .padding(.bottom, 32)
             }
         }
@@ -151,8 +198,11 @@ struct PhoneHomeView: View {
         .navigationDestination(item: $selectedAlbumID) { albumID in
             albumDetailDestination(albumID: albumID)
         }
+        .navigationDestination(item: $selectedInsight) { summary in
+            InsightDetailLoaderView(summary: summary)
+        }
         .navigationDestination(isPresented: $isShowingTrendDetail) {
-            PhoneTrendDetailView()
+            PhoneTrendDetailView(rangeDays: max(viewModel.topAlbumsDays, 90))
         }
         .sheet(item: $selectedProfileDetail) { mode in
             ListeningProfileDetailSheet(
@@ -295,7 +345,22 @@ private struct PhoneHomeHeroNowPlayingContent: View, Equatable {
 
 private struct PhoneTrendDetailView: View {
     @EnvironmentObject private var store: AppStore
-    @StateObject private var viewModel = TrendDetailViewModel(rangeDays: 90)
+    let rangeDays: Int
+    @StateObject private var viewModel: TrendDetailViewModel
+
+    init(rangeDays: Int = 90) {
+        self.rangeDays = rangeDays
+        _viewModel = StateObject(wrappedValue: TrendDetailViewModel(rangeDays: rangeDays))
+    }
+
+    private var rangeTitle: String {
+        rangeDays >= 365 ? "年度聆听趋势" : "最近 \(rangeDays) 天聆听趋势"
+    }
+
+    private var rangeSubtitle: String {
+        let spanText = rangeDays >= 365 ? "完整一年" : "完整 \(rangeDays) 天"
+        return "横向滑动查看\(spanText)时间轴，暖琥珀深色代表更高频的聆听时段。"
+    }
 
     var body: some View {
         ScrollView {
@@ -307,29 +372,31 @@ private struct PhoneTrendDetailView: View {
                 DashboardTrendSection(
                     points: viewModel.trendPoints,
                     hourlyData: viewModel.hourlyData,
-                    title: "聆听趋势",
-                    subtitle: "横向滑动查看完整 90 天时间轴，深色表示更高频的聆听时段。",
+                    title: rangeTitle,
+                    subtitle: rangeSubtitle,
                     heatmapHeight: 320,
-                    heatmapLayout: .scrollable(minCellWidth: 8)
+                    heatmapLayout: .scrollable(minCellWidth: 8),
+                    axisLabelStyle: .dayStride(step: rangeDays >= 365 ? 10 : 4, rotationDegrees: 38),
+                    useEditorialShell: true
                 )
                 .equatable()
 
-                GlassPanel(cornerRadius: 18, padding: 16) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("查看方式")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(SonicTheme.textPrimary)
-                        Text("首页保留 30 天紧凑视图，便于 iPhone 快速扫读；90 天聆听趋势放到详情页横向展开，避免格子压扁和时间轴裁切。")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(SonicTheme.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("阅读提示")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(SonicTheme.textPrimary)
+                    Text("首页保持单行节律条以便快速浏览，详细时间轴保留每日 24 小时密度（最新日期位于左侧，向右回溯历史）。")
+                        .font(.system(size: 12, weight: .regular))
+                        .foregroundStyle(SonicTheme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+                .padding(.horizontal, 4)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 16)
         }
-        .navigationTitle("聆听趋势")
+        .background(SonicTheme.background.ignoresSafeArea())
+        .navigationTitle("聆听节律")
         .navigationBarTitleDisplayMode(.inline)
         .overlay {
             if viewModel.isLoading && viewModel.trendPoints.isEmpty {

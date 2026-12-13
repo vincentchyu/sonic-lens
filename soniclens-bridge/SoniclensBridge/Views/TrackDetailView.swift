@@ -2,7 +2,7 @@ import SwiftUI
 import Combine
 
 @ViewBuilder
-func trackDetailDestination(track: Track, selectedTab: TrackDetailTab = .info) -> some View {
+func trackDetailDestination(track: Track, selectedTab: TrackDetailTab = .insights) -> some View {
     TrackDetailView(track: track, selectedTab: selectedTab)
 }
 
@@ -13,10 +13,9 @@ struct TrackDetailView: View {
     @StateObject private var viewModel = TrackDetailViewModel()
 
     let track: Track
-    @State private var selectedTab: TrackDetailTab = .info
-    @State private var previewTime: TimeInterval = 0
+    @State private var selectedTab: TrackDetailTab = .insights
 
-    init(track: Track, selectedTab: TrackDetailTab = .info) {
+    init(track: Track, selectedTab: TrackDetailTab = .insights) {
         self.track = track
         _selectedTab = State(initialValue: selectedTab)
     }
@@ -39,46 +38,101 @@ struct TrackDetailView: View {
         return 1
     }
 
+    private var compactTabSelection: Binding<TrackDetailTab> {
+        Binding(
+            get: { selectedTab == .lyrics ? .lyrics : .insights },
+            set: { selectedTab = $0 }
+        )
+    }
+
     var body: some View {
         ZStack {
-            ViewportScrollView { _ in
-                VStack(alignment: .leading, spacing: isPhoneLayout ? 16 : 20) {
-                    TrackDetailHeader(
-                        track: track,
-                        playCount: effectivePlayCount,
-                        artworkURL: viewModel.resolvedArtworkURL,
-                        isFavorite: isCurrentTrackFavorite,
-                        layout: isPhoneLayout ? .phone : .regular
-                    )
+            GeometryReader { proxy in
+                let viewportWidth = max(proxy.size.width, 0)
+                let usesDualPane = !isPhoneLayout && viewportWidth >= 820
 
-                    Picker("内容", selection: $selectedTab) {
-                        Text("信息").tag(TrackDetailTab.info)
-                        Text("歌词").tag(TrackDetailTab.lyrics)
-                        Text("音眸").tag(TrackDetailTab.insights)
-                    }
-                    .pickerStyle(.segmented)
-                    .tint(SonicTheme.primary)
-                    .frame(maxWidth: isPhoneLayout ? .infinity : 320)
+                if usesDualPane {
+                    VStack(alignment: .leading, spacing: 22) {
+                        TrackDetailHeader(
+                            track: track,
+                            playCount: effectivePlayCount,
+                            artworkURL: viewModel.resolvedArtworkURL,
+                            isFavorite: isCurrentTrackFavorite,
+                            layout: .regular,
+                            onToggleFavorite: toggleFavorite
+                        )
 
-                    if selectedTab == .info {
-                        infoSection
-                    } else if selectedTab == .lyrics {
-                        lyricsSection
-                    } else {
-                        insightsSection
+                        HStack(alignment: .top, spacing: 28) {
+                            lyricsSection(compactHeight: true, scrollable: true)
+                                .frame(minWidth: 280, idealWidth: 340, maxWidth: 360, maxHeight: .infinity, alignment: .topLeading)
+
+                            Rectangle()
+                                .fill(Color.primary.opacity(0.08))
+                                .frame(width: 1)
+                                .padding(.vertical, 4)
+
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 24) {
+                                    insightsSection
+                                    trackArchiveFootnote
+                                }
+                                .frame(maxWidth: .infinity, alignment: .topLeading)
+                                .padding(.trailing, 4)
+                                .padding(.bottom, 64)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     }
+                    .frame(maxWidth: 1080, maxHeight: .infinity, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .padding(.top, 24)
+                    .padding(.horizontal, 32)
+                } else {
+                    let contentMaxWidth: CGFloat? = isPhoneLayout ? nil : SonicTypography.desktopContentMaxWidth
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: isPhoneLayout ? 20 : 28) {
+                            TrackDetailHeader(
+                                track: track,
+                                playCount: effectivePlayCount,
+                                artworkURL: viewModel.resolvedArtworkURL,
+                                isFavorite: isCurrentTrackFavorite,
+                                layout: isPhoneLayout ? .phone : .regular,
+                                onToggleFavorite: toggleFavorite
+                            )
+
+                            Picker("内容", selection: compactTabSelection) {
+                                Text("音眸").tag(TrackDetailTab.insights)
+                                Text("歌词").tag(TrackDetailTab.lyrics)
+                            }
+                            .pickerStyle(.segmented)
+                            .tint(SonicTheme.primary)
+                            .frame(maxWidth: isPhoneLayout ? .infinity : 260)
+
+                            if selectedTab == .lyrics {
+                                lyricsSection(compactHeight: false, scrollable: false)
+                            } else {
+                                insightsSection
+                            }
+
+                            trackArchiveFootnote
+                        }
+                        .frame(maxWidth: contentMaxWidth, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.top, isPhoneLayout ? 16 : 32)
+                        .padding(.horizontal, isPhoneLayout ? 16 : 32)
+                        .padding(.bottom, 108)
+                    }
+                    .frame(width: viewportWidth, height: max(proxy.size.height, 0))
                 }
-                .frame(maxWidth: isPhoneLayout ? .infinity : SonicTypography.desktopContentMaxWidth, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .center)
-                .padding(.top, isPhoneLayout ? 16 : 32)
-                .padding(.horizontal, isPhoneLayout ? 16 : 32)
-                .padding(.bottom, 108)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             if viewModel.isLoading {
                 LoadingOverlay()
             }
         }
+        .background(SonicTheme.background)
         .navigationTitle("曲目详情")
         .toolbar {
             if isPhoneLayout {
@@ -194,19 +248,27 @@ struct TrackDetailView: View {
         }
     }
 
-    private var lyricsSection: some View {
-        DetailSectionCard(title: "歌词", compact: isPhoneLayout) {
-            HStack {
+    private func lyricsSection(compactHeight: Bool, scrollable: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text("歌词")
+                    .font(SonicTypography.editorialTitle(compact: true))
+                    .foregroundStyle(SonicTheme.textPrimary)
+
                 Spacer()
+
                 if viewModel.lyricLines.contains(where: { $0.time != nil }) {
                     Text("LRC")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(SonicTypography.metaLabel(compact: isPhoneLayout))
+                        .foregroundStyle(SonicTheme.textSecondary)
                         .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+                        .padding(.vertical, 3)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
                 }
             }
+
+            Divider()
+                .opacity(0.32)
 
             if viewModel.lyricLines.isEmpty {
                 VStack(spacing: 12) {
@@ -243,19 +305,17 @@ struct TrackDetailView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 32)
             } else {
-                if let duration = track.duration, duration > 0, viewModel.lyricLines.contains(where: { $0.time != nil }) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("时间预览（仅用于歌词高亮，不会控制播放器）")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Slider(value: $previewTime, in: 0...TimeInterval(duration), step: 1)
-                    }
-                }
-
-                LyricsPane(lines: viewModel.lyricLines, currentLineID: viewModel.currentLineID(forPreviewTime: previewTime))
-                    .frame(minHeight: 340)
+                LyricsPane(
+                    lines: viewModel.lyricLines,
+                    currentLineID: nil,
+                    scrollable: scrollable,
+                    fadeEdges: false,
+                    isReadingMode: true
+                )
+                .frame(maxHeight: scrollable ? .infinity : nil)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: compactHeight ? .infinity : nil, alignment: .topLeading)
     }
 
     private func retryLoadLyrics() {
@@ -272,29 +332,72 @@ struct TrackDetailView: View {
         }
     }
 
-    private var infoSection: some View {
-        DetailSectionCard(title: "基础信息", compact: isPhoneLayout) {
-            VStack(alignment: .leading, spacing: isPhoneLayout ? 8 : 10) {
-                InfoRow(title: "曲目", value: track.track, compact: isPhoneLayout)
-                InfoRow(title: "艺术家", value: track.artist, compact: isPhoneLayout)
-                InfoRow(title: "专辑", value: track.album, compact: isPhoneLayout)
-                InfoRow(title: "播放次数", value: "\(effectivePlayCount)", compact: isPhoneLayout)
-                if let duration = track.duration {
-                    InfoRow(title: "时长", value: formatDuration(duration), compact: isPhoneLayout)
-                }
-                if let disc = track.discNumber {
-                    InfoRow(title: "碟号", value: "\(disc)", compact: isPhoneLayout)
-                }
-                if let no = track.trackNumber {
-                    InfoRow(title: "曲序", value: "\(no)", compact: isPhoneLayout)
+    private var trackArchiveFootnote: some View {
+        var items: [(String, String)] = [
+            ("专辑", track.album),
+            ("累计聆听", "\(effectivePlayCount) 次")
+        ]
+        if let duration = track.duration {
+            items.append(("时长", formatDuration(duration)))
+        }
+        if let disc = track.discNumber {
+            items.append(("碟号", "Disc \(disc)"))
+        }
+        if let no = track.trackNumber {
+            items.append(("曲序", String(format: "#%02d", no)))
+        }
+        if let genre = track.genre, !genre.isEmpty {
+            items.append(("流派", genre))
+        }
+
+        return VStack(alignment: .leading, spacing: 12) {
+            Divider()
+                .opacity(0.32)
+
+            Text("曲目档案")
+                .font(SonicTypography.metaLabel(compact: isPhoneLayout))
+                .tracking(0.8)
+                .foregroundStyle(SonicTheme.textSecondary)
+
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: isPhoneLayout ? 140 : 170), spacing: 16, alignment: .leading)],
+                alignment: .leading,
+                spacing: 12
+            ) {
+                ForEach(Array(items.enumerated()), id: \.offset) { _, pair in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(pair.0)
+                            .font(SonicTypography.metaLabel(compact: isPhoneLayout))
+                            .foregroundStyle(SonicTheme.textSecondary)
+                        Text(pair.1)
+                            .font(SonicTypography.listPrimary(compact: isPhoneLayout))
+                            .foregroundStyle(SonicTheme.textPrimary)
+                            .monospacedDigit()
+                            .lineLimit(2)
+                    }
                 }
             }
+        }
+        .padding(.top, 4)
+    }
+
+    private func toggleFavorite() {
+        Task {
+            await store.toggleFavorite(
+                artist: track.artist,
+                album: track.album,
+                track: track.track,
+                trackNumber: track.trackNumber,
+                discNumber: track.discNumber
+            )
         }
     }
 
     private var insightsSection: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            insightActionRow
+        VStack(alignment: .leading, spacing: 14) {
+            if currentInsight == nil {
+                insightActionRow
+            }
 
             if let activeJob = viewModel.activeInsightJob,
                (!activeJob.phase.isTerminal || activeJob.phase == .failed || viewModel.insightGenerationState == .generating) {
@@ -323,7 +426,11 @@ struct TrackDetailView: View {
                     allInsights: viewModel.insights,
                     selectedInsightIndex: $viewModel.selectedInsightIndex,
                     insightViewMode: $viewModel.insightViewMode,
-                    showsContextHeader: false
+                    showsContextHeader: false,
+                    regenerateTitle: "重新生成",
+                    isRegenerateDisabled: isInsightActionDisabled,
+                    isRegenerating: viewModel.insightGenerationState == .loadingModels || viewModel.insightGenerationState == .generating,
+                    onRegenerate: startInsightGeneration
                 )
             } else {
                 InsightPrimaryContentView(
@@ -476,66 +583,105 @@ enum TrackDetailTab: String, Hashable {
 struct LyricsPane: View {
     let lines: [LyricLine]
     let currentLineID: UUID?
+    var scrollable: Bool = true
+    var fadeEdges: Bool = true
+    var isReadingMode: Bool = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
-                    if lines.isEmpty {
-                        Text("暂无歌词")
-                            .font(SonicTypography.readingBody())
-                            .foregroundStyle(SonicTheme.textSecondary)
+        if scrollable {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    lyricsContent
+                }
+                .modifier(OptionalLyricsFadeMask(enabled: fadeEdges))
+                .onChange(of: currentLineID) { _, lineID in
+                    guard let lineID else { return }
+                    if reduceMotion {
+                        proxy.scrollTo(lineID, anchor: .center)
                     } else {
-                        ForEach(lines) { line in
-                            let isCurrent = line.id == currentLineID
-                            Group {
-                                if line.isSectionLabel {
-                                    Text(line.text)
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                        .tracking(2.0)
-                                        .textCase(.uppercase)
-                                        .foregroundStyle(SonicTheme.textSecondary)
-                                        .frame(maxWidth: .infinity, alignment: .center)
-                                        .padding(.vertical, 6)
-                                } else {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(line.text)
-                                            .font(.system(size: isCurrent ? 19 : 15.5, weight: isCurrent ? .semibold : .regular))
-                                            .foregroundStyle(isCurrent ? SonicTheme.textPrimary : SonicTheme.textSecondary)
-
-                                        if let secondaryText = line.secondaryText, !secondaryText.isEmpty {
-                                            Text(secondaryText)
-                                                .font(.system(size: 13.5, weight: isCurrent ? .medium : .regular))
-                                                .foregroundStyle(isCurrent ? SonicTheme.textPrimary.opacity(0.76) : SonicTheme.textSecondary.opacity(0.84))
-                                        }
-                                    }
-                                    .padding(.vertical, 5)
-                                    .padding(.horizontal, 8)
-                                    .background(isCurrent ? Color.accentColor.opacity(0.12) : Color.clear)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                            }
-                            .id(line.id)
+                        withAnimation(.easeInOut(duration: 0.35)) {
+                            proxy.scrollTo(lineID, anchor: .center)
                         }
                     }
                 }
-                .padding(16)
-                .textSelection(.enabled)
             }
-            .mask(
+        } else {
+            lyricsContent
+        }
+    }
+
+    private var lyricsContent: some View {
+        VStack(alignment: .leading, spacing: isReadingMode ? 10 : 14) {
+            if lines.isEmpty {
+                Text("暂无歌词")
+                    .font(SonicTypography.readingBody())
+                    .foregroundStyle(SonicTheme.textSecondary)
+            } else {
+                ForEach(lines) { line in
+                    let isCurrent = !isReadingMode && line.id == currentLineID
+                    Group {
+                        if line.isSectionLabel {
+                            Text(line.text)
+                                .font(.system(size: 11, weight: .semibold))
+                                .tracking(2.0)
+                                .textCase(.uppercase)
+                                .foregroundStyle(isReadingMode ? SonicTheme.amberAccent.opacity(0.75) : SonicTheme.textSecondary)
+                                .frame(maxWidth: .infinity, alignment: isReadingMode ? .leading : .center)
+                                .padding(.top, isReadingMode ? 12 : 6)
+                                .padding(.bottom, 2)
+                        } else {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(line.text)
+                                    .font(
+                                        isReadingMode
+                                        ? .system(size: 15, weight: .regular)
+                                        : .system(size: isCurrent ? 19 : 15.5, weight: isCurrent ? .semibold : .regular)
+                                    )
+                                    .lineSpacing(isReadingMode ? 4 : 0)
+                                    .foregroundStyle(
+                                        isReadingMode
+                                        ? SonicTheme.textPrimary.opacity(0.92)
+                                        : (isCurrent ? SonicTheme.textPrimary : SonicTheme.textSecondary)
+                                    )
+
+                                if let secondaryText = line.secondaryText, !secondaryText.isEmpty {
+                                    Text(secondaryText)
+                                        .font(.system(size: isReadingMode ? 13 : 13.5, weight: isCurrent ? .medium : .regular))
+                                        .foregroundStyle(isCurrent ? SonicTheme.textPrimary.opacity(0.76) : SonicTheme.textSecondary.opacity(0.84))
+                                }
+                            }
+                            .padding(.vertical, isReadingMode ? 2 : 5)
+                            .padding(.horizontal, isReadingMode ? 0 : 8)
+                            .background(isCurrent ? Color.accentColor.opacity(0.12) : Color.clear)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    .id(line.id)
+                }
+            }
+        }
+        .padding(.vertical, isReadingMode ? 6 : 16)
+        .padding(.horizontal, isReadingMode ? 2 : 16)
+        .padding(.bottom, isReadingMode ? 36 : 0)
+    }
+}
+
+private struct OptionalLyricsFadeMask: ViewModifier {
+    let enabled: Bool
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.mask(
                 LinearGradient(
                     colors: [.clear, .black, .black, .clear],
                     startPoint: .top,
                     endPoint: .bottom
                 )
             )
-            .onChange(of: currentLineID) { _, lineID in
-                guard let lineID else { return }
-                withAnimation(.easeInOut(duration: 0.35)) {
-                    proxy.scrollTo(lineID, anchor: .center)
-                }
-            }
+        } else {
+            content
         }
     }
 }
@@ -592,102 +738,147 @@ struct TrackDetailHeader: View {
     let artworkURL: String?
     let isFavorite: Bool
     let layout: TrackDetailHeaderLayout
-    @EnvironmentObject private var store: AppStore
+    var onToggleFavorite: (() -> Void)? = nil
+
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
+    private var eyebrowText: String {
+        var parts: [String] = []
+        if let genre = track.genre?.trimmingCharacters(in: .whitespacesAndNewlines), !genre.isEmpty {
+            parts.append(genre.uppercased())
+        } else {
+            parts.append("TRACK MEMORY")
+        }
+        if let no = track.trackNumber {
+            parts.append(String(format: "TRACK %02d", no))
+        }
+        return parts.joined(separator: " · ")
+    }
 
     var body: some View {
-        switch layout {
-        case .regular:
-            HStack(spacing: 24) {
-                ArtworkSquareView(
-                    artworkURL: artworkURL,
-                    fallbackTitle: track.album,
-                    size: layout.artworkSize,
-                    cornerRadius: 16,
-                    style: .vivid
-                )
-                    .shadow(color: Color.black.opacity(0.16), radius: 24, x: 0, y: 16)
+        let increasedContrast = colorSchemeContrast == .increased
+        VStack(alignment: .leading, spacing: layout == .phone ? 18 : 22) {
+            switch layout {
+            case .regular:
+                HStack(alignment: .center, spacing: 26) {
+                    artwork(cornerRadius: 16, increasedContrast: increasedContrast)
 
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(track.track)
-                        .font(SonicTypography.heroTitle(compact: false))
-                        .foregroundStyle(SonicTheme.textPrimary)
-                    Text("\(track.artist) · \(track.album)")
-                        .font(SonicTypography.heroSubtitle(compact: false))
-                        .foregroundStyle(SonicTheme.textSecondary)
+                    VStack(alignment: .leading, spacing: 10) {
+                        eyebrowView(compact: false)
 
-                    HStack(spacing: 10) {
-                        DetailMetaChip(title: "播放次数", value: "\(playCount)")
-                        if let duration = track.duration {
-                            DetailMetaChip(title: "时长", value: formatDuration(duration))
+                        Text(track.track)
+                            .font(SonicTypography.editorialTitle(compact: false))
+                            .foregroundStyle(SonicTheme.textPrimary)
+
+                        Text("\(track.artist) · \(track.album)")
+                            .font(SonicTypography.heroSubtitle(compact: false))
+                            .foregroundStyle(SonicTheme.textSecondary)
+
+                        HStack(spacing: 10) {
+                            memoryPlayBadge
+                            if let duration = track.duration {
+                                DetailMetaChip(title: "时长", value: formatDuration(duration))
+                            }
+                            if let genre = track.genre, !genre.isEmpty {
+                                DetailMetaChip(title: "流派", value: genre)
+                            }
                         }
-                        if let genre = track.genre, !genre.isEmpty {
-                            DetailMetaChip(title: "流派", value: genre)
-                        }
+                        .padding(.top, 2)
                     }
-                }
-                .textSelection(.enabled)
-                Spacer()
-                favoriteButton
-            }
-            .padding(20)
-            .glassCard(cornerRadius: 16)
-        case .phone:
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .top, spacing: 14) {
-                    ArtworkSquareView(
-                        artworkURL: artworkURL,
-                        fallbackTitle: track.album,
-                        size: layout.artworkSize,
-                        cornerRadius: 14,
-                        style: .vivid
-                    )
-                        .shadow(color: Color.black.opacity(0.14), radius: 18, x: 0, y: 12)
 
                     Spacer(minLength: 12)
-
                     favoriteButton
                 }
+            case .phone:
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(alignment: .top, spacing: 14) {
+                        artwork(cornerRadius: 14, increasedContrast: increasedContrast)
 
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(track.track)
-                        .font(SonicTypography.heroTitle(compact: true))
-                        .foregroundStyle(SonicTheme.textPrimary)
-                    Text("\(track.artist) · \(track.album)")
-                        .font(SonicTypography.heroSubtitle(compact: true))
-                        .foregroundStyle(SonicTheme.textSecondary)
-                        .lineLimit(2)
+                        Spacer(minLength: 12)
 
-                    HStack(spacing: 8) {
-                        DetailMetaChip(title: "播放次数", value: "\(playCount)")
-                        if let duration = track.duration {
-                            DetailMetaChip(title: "时长", value: formatDuration(duration))
+                        favoriteButton
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        eyebrowView(compact: true)
+
+                        Text(track.track)
+                            .font(SonicTypography.editorialTitle(compact: true))
+                            .foregroundStyle(SonicTheme.textPrimary)
+
+                        Text("\(track.artist) · \(track.album)")
+                            .font(SonicTypography.heroSubtitle(compact: true))
+                            .foregroundStyle(SonicTheme.textSecondary)
+                            .lineLimit(2)
+
+                        HStack(spacing: 8) {
+                            memoryPlayBadge
+                            if let duration = track.duration {
+                                DetailMetaChip(title: "时长", value: formatDuration(duration))
+                            }
                         }
-                        if let genre = track.genre, !genre.isEmpty {
-                            DetailMetaChip(title: "流派", value: genre)
-                        }
+                        .padding(.top, 2)
                     }
                 }
             }
-            .padding(16)
-            .glassCard(cornerRadius: 16)
+
+            Divider()
+                .opacity(0.38)
+        }
+        .padding(.top, layout == .phone ? 4 : 8)
+    }
+
+    private func artwork(cornerRadius: CGFloat, increasedContrast: Bool) -> some View {
+        ArtworkSquareView(
+            artworkURL: artworkURL,
+            fallbackTitle: track.album,
+            size: layout.artworkSize,
+            cornerRadius: cornerRadius,
+            style: .vivid
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .stroke(
+                    increasedContrast ? SonicTheme.highContrastBorder : Color.white.opacity(0.24),
+                    lineWidth: increasedContrast ? 1.4 : 1
+                )
+        )
+        .shadow(color: Color.black.opacity(0.20), radius: 18, x: 0, y: 10)
+    }
+
+    private func eyebrowView(compact: Bool) -> some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(SonicTheme.primary)
+                .frame(width: 6, height: 6)
+            Text(eyebrowText)
+                .font(SonicTypography.metaLabel(compact: compact))
+                .tracking(0.8)
+                .foregroundStyle(SonicTheme.textSecondary)
         }
     }
 
+    private var memoryPlayBadge: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "waveform")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(SonicTheme.primary)
+            Text("已聆听 \(playCount) 次")
+                .font(SonicTypography.metaValue())
+                .monospacedDigit()
+                .foregroundStyle(SonicTheme.textPrimary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(SonicTheme.primary.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    @ViewBuilder
     private var favoriteButton: some View {
-        FavoriteButton(
-            isFavorite: isFavorite,
-            action: {
-                Task {
-                    await store.toggleFavorite(
-                        artist: track.artist,
-                        album: track.album,
-                        track: track.track,
-                        trackNumber: track.trackNumber,
-                        discNumber: track.discNumber
-                    )
-                }
-            }
-        )
+        if let onToggleFavorite {
+            FavoriteButton(isFavorite: isFavorite, action: onToggleFavorite)
+        }
     }
 
     private func formatDuration(_ duration: Int64) -> String {
@@ -724,6 +915,14 @@ struct FavoriteButton: View {
     let action: () -> Void
     @State private var isHovered = false
 
+    private var hitSize: CGFloat {
+        #if os(iOS)
+        44
+        #else
+        32
+        #endif
+    }
+
     var body: some View {
         Button(action: action) {
             Image(systemName: isFavorite ? "heart.fill" : "heart")
@@ -734,14 +933,16 @@ struct FavoriteButton: View {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(isHovered ? Color.primary.opacity(0.12) : Color.primary.opacity(0.06))
                 )
+                .frame(minWidth: hitSize, minHeight: hitSize)
+                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
         .buttonStyle(PressableButtonStyle())
         .onHover { hovering in
             withAnimation(.easeInOut(duration: 0.12)) {
                 isHovered = hovering
             }
         }
+        .accessibilityLabel(isFavorite ? "取消收藏" : "收藏")
         .help(isFavorite ? "取消收藏" : "收藏")
     }
 }

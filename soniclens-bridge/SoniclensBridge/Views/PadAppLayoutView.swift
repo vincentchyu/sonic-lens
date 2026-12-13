@@ -8,49 +8,31 @@ enum PadSidebarDestination: String, CaseIterable, Hashable {
     case sonicLens
     case unreported
 
-    var title: String {
+    private var metaDestination: SonicNavigationMeta.Destination {
         switch self {
         case .home:
-            return "主页"
+            return .home
         case .albums:
-            return "专辑"
+            return .albums
         case .tracks:
-            return "曲目"
+            return .tracks
         case .sonicLens:
-            return "音眸"
+            return .sonicLens
         case .unreported:
-            return "未上报"
+            return .unreported
         }
+    }
+
+    var title: String {
+        SonicNavigationMeta.title(for: metaDestination)
     }
 
     var subtitle: String {
-        switch self {
-        case .home:
-            return "仪表盘与播放中入口"
-        case .albums:
-            return "快乐中国的喇叭花"
-        case .tracks:
-            return "列表与筛选"
-        case .sonicLens:
-            return "洞察与解析"
-        case .unreported:
-            return "待上报记录"
-        }
+        SonicNavigationMeta.subtitle(for: metaDestination)
     }
 
     var systemImage: String {
-        switch self {
-        case .home:
-            return "square.grid.2x2"
-        case .albums:
-            return "square.stack.3d.up"
-        case .tracks:
-            return "music.note.list"
-        case .sonicLens:
-            return "sparkles.rectangle.stack"
-        case .unreported:
-            return "clock.badge.exclamationmark"
-        }
+        SonicNavigationMeta.sidebarSymbol(for: metaDestination)
     }
 }
 #endif
@@ -69,6 +51,7 @@ struct PadAppLayoutView: View {
     @State private var trackQuery = ""
     @StateObject private var libraryViewModel = LibraryViewModel()
     @AppStorage("soniclens.performanceMode") private var performanceModeEnabled = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var didApplyUIVerificationLaunchConfig = false
 
     var body: some View {
@@ -175,8 +158,12 @@ struct PadAppLayoutView: View {
                 ) else {
                     return
                 }
-                withAnimation(.easeInOut(duration: 0.22)) {
+                if reduceMotion {
                     columnVisibility = nextVisibility
+                } else {
+                    withAnimation(.easeInOut(duration: 0.22)) {
+                        columnVisibility = nextVisibility
+                    }
                 }
             }
             .keyboardShortcut("b", modifiers: .command)

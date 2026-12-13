@@ -229,7 +229,7 @@ private struct InsightActivityMetadataRow: View {
 
     var body: some View {
         HStack(spacing: 3) {
-            Text(context.attributes.targetType == "album" ? "@音眸轨迹" : "@音眸轨迹")
+            Text("@音眸轨迹")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white.opacity(0.88))
             //竖线

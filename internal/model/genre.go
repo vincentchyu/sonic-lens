@@ -1,9 +1,11 @@
 package model
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -187,7 +189,7 @@ func GetTopGenresByPlayCount(ctx context.Context, limit int) ([]*Genre, error) {
 
 // GetTopGenresWithDetails returns the top genres with detailed information including track count
 func GetTopGenresWithDetails(ctx context.Context, limit int) ([]*TopGenre, error) {
-	if statRows, err := GetTopGenresWithDetailsFromStat(ctx, limit); err == nil && len(statRows) >= limit {
+	if statRows, err := GetTopGenresWithDetailsFromStat(ctx, limit); err == nil && len(statRows) > 0 {
 		return statRows, nil
 	}
 
@@ -198,7 +200,7 @@ func GetTopGenresWithDetails(ctx context.Context, limit int) ([]*TopGenre, error
 	err := GetDB().WithContext(ctx).Raw(
 		`SELECT name AS track_genre_name, play_count AS genre_count, name_zh AS genre_name_zh, play_count AS track_genre_count
 		 FROM genre 
-		 WHERE name != ''
+		 WHERE name != '' AND play_count > 0
 		 ORDER BY play_count DESC 
 		 LIMIT ?`, limit,
 	).Scan(&result).Error
@@ -214,6 +216,80 @@ func GetTopGenresWithDetails(ctx context.Context, limit int) ([]*TopGenre, error
 	}
 
 	return result, nil
+}
+
+// GetTopGenresWithDetailsByDays 按指定周期天数从流水表归因聚合流派排行，days <= 0 表示全历史。
+func GetTopGenresWithDetailsByDays(ctx context.Context, days int, limit int) ([]*TopGenre, error) {
+	periodDays := normalizeOptionalPeriodDays(days)
+	if periodDays == 0 {
+		return GetTopGenresWithDetails(ctx, limit)
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+
+	type genreRow struct {
+		Genre string `gorm:"column:genre"`
+		Cnt   int64  `gorm:"column:cnt"`
+	}
+	var rows []genreRow
+	db := GetDB().WithContext(ctx)
+	startTime := dashboardPeriodStartTime(time.Now(), periodDays)
+	if err := db.Model(&TrackPlayRecord{}).
+		Select("genre, COUNT(*) AS cnt").
+		Where("play_time >= ? AND TRIM(COALESCE(genre, '')) <> ''", startTime).
+		Group("genre").
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+
+	tagCounts := make(map[string]*genreAccumulator)
+	for _, row := range rows {
+		primaryTag := extractPrimaryGenreTag(row.Genre)
+		if primaryTag == "" {
+			continue
+		}
+		matched, engName, zhName := ResolveStrictGenreIdentity(db, primaryTag)
+		if !matched || engName == "" {
+			continue
+		}
+		lowerKey := strings.ToLower(engName)
+		if acc, ok := tagCounts[lowerKey]; ok {
+			acc.PlayCount += row.Cnt
+			if acc.NameZh == "" && zhName != "" {
+				acc.NameZh = zhName
+			}
+		} else {
+			tagCounts[lowerKey] = &genreAccumulator{
+				Name:      engName,
+				NameZh:    zhName,
+				PlayCount: row.Cnt,
+			}
+		}
+	}
+
+	items := make([]*TopGenre, 0, len(tagCounts))
+	for _, acc := range tagCounts {
+		items = append(items, &TopGenre{
+			TrackGenreName:  acc.Name,
+			TrackGenreCount: acc.PlayCount,
+			GenreNameZh:     acc.NameZh,
+			GenreCount:      acc.PlayCount,
+		})
+	}
+	slices.SortFunc(items, func(a, b *TopGenre) int {
+		if c := cmp.Compare(b.TrackGenreCount, a.TrackGenreCount); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.TrackGenreName, b.TrackGenreName)
+	})
+	if len(items) > limit {
+		items = items[:limit]
+	}
+	for idx, item := range items {
+		item.Rank = idx + 1
+	}
+	return items, nil
 }
 
 // UnmatchedGenreItem 表示在流派物理库/字典中未匹配到已知英文 Name 的未归因流派项

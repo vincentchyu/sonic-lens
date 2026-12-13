@@ -12,6 +12,35 @@ struct HomeSnapshot: Codable {
     let trendPoints: [TrendPoint]
     let hourlyData: [HourlyData]
     let selectedTrendRange: Int
+    let featuredInsights: [InsightSummary]?
+
+    init(
+        stats: DashboardStats?,
+        topArtistsByPlays: [TopArtist],
+        topArtistsByTracks: [TopArtist],
+        playSourceCounts: [String: Int64]?,
+        topAlbums: [TopAlbum],
+        topGenres: [TopGenre],
+        topTracks: [TopTrack],
+        recentPlays: [RecentPlayRecord],
+        trendPoints: [TrendPoint],
+        hourlyData: [HourlyData],
+        selectedTrendRange: Int,
+        featuredInsights: [InsightSummary]? = nil
+    ) {
+        self.stats = stats
+        self.topArtistsByPlays = topArtistsByPlays
+        self.topArtistsByTracks = topArtistsByTracks
+        self.playSourceCounts = playSourceCounts
+        self.topAlbums = topAlbums
+        self.topGenres = topGenres
+        self.topTracks = topTracks
+        self.recentPlays = recentPlays
+        self.trendPoints = trendPoints
+        self.hourlyData = hourlyData
+        self.selectedTrendRange = selectedTrendRange
+        self.featuredInsights = featuredInsights
+    }
 }
 
 struct LibrarySnapshot: Codable {

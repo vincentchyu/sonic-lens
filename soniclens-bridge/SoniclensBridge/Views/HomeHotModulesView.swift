@@ -231,6 +231,7 @@ struct ListeningProfileCard: View, Equatable {
     let sources: [HomeHotSourcePresentationItem]
     let accentKey: HomeHotAccentKey?
     let layoutStyle: LayoutStyle
+    var useEditorialShell: Bool = false
     var onSelectGenre: ((HomeHotGenrePresentationItem) -> Void)? = nil
     var onOpenDetailMode: ((ListeningProfileDetailMode) -> Void)? = nil
 
@@ -240,37 +241,57 @@ struct ListeningProfileCard: View, Equatable {
         lhs.genres == rhs.genres &&
         lhs.sources == rhs.sources &&
         lhs.accentKey == rhs.accentKey &&
-        lhs.layoutStyle == rhs.layoutStyle
+        lhs.layoutStyle == rhs.layoutStyle &&
+        lhs.useEditorialShell == rhs.useEditorialShell
     }
 
     var body: some View {
-        GlassPanel(cornerRadius: 20, padding: 18) {
-            if layoutStyle == .sidebarSummary {
-                ListeningProfileSummarySidebar(
-                    summaryText: summaryText,
-                    footnoteText: footnoteText,
-                    genres: genres,
-                    sources: sources,
-                    accentKey: accentKey,
-                    onSelectGenre: onSelectGenre,
-                    onOpenDetailMode: onOpenDetailMode
-                )
-            } else {
-                VStack(alignment: .leading, spacing: 14) {
-                    HotModuleSectionHeader(
-                        title: "聆听画像",
-                        subtitle: summaryText,
-                        accentKey: accentKey
+        if useEditorialShell {
+            VStack(alignment: .leading, spacing: 14) {
+                if layoutStyle == .sidebarSummary {
+                    ListeningProfileSummarySidebar(
+                        summaryText: summaryText,
+                        footnoteText: footnoteText,
+                        genres: genres,
+                        sources: sources,
+                        accentKey: accentKey,
+                        onSelectGenre: onSelectGenre,
+                        onOpenDetailMode: onOpenDetailMode
                     )
-
+                } else {
                     profileContent
-
-                    Text(footnoteText)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(SonicTheme.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+        } else {
+            GlassPanel(cornerRadius: 20, padding: 18) {
+                if layoutStyle == .sidebarSummary {
+                    ListeningProfileSummarySidebar(
+                        summaryText: summaryText,
+                        footnoteText: footnoteText,
+                        genres: genres,
+                        sources: sources,
+                        accentKey: accentKey,
+                        onSelectGenre: onSelectGenre,
+                        onOpenDetailMode: onOpenDetailMode
+                    )
+                } else {
+                    VStack(alignment: .leading, spacing: 14) {
+                        HotModuleSectionHeader(
+                            title: "聆听画像",
+                            subtitle: summaryText,
+                            accentKey: accentKey
+                        )
+
+                        profileContent
+
+                        Text(footnoteText)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(SonicTheme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
             }
         }
     }
@@ -2069,5 +2090,1279 @@ private struct StaticTwoColumnGrid<Item: Identifiable, Content: View>: View {
                 }
             }
         }
+    }
+}
+
+// MARK: - 个人声音志（Sonic Journal）去框化视觉组件
+
+struct SonicJournalMasthead: View, Equatable {
+    let narrative: HomeJournalNarrative
+    let selectedPeriod: Int
+    var compact: Bool = false
+    let onSelectPeriod: (Int) -> Void
+
+    private let periodOptions: [Int] = [7, 30, 90, 365]
+
+    private func periodTitle(for days: Int) -> String {
+        days >= 365 ? "1年" : "\(days)天"
+    }
+
+    static func == (lhs: SonicJournalMasthead, rhs: SonicJournalMasthead) -> Bool {
+        lhs.narrative == rhs.narrative &&
+        lhs.selectedPeriod == rhs.selectedPeriod &&
+        lhs.compact == rhs.compact
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 12 : 14) {
+            if compact {
+                VStack(alignment: .leading, spacing: 12) {
+                    editorialHeadlines
+                    periodSwitcher
+                }
+            } else {
+                HStack(alignment: .bottom, spacing: 20) {
+                    editorialHeadlines
+                    Spacer(minLength: 16)
+                    periodSwitcher
+                }
+            }
+
+            Divider()
+                .opacity(0.32)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(UIAccessibilityID.homeHero)
+    }
+
+    private var editorialHeadlines: some View {
+        VStack(alignment: .leading, spacing: compact ? 6 : 8) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(HomeHotAccentKey.amber.solidColor)
+                    .frame(width: 6, height: 6)
+                Text(narrative.eyebrowText)
+                    .font(SonicTypography.metaLabel(compact: compact))
+                    .tracking(0.9)
+                    .foregroundStyle(SonicTheme.textSecondary)
+            }
+
+            Text(narrative.headline)
+                .font(SonicTypography.editorialTitle(compact: compact))
+                .foregroundStyle(SonicTheme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Text(narrative.summaryLine)
+                .font(SonicTypography.listSecondary(compact: compact))
+                .monospacedDigit()
+                .foregroundStyle(SonicTheme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var periodSwitcher: some View {
+        HStack(spacing: 4) {
+            ForEach(periodOptions, id: \.self) { days in
+                let isSelected = selectedPeriod == days
+                Button {
+                    onSelectPeriod(days)
+                } label: {
+                    Text(periodTitle(for: days))
+                        .font(.system(size: compact ? 13 : 12, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? SonicTheme.textPrimary : SonicTheme.textSecondary)
+                        .padding(.horizontal, compact ? 8 : 12)
+                        .padding(.vertical, compact ? 7 : 5)
+                        .frame(maxWidth: compact ? .infinity : nil, minHeight: compact ? 34 : 26)
+                        .background {
+                            if isSelected {
+                                Capsule()
+                                    .fill(
+                                        compact
+                                            ? SonicTheme.dynamicColor(
+                                                light: .sonicRGBA(1.0, 0.99, 0.96, 0.96),
+                                                dark: .sonicRGBA(0.90, 0.67, 0.26, 0.22)
+                                            )
+                                            : HomeHotAccentKey.amber.solidColor.opacity(0.20)
+                                    )
+                                    .shadow(color: compact ? Color.black.opacity(0.06) : .clear, radius: 3, x: 0, y: 1)
+                            }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .frame(maxWidth: compact ? .infinity : nil)
+        .background(
+            Capsule()
+                .fill(SonicTheme.dynamicColor(light: .sonicWhite(0, alpha: 0.055), dark: .sonicWhite(1, alpha: 0.06)))
+        )
+        .overlay(
+            Capsule()
+                .stroke(SonicTheme.glassBorder, lineWidth: compact ? 0.5 : 0.8)
+        )
+    }
+}
+
+struct SonicJournalAlbumStage: View, Equatable {
+    let items: [HomeHotAlbumPresentationItem]
+    let artworkBaseURL: URL?
+    var totalAlbumsCount: Int64? = nil
+    var periodDays: Int = 30
+    var maxCompanions: Int = 3
+    var compact: Bool = false
+    let onAlbumTap: (Int64) -> Void
+
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
+    private var stageTitle: String {
+        if compact {
+            if periodDays <= 7 { return "本周常听唱片" }
+            if periodDays <= 31 { return "本月常听唱片" }
+            if periodDays <= 95 { return "本季常听唱片" }
+            return "年度常听唱片"
+        } else {
+            if periodDays <= 7 { return "本周主打唱片" }
+            if periodDays <= 31 { return "本月主打唱片" }
+            if periodDays <= 95 { return "本季主打唱片" }
+            return "年度主打唱片"
+        }
+    }
+
+    static func == (lhs: SonicJournalAlbumStage, rhs: SonicJournalAlbumStage) -> Bool {
+        lhs.items == rhs.items &&
+        lhs.artworkBaseURL == rhs.artworkBaseURL &&
+        lhs.totalAlbumsCount == rhs.totalAlbumsCount &&
+        lhs.periodDays == rhs.periodDays &&
+        lhs.maxCompanions == rhs.maxCompanions &&
+        lhs.compact == rhs.compact
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 14 : 14) {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(stageTitle)
+                    .font(.system(size: compact ? 15 : 13.5, weight: .semibold))
+                    .foregroundStyle(compact ? SonicTheme.textPrimary : SonicTheme.textSecondary)
+
+                Spacer()
+
+                if compact, let totalAlbumsCount, totalAlbumsCount > 0 {
+                    Text("共 \(compactCount(totalAlbumsCount)) 张")
+                        .font(SonicTypography.metaLabel(compact: compact))
+                        .monospacedDigit()
+                        .foregroundStyle(SonicTheme.textSecondary)
+                }
+            }
+
+            if let hero = items.first {
+                if compact {
+                    compactGallery(hero: hero, companions: Array(items.dropFirst().prefix(5)))
+                } else {
+                    regularStage(hero: hero, companions: Array(items.dropFirst().prefix(max(maxCompanions, 1))))
+                }
+            } else {
+                Text("等更多唱片进入你的播放循环，这里会点亮本季主打黑胶。")
+                    .font(SonicTypography.listSecondary(compact: compact))
+                    .foregroundStyle(SonicTheme.textSecondary)
+                    .padding(.vertical, 20)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    private func regularStage(hero: HomeHotAlbumPresentationItem, companions: [HomeHotAlbumPresentationItem]) -> some View {
+        let increasedContrast = colorSchemeContrast == .increased
+        return HStack(alignment: .top, spacing: 20) {
+            Button {
+                guard hero.id > 0 else { return }
+                onAlbumTap(hero.id)
+            } label: {
+                ArtworkSquareView(
+                    artworkURL: resolvedArtworkURL(for: hero),
+                    fallbackTitle: hero.title,
+                    size: 208,
+                    cornerRadius: 14,
+                    style: .vivid
+                )
+                .equatable()
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(
+                            increasedContrast ? SonicTheme.highContrastBorder : Color.white.opacity(0.20),
+                            lineWidth: increasedContrast ? 1.4 : 1
+                        )
+                )
+                .shadow(color: Color.black.opacity(0.22), radius: 16, x: 0, y: 10)
+            }
+            .buttonStyle(.plain)
+
+            VStack(alignment: .leading, spacing: 10) {
+                Button {
+                    guard hero.id > 0 else { return }
+                    onAlbumTap(hero.id)
+                } label: {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(hero.title)
+                            .font(SonicTypography.editorialTitle(compact: false))
+                            .foregroundStyle(SonicTheme.textPrimary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+
+                        Text(hero.subtitle)
+                            .font(SonicTypography.heroSubtitle(compact: true))
+                            .foregroundStyle(SonicTheme.textSecondary)
+                            .lineLimit(1)
+
+                        HStack(spacing: 8) {
+                            Text("\(compactCount(hero.count)) 次聆听")
+                                .font(SonicTypography.metaLabel())
+                                .monospacedDigit()
+                                .foregroundStyle(SonicTheme.amberAccent)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 3)
+                                .background(SonicTheme.amberAccent.opacity(0.14), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .stroke(SonicTheme.amberAccent.opacity(0.32), lineWidth: 0.8)
+                                )
+                        }
+                        .padding(.top, 2)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if !companions.isEmpty {
+                    Spacer(minLength: 4)
+
+                    HStack(alignment: .top, spacing: 12) {
+                        ForEach(companions) { item in
+                            companionAlbumTile(item, artworkSize: 88, showSubtitle: false)
+                                .frame(width: 88, alignment: .leading)
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 208, alignment: .topLeading)
+        }
+    }
+
+    private func compactGallery(hero: HomeHotAlbumPresentationItem, companions: [HomeHotAlbumPresentationItem]) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(alignment: .top, spacing: 14) {
+                companionAlbumTile(hero, artworkSize: 210, isHeroTile: true)
+                    .frame(width: 210)
+
+                ForEach(companions) { item in
+                    companionAlbumTile(item, artworkSize: 192, isHeroTile: false)
+                        .frame(width: 192)
+                }
+            }
+        }
+    }
+
+    private func companionAlbumTile(
+        _ item: HomeHotAlbumPresentationItem,
+        artworkSize: CGFloat,
+        isHeroTile: Bool = false,
+        showSubtitle: Bool = true
+    ) -> some View {
+        let tileCornerRadius: CGFloat = compact ? 18 : (showSubtitle ? 14 : 10)
+        return Button {
+            guard item.id > 0 else { return }
+            onAlbumTap(item.id)
+        } label: {
+            VStack(alignment: .leading, spacing: showSubtitle ? 8 : 6) {
+                ArtworkSquareView(
+                    artworkURL: resolvedArtworkURL(for: item),
+                    fallbackTitle: item.title,
+                    size: artworkSize,
+                    cornerRadius: tileCornerRadius,
+                    style: .vivid
+                )
+                .equatable()
+                .overlay(
+                    RoundedRectangle(cornerRadius: tileCornerRadius, style: .continuous)
+                        .stroke(Color.white.opacity(0.18), lineWidth: 0.8)
+                )
+                .shadow(color: Color.black.opacity(isHeroTile ? 0.16 : 0.10), radius: isHeroTile ? 12 : 8, x: 0, y: 5)
+
+                if showSubtitle {
+                    if compact {
+                        HStack(spacing: 4) {
+                            Text(item.title)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(SonicTheme.textPrimary)
+                                .lineLimit(1)
+                            Text("· \(item.subtitle)")
+                                .font(.system(size: 12, weight: .regular))
+                                .foregroundStyle(SonicTheme.textSecondary)
+                                .lineLimit(1)
+                            Text("· \(compactCount(item.count))次")
+                                .font(.system(size: 12, weight: .regular))
+                                .monospacedDigit()
+                                .foregroundStyle(SonicTheme.textSecondary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .layoutPriority(2)
+                        }
+                    } else {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.title)
+                                .font(SonicTypography.listPrimary(compact: compact))
+                                .foregroundStyle(SonicTheme.textPrimary)
+                                .lineLimit(1)
+
+                            Text("\(item.subtitle) · \(compactCount(item.count))次")
+                                .font(SonicTypography.metaLabel(compact: compact))
+                                .monospacedDigit()
+                                .foregroundStyle(SonicTheme.textSecondary)
+                                .lineLimit(1)
+                        }
+                    }
+                } else {
+                    Text(item.title)
+                        .font(.system(size: 11.5, weight: .regular))
+                        .foregroundStyle(SonicTheme.textSecondary)
+                        .lineLimit(1)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("\(item.title) — \(item.subtitle) · \(compactCount(item.count)) 次")
+    }
+
+    private func resolvedArtworkURL(for item: HomeHotAlbumPresentationItem) -> String? {
+        ArtworkURLResolver.resolveArtworkPath(item.artworkPath, artworkBaseURL: artworkBaseURL)
+    }
+}
+
+struct SonicJournalArtistStrip: View, Equatable {
+    enum ArtistStripMode: String, CaseIterable {
+        case plays = "播放最多"
+        case tracks = "收歌最全"
+    }
+
+    let items: [HomeHotArtistPresentationItem]
+    var itemsByTracks: [HomeHotArtistPresentationItem] = []
+    let artworkBaseURL: URL?
+    var totalArtistsCount: Int64? = nil
+    var availableWidth: CGFloat = 960
+    var compact: Bool = false
+
+    @State private var mode: ArtistStripMode = .plays
+
+    static func == (lhs: SonicJournalArtistStrip, rhs: SonicJournalArtistStrip) -> Bool {
+        lhs.items == rhs.items &&
+        lhs.itemsByTracks == rhs.itemsByTracks &&
+        lhs.artworkBaseURL == rhs.artworkBaseURL &&
+        lhs.totalArtistsCount == rhs.totalArtistsCount &&
+        abs(lhs.availableWidth - rhs.availableWidth) < 1 &&
+        lhs.compact == rhs.compact
+    }
+
+    private var activeItems: [HomeHotArtistPresentationItem] {
+        switch mode {
+        case .plays:
+            return items
+        case .tracks:
+            return itemsByTracks.isEmpty ? items : itemsByTracks
+        }
+    }
+
+    private var visibleItems: [HomeHotArtistPresentationItem] {
+        let source = activeItems
+        if compact {
+            return Array(source.prefix(10))
+        }
+        let targetCount = max(6, min(14, Int((availableWidth + 16) / 100)))
+        return Array(source.prefix(min(source.count, targetCount)))
+    }
+
+    var body: some View {
+        let list = visibleItems
+        if !list.isEmpty {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .center, spacing: 10) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "person.2")
+                            .font(.system(size: compact ? 13 : 12.5, weight: .semibold))
+                            .foregroundStyle(SonicTheme.amberAccent)
+                        Text("常听创作者")
+                            .font(.system(size: compact ? 15 : 13.5, weight: .semibold))
+                            .foregroundStyle(SonicTheme.textPrimary)
+                    }
+
+                    if !itemsByTracks.isEmpty {
+                        HStack(spacing: 2) {
+                            ForEach(ArtistStripMode.allCases, id: \.self) { option in
+                                let selected = mode == option
+                                Button {
+                                    mode = option
+                                } label: {
+                                    Text(option.rawValue)
+                                        .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                                        .foregroundStyle(selected ? SonicTheme.textPrimary : SonicTheme.textSecondary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(
+                                            Capsule(style: .continuous)
+                                                .fill(selected ? SonicTheme.amberAccent.opacity(0.18) : Color.clear)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(2)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(Color.primary.opacity(0.05))
+                        )
+                    }
+
+                    Spacer()
+
+                    if let totalArtistsCount, totalArtistsCount > 0 {
+                        Text("\(compactCount(totalArtistsCount)) 位档案艺人")
+                            .font(SonicTypography.metaLabel(compact: compact))
+                            .monospacedDigit()
+                            .foregroundStyle(SonicTheme.textSecondary)
+                    }
+                }
+
+                if compact {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(alignment: .top, spacing: 16) {
+                            ForEach(list) { item in
+                                artistTile(item, width: 72)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                } else {
+                    HStack(alignment: .top, spacing: 12) {
+                        ForEach(list) { item in
+                            artistTile(item, width: nil)
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+    }
+
+    private func artistTile(_ item: HomeHotArtistPresentationItem, width: CGFloat?) -> some View {
+        let countSuffix = mode == .tracks ? "首" : "次"
+        return VStack(spacing: 8) {
+            ArtistAvatarView(
+                title: item.title,
+                artworkPath: item.artworkPath,
+                artworkBaseURL: artworkBaseURL,
+                accentKey: .amber,
+                size: compact ? 52 : 56,
+                monogramSize: compact ? 17 : 18
+            )
+            .equatable()
+
+            VStack(spacing: 2) {
+                Text(item.title)
+                    .font(SonicTypography.metaValue(compact: compact))
+                    .foregroundStyle(SonicTheme.textPrimary)
+                    .lineLimit(1)
+                Text("\(compactCount(item.count))\(countSuffix)")
+                    .font(SonicTypography.metaLabel(compact: compact))
+                    .monospacedDigit()
+                    .foregroundStyle(SonicTheme.textSecondary)
+            }
+            .frame(width: width)
+        }
+    }
+}
+
+struct SonicJournalTrackList: View, Equatable {
+    let items: [HomeHotTrackPresentationItem]
+    let artworkBaseURL: URL?
+    var totalTracksCount: Int64? = nil
+    var compact: Bool = false
+    var actionTitle: String? = nil
+    var onAction: (() -> Void)? = nil
+    let onTrackTap: (TopTrack) -> Void
+
+    static func == (lhs: SonicJournalTrackList, rhs: SonicJournalTrackList) -> Bool {
+        lhs.items == rhs.items &&
+        lhs.artworkBaseURL == rhs.artworkBaseURL &&
+        lhs.totalTracksCount == rhs.totalTracksCount &&
+        lhs.compact == rhs.compact &&
+        lhs.actionTitle == rhs.actionTitle
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 12 : 12) {
+            HStack(alignment: .center, spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "play.circle")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(SonicTheme.amberAccent)
+                    Text("单曲循环")
+                        .font(.system(size: compact ? 15 : 13.5, weight: .semibold))
+                        .foregroundStyle(SonicTheme.textPrimary)
+                }
+
+                Spacer()
+
+                if let actionTitle, let onAction {
+                    Button(actionTitle, action: onAction)
+                        .font(SonicTypography.metaValue(compact: compact))
+                        .foregroundStyle(SonicTheme.amberAccent)
+                        .buttonStyle(.plain)
+                }
+            }
+
+            if items.isEmpty {
+                Text("等更多单曲进入循环回放，这里会记录最常回到耳边的旋律。")
+                    .font(SonicTypography.listSecondary(compact: compact))
+                    .foregroundStyle(SonicTheme.textSecondary)
+                    .padding(.vertical, 12)
+            } else {
+                LazyVStack(spacing: 0) {
+                    ForEach(items) { item in
+                        trackRow(item)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    private func trackRow(_ item: HomeHotTrackPresentationItem) -> some View {
+        Button {
+            guard item.sourceTrack.trackID > 0 else { return }
+            onTrackTap(item.sourceTrack)
+        } label: {
+            HStack(alignment: .center, spacing: 10) {
+                Text(String(format: "%02d", item.rank))
+                    .font(SonicTypography.monoMeta(compact: compact))
+                    .foregroundStyle(SonicTheme.textSecondary)
+                    .frame(width: 20, alignment: .leading)
+
+                ArtworkSquareView(
+                    artworkURL: ArtworkURLResolver.resolveArtworkPath(item.artworkPath, artworkBaseURL: artworkBaseURL),
+                    fallbackTitle: item.title,
+                    size: compact ? 36 : 34,
+                    cornerRadius: 7,
+                    style: .subtle
+                )
+                .equatable()
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.title)
+                        .font(.system(size: compact ? 14 : 13.5, weight: .medium))
+                        .foregroundStyle(SonicTheme.textPrimary)
+                        .lineLimit(1)
+
+                    Text(item.subtitle)
+                        .font(.system(size: compact ? 12 : 11.5, weight: .regular))
+                        .foregroundStyle(SonicTheme.textSecondary)
+                        .lineLimit(1)
+                }
+                .layoutPriority(1)
+
+                DottedGuideLine()
+                    .frame(minWidth: 16, maxWidth: .infinity)
+                    .frame(height: 1)
+                    .padding(.horizontal, 6)
+
+                HStack(spacing: 8) {
+                    Text("\(compactCount(item.count)) 次")
+                        .font(.system(size: compact ? 12.5 : 12, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(SonicTheme.textSecondary)
+
+                    Circle()
+                        .fill(item.rank <= 3 ? SonicTheme.amberAccent : Color.clear)
+                        .frame(width: 6, height: 6)
+                }
+            }
+            .padding(.vertical, compact ? 8 : 7)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct DottedGuideLine: View {
+    var body: some View {
+        GeometryReader { proxy in
+            Path { path in
+                let y = proxy.size.height * 0.5
+                path.move(to: CGPoint(x: 0, y: y))
+                path.addLine(to: CGPoint(x: proxy.size.width, y: y))
+            }
+            .stroke(
+                SonicTheme.textSecondary.opacity(0.24),
+                style: StrokeStyle(lineWidth: 1, dash: [2, 4])
+            )
+        }
+    }
+}
+
+/// 第二屏首篇：音眸卷首专栏（左主评导语含封面 + 右 4 篇目录札记，0 新增后端接口）
+struct SonicJournalInsightMagazineSection: View, Equatable {
+    let items: [InsightSummary]
+    var artworkBaseURL: URL? = nil
+    var artworkLookup: [String: String] = [:]
+    var resolvedArtworkURLs: [Int64: String] = [:]
+    var compact: Bool = false
+    let onSelectInsight: (InsightSummary) -> Void
+    var onOpenAll: (() -> Void)? = nil
+
+    static func == (lhs: SonicJournalInsightMagazineSection, rhs: SonicJournalInsightMagazineSection) -> Bool {
+        lhs.items == rhs.items &&
+        lhs.artworkBaseURL == rhs.artworkBaseURL &&
+        lhs.artworkLookup == rhs.artworkLookup &&
+        lhs.resolvedArtworkURLs == rhs.resolvedArtworkURLs &&
+        lhs.compact == rhs.compact
+    }
+
+    static func buildArtworkLookup(
+        albums: [HomeHotAlbumPresentationItem],
+        recentPlays: [RecentPlayRecord]
+    ) -> [String: String] {
+        var lookup: [String: String] = [:]
+        for album in albums {
+            guard let path = album.artworkPath, !path.isEmpty else { continue }
+            let pairKey = lookupKey(artist: album.subtitle, album: album.title)
+            if lookup[pairKey] == nil {
+                lookup[pairKey] = path
+            }
+            let titleKey = normalizeToken(album.title)
+            if lookup[titleKey] == nil {
+                lookup[titleKey] = path
+            }
+        }
+        for play in recentPlays {
+            guard let path = play.coverArtPath, !path.isEmpty else { continue }
+            let pairKey = lookupKey(artist: play.artist, album: play.album)
+            if lookup[pairKey] == nil {
+                lookup[pairKey] = path
+            }
+            let titleKey = normalizeToken(play.album)
+            if lookup[titleKey] == nil {
+                lookup[titleKey] = path
+            }
+        }
+        return lookup
+    }
+
+    private static func lookupKey(artist: String, album: String) -> String {
+        "\(normalizeToken(artist))::\(normalizeToken(album))"
+    }
+
+    private static func normalizeToken(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private func resolvedArtworkURL(for summary: InsightSummary) -> String? {
+        if let direct = resolvedArtworkURLs[summary.id], !direct.isEmpty {
+            return direct
+        }
+        let pairKey = Self.lookupKey(artist: summary.artist, album: summary.album)
+        if let raw = artworkLookup[pairKey] ?? artworkLookup[Self.normalizeToken(summary.album)] {
+            return ArtworkURLResolver.resolveArtworkPath(raw, artworkBaseURL: artworkBaseURL)
+        }
+        return nil
+    }
+
+    var body: some View {
+        if let lead = items.first {
+            let directory = Array(items.dropFirst().prefix(4))
+            VStack(alignment: .leading, spacing: compact ? 16 : 18) {
+                HStack(alignment: .center, spacing: 8) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: compact ? 13 : 12.5, weight: .semibold))
+                            .foregroundStyle(SonicTheme.amberAccent)
+                        Text("音眸卷首专栏")
+                            .font(.system(size: compact ? 15 : 13.5, weight: .semibold))
+                            .foregroundStyle(SonicTheme.textPrimary)
+                    }
+
+                    Spacer()
+
+                    if let onOpenAll {
+                        Button(action: onOpenAll) {
+                            HStack(spacing: 4) {
+                                Text("进入音眸")
+                                Image(systemName: "arrow.right")
+                                    .font(.system(size: 11, weight: .semibold))
+                            }
+                            .font(SonicTypography.metaValue(compact: compact))
+                            .foregroundStyle(SonicTheme.amberAccent)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                if compact || directory.isEmpty {
+                    VStack(alignment: .leading, spacing: 18) {
+                        leadEditorialFeature(lead)
+                        if !directory.isEmpty {
+                            Divider()
+                                .opacity(0.24)
+                            directoryColumn(directory)
+                        }
+                    }
+                } else {
+                    HStack(alignment: .top, spacing: 28) {
+                        leadEditorialFeature(lead)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+
+                        Rectangle()
+                            .fill(Color.primary.opacity(0.08))
+                            .frame(width: 1)
+                            .padding(.vertical, 4)
+
+                        directoryColumn(directory)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+        }
+    }
+
+    private func leadEditorialFeature(_ lead: InsightSummary) -> some View {
+        let modelTag = (lead.llmProvider?.isEmpty == false ? lead.llmProvider! : "AI 乐评")
+        let kindLabel = lead.isAlbum ? "专辑深读" : "单曲深读"
+        let summaryText = (lead.analysisSummary?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? lead.analysisSummary!
+            : "点击展开歌词对照、和声结构与创作背景解析。"
+
+        return Button {
+            onSelectInsight(lead)
+        } label: {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(SonicTheme.amberAccent)
+                        .frame(width: 5, height: 5)
+                    Text("\(kindLabel) · \(modelTag)")
+                        .font(SonicTypography.metaLabel(compact: compact))
+                        .foregroundStyle(SonicTheme.amberAccent)
+                        .lineLimit(1)
+                }
+
+                HStack(alignment: .center, spacing: 14) {
+                    ArtworkSquareView(
+                        artworkURL: resolvedArtworkURL(for: lead),
+                        fallbackTitle: lead.displayTitle,
+                        size: 52,
+                        cornerRadius: 8,
+                        style: .vivid
+                    )
+                    .equatable()
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(SonicTheme.amberAccent.opacity(0.24), lineWidth: 0.8)
+                    )
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(lead.displayTitle)
+                            .font(SonicTypography.editorialTitle(compact: true))
+                            .foregroundStyle(SonicTheme.textPrimary)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+
+                        Text(lead.displaySubtitle)
+                            .font(SonicTypography.listSecondary(compact: compact))
+                            .foregroundStyle(SonicTheme.textSecondary)
+                            .lineLimit(1)
+                    }
+                }
+
+                HStack(alignment: .top, spacing: 12) {
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        .fill(SonicTheme.amberAccent.opacity(0.85))
+                        .frame(width: 2.5)
+                        .padding(.vertical, 2)
+
+                    Text(summaryText)
+                        .font(.system(size: compact ? 13.5 : 13, weight: .regular))
+                        .lineSpacing(5)
+                        .foregroundStyle(SonicTheme.textPrimary.opacity(0.88))
+                        .lineLimit(5)
+                        .multilineTextAlignment(.leading)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 2)
+
+                HStack(spacing: 4) {
+                    Text("阅读完整乐评")
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .font(SonicTypography.metaValue(compact: compact))
+                .foregroundStyle(SonicTheme.amberAccent)
+                .padding(.top, 2)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func directoryColumn(_ items: [InsightSummary]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                let isLast = index == items.count - 1
+                Button {
+                    onSelectInsight(item)
+                } label: {
+                    HStack(alignment: .center, spacing: 12) {
+                        Text(String(format: "%02d", index + 2))
+                            .font(SonicTypography.monoMeta(compact: compact))
+                            .foregroundStyle(SonicTheme.amberAccent.opacity(0.88))
+                            .frame(width: 20, alignment: .leading)
+
+                        ArtworkSquareView(
+                            artworkURL: resolvedArtworkURL(for: item),
+                            fallbackTitle: item.displayTitle,
+                            size: 32,
+                            cornerRadius: 6,
+                            style: .subtle
+                        )
+                        .equatable()
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.displayTitle)
+                                .font(.system(size: compact ? 14 : 13.5, weight: .medium))
+                                .foregroundStyle(SonicTheme.textPrimary)
+                                .lineLimit(1)
+
+                            Text(item.displaySubtitle)
+                                .font(.system(size: compact ? 12 : 11.5, weight: .regular))
+                                .foregroundStyle(SonicTheme.textSecondary)
+                                .lineLimit(1)
+
+                            if let summary = item.analysisSummary?.trimmingCharacters(in: .whitespacesAndNewlines),
+                               !summary.isEmpty {
+                                Text(summary)
+                                    .font(.system(size: 11.5, weight: .regular))
+                                    .foregroundStyle(SonicTheme.textSecondary.opacity(0.86))
+                                    .lineLimit(1)
+                                    .padding(.top, 1)
+                            }
+                        }
+
+                        Spacer(minLength: 6)
+
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(SonicTheme.textSecondary.opacity(0.55))
+                    }
+                    .padding(.vertical, 9)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if !isLast {
+                    Divider()
+                        .opacity(0.18)
+                        .padding(.leading, 64)
+                }
+            }
+        }
+    }
+}
+
+/// 第二画布中层（1:1 居中竖线）：左「全站声音档案」2×2 数字刻度 × 右「90 天聆听生物钟」昼夜分布
+struct SonicJournalArchiveOverviewSection: View, Equatable {
+    let totalPlaysCount: Int64?
+    let totalAlbumsCount: Int64?
+    let totalTracksCount: Int64?
+    let totalArtistsCount: Int64?
+    let clock: HomeListeningClockSummary
+    var wideLayout: Bool = true
+    var compact: Bool = false
+
+    static func == (lhs: SonicJournalArchiveOverviewSection, rhs: SonicJournalArchiveOverviewSection) -> Bool {
+        lhs.totalPlaysCount == rhs.totalPlaysCount &&
+        lhs.totalAlbumsCount == rhs.totalAlbumsCount &&
+        lhs.totalTracksCount == rhs.totalTracksCount &&
+        lhs.totalArtistsCount == rhs.totalArtistsCount &&
+        lhs.clock == rhs.clock &&
+        lhs.wideLayout == rhs.wideLayout &&
+        lhs.compact == rhs.compact
+    }
+
+    var body: some View {
+        if wideLayout && !compact {
+            HStack(alignment: .top, spacing: 28) {
+                archiveMetricsColumn
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+
+                Rectangle()
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(width: 1)
+                    .padding(.vertical, 4)
+
+                listeningClockColumn
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 20) {
+                archiveMetricsColumn
+                Divider().opacity(0.24)
+                listeningClockColumn
+            }
+        }
+    }
+
+    private var archiveMetricsColumn: some View {
+        let cells: [(label: String, value: Int64?, unit: String)] = [
+            ("历史总聆听", totalPlaysCount, "次播放"),
+            ("收录专辑", totalAlbumsCount, "张唱片"),
+            ("曲库曲目", totalTracksCount, "首作品"),
+            ("档案艺人", totalArtistsCount, "位创作者")
+        ]
+
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 6) {
+                Image(systemName: "archivebox")
+                    .font(.system(size: compact ? 13 : 12.5, weight: .semibold))
+                    .foregroundStyle(SonicTheme.amberAccent)
+                Text("全站声音档案")
+                    .font(.system(size: compact ? 15 : 13.5, weight: .semibold))
+                    .foregroundStyle(SonicTheme.textPrimary)
+            }
+
+            LazyVGrid(
+                columns: [
+                    GridItem(.flexible(minimum: 120), spacing: 24, alignment: .leading),
+                    GridItem(.flexible(minimum: 120), spacing: 24, alignment: .leading)
+                ],
+                alignment: .leading,
+                spacing: 16
+            ) {
+                ForEach(cells, id: \.label) { cell in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(cell.label)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(SonicTheme.textSecondary)
+
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
+                            Text(formattedMetric(cell.value))
+                                .font(.system(size: 24, weight: .semibold, design: .serif))
+                                .monospacedDigit()
+                                .foregroundStyle(SonicTheme.textPrimary)
+
+                            Text(cell.unit)
+                                .font(.system(size: 11, weight: .regular))
+                                .foregroundStyle(SonicTheme.textSecondary.opacity(0.85))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var listeningClockColumn: some View {
+        let peakSlotID = clock.slots.max(by: { $0.count < $1.count })?.id
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "clock")
+                        .font(.system(size: compact ? 13 : 12.5, weight: .semibold))
+                        .foregroundStyle(SonicTheme.amberAccent)
+                    Text("90 天聆听生物钟")
+                        .font(.system(size: compact ? 15 : 13.5, weight: .semibold))
+                        .foregroundStyle(SonicTheme.textPrimary)
+                }
+
+                Spacer(minLength: 8)
+
+                HStack(spacing: 6) {
+                    if clock.dailyAverage > 0 {
+                        badgeLabel("日均 \(clock.dailyAverage) 次")
+                    }
+                    if let peakDate = clock.peakDateLabel, clock.peakCount > 0 {
+                        badgeLabel("峰值 \(peakDate) · \(clock.peakCount) 次")
+                    }
+                }
+            }
+
+            if !clock.headline.isEmpty {
+                Text(clock.headline)
+                    .font(.system(size: 12, weight: .regular))
+                    .foregroundStyle(SonicTheme.textSecondary)
+                    .lineLimit(1)
+            }
+
+            VStack(spacing: 8) {
+                ForEach(clock.slots) { slot in
+                    let isDominant = slot.count > 0 && slot.id == peakSlotID
+                    let pct = Int((slot.share * 100).rounded())
+
+                    HStack(spacing: 10) {
+                        Text("\(slot.title) \(slot.rangeText)")
+                            .font(.system(size: 11, weight: isDominant ? .semibold : .regular, design: .monospaced))
+                            .foregroundStyle(isDominant ? SonicTheme.textPrimary : SonicTheme.textSecondary)
+                            .frame(width: 78, alignment: .leading)
+
+                        GeometryReader { proxy in
+                            let fillWidth = max(slot.share > 0 ? 4 : 0, proxy.size.width * slot.share)
+                            ZStack(alignment: .leading) {
+                                Capsule(style: .continuous)
+                                    .fill(Color.primary.opacity(0.06))
+                                Capsule(style: .continuous)
+                                    .fill(
+                                        isDominant
+                                            ? SonicTheme.amberAccent
+                                            : SonicTheme.amberAccent.opacity(0.45)
+                                    )
+                                    .frame(width: fillWidth)
+                            }
+                        }
+                        .frame(height: 6)
+
+                        Text("\(pct)%")
+                            .font(.system(size: 11, weight: isDominant ? .semibold : .regular, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(isDominant ? SonicTheme.amberAccent : SonicTheme.textSecondary)
+                            .frame(width: 34, alignment: .trailing)
+                    }
+                }
+            }
+        }
+    }
+
+    private func badgeLabel(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+            .foregroundStyle(SonicTheme.amberAccent)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(SonicTheme.amberAccent.opacity(0.12))
+            )
+    }
+
+    private func formattedMetric(_ value: Int64?) -> String {
+        guard let value, value > 0 else { return "—" }
+        return value.formatted()
+    }
+}
+
+/// iPhone 紧凑单行暖琥珀金脉冲条（最新日期在左，点击展开详细热力图）
+struct SonicJournalCompactPulseStrip: View, Equatable {
+    let points: [TrendPoint]
+    let hourlyData: [HourlyData]
+    let periodDays: Int
+    let onExpand: () -> Void
+
+    private let slotCount = 28
+
+    static func == (lhs: SonicJournalCompactPulseStrip, rhs: SonicJournalCompactPulseStrip) -> Bool {
+        lhs.points == rhs.points &&
+        lhs.hourlyData == rhs.hourlyData &&
+        lhs.periodDays == rhs.periodDays
+    }
+
+    private var expandTitle: String {
+        let targetDays = max(periodDays, 90)
+        return targetDays >= 365 ? "展开 1年" : "展开 \(targetDays) 天"
+    }
+
+    private var stripMetrics: (totalPlays: Int, peakCount: Int, levels: [Int]) {
+        let dailyValues: [(date: String, count: Int)]
+        if !points.isEmpty {
+            dailyValues = points.map { ($0.date, max(0, $0.count)) }
+        } else {
+            dailyValues = hourlyData.map { entry in
+                let total = (0..<24).reduce(0) { $0 + max(0, entry.countForHour($1)) }
+                return (entry.date, total)
+            }
+        }
+
+        let sorted = dailyValues.sorted { $0.date > $1.date }
+        let totalPlays = sorted.reduce(0) { $0 + $1.count }
+        let peakCount = sorted.map(\.count).max() ?? 0
+
+        var bucketCounts = Array(repeating: 0, count: slotCount)
+        let totalDays = sorted.count
+        if totalDays > 0 {
+            for (index, item) in sorted.enumerated() {
+                let col = totalDays >= slotCount
+                    ? min(slotCount - 1, index * slotCount / totalDays)
+                    : min(slotCount - 1, index)
+                bucketCounts[col] += item.count
+            }
+        }
+
+        let bucketPeak = bucketCounts.max() ?? 0
+        let levels = bucketCounts.map { value -> Int in
+            guard bucketPeak > 0, value > 0 else { return 0 }
+            let ratio = Double(value) / Double(bucketPeak)
+            switch ratio {
+            case 0.72...: return 4
+            case 0.45...: return 3
+            case 0.22...: return 2
+            default: return 1
+            }
+        }
+        return (totalPlays, peakCount, levels)
+    }
+
+    var body: some View {
+        let metrics = stripMetrics
+
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center) {
+                Text("聆听节律")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(SonicTheme.textPrimary)
+
+                Spacer()
+
+                Button(action: onExpand) {
+                    HStack(spacing: 4) {
+                        Text(expandTitle)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(SonicTheme.amberAccent)
+                }
+                .buttonStyle(.plain)
+            }
+
+            HStack(spacing: 3) {
+                ForEach(0..<slotCount, id: \.self) { index in
+                    RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                        .fill(SonicJournalPulsePanel.cellColor(level: metrics.levels[index]))
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 10)
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onExpand)
+
+            Text("\(metrics.totalPlays.formatted()) 播放 · 峰值 \(metrics.peakCount)")
+                .font(.system(size: 12, weight: .regular))
+                .monospacedDigit()
+                .foregroundStyle(SonicTheme.textSecondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityIdentifier(UIAccessibilityID.homeTrendSection)
+    }
+}
+
+/// iPhone 暖琥珀金流派与播放渠道并排双环（去框化、复用唯一暖琥珀金环实现）
+struct SonicJournalAmberProfileRingsSection: View, Equatable {
+    let genres: [HomeHotGenrePresentationItem]
+    let sources: [HomeHotSourcePresentationItem]
+    let onSelect: (ListeningProfileDetailMode) -> Void
+
+    static func == (lhs: SonicJournalAmberProfileRingsSection, rhs: SonicJournalAmberProfileRingsSection) -> Bool {
+        lhs.genres == rhs.genres && lhs.sources == rhs.sources
+    }
+
+    var body: some View {
+        let topGenres = Array(genres.prefix(3))
+        let topSources = Array(sources.prefix(3))
+
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 6) {
+                Image(systemName: "waveform.path.ecg")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(SonicTheme.amberAccent)
+                Text("声音风味与渠道")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(SonicTheme.textPrimary)
+            }
+
+            HStack(alignment: .center, spacing: 14) {
+                ringColumn(
+                    counts: topGenres.map(\.count),
+                    legends: legendItems(from: topGenres.map { ($0.title, $0.count) }),
+                    emptyText: "等待流派聚合",
+                    mode: .genre
+                )
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+                Rectangle()
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(width: 1, height: 50)
+
+                ringColumn(
+                    counts: topSources.map(\.count),
+                    legends: legendItems(from: topSources.map { ($0.title, $0.count) }),
+                    emptyText: "等待渠道统计",
+                    mode: .source
+                )
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func legendItems(from rows: [(String, Int)]) -> [(title: String, percentage: Int)] {
+        let total = max(rows.reduce(0) { $0 + max($1.1, 0) }, 1)
+        return rows.map { title, count in
+            let pct = Int((Double(max(count, 0)) / Double(total) * 100).rounded())
+            return (title, pct)
+        }
+    }
+
+    private func ringColumn(
+        counts: [Int],
+        legends: [(title: String, percentage: Int)],
+        emptyText: String,
+        mode: ListeningProfileDetailMode
+    ) -> some View {
+        let totalCount = max(counts.reduce(0) { $0 + max($1, 0) }, 1)
+
+        return Button {
+            onSelect(mode)
+        } label: {
+            HStack(alignment: .center, spacing: 10) {
+                AmberMonochromeDonutRing(counts: counts, totalCount: totalCount, lineWidth: 8)
+                    .frame(width: 52, height: 52)
+
+                if legends.isEmpty {
+                    Text(emptyText)
+                        .font(.system(size: 11.5, weight: .regular))
+                        .foregroundStyle(SonicTheme.textSecondary)
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(legends.enumerated()), id: \.offset) { index, row in
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(SonicJournalPulsePanel.amberRingShades[min(index, SonicJournalPulsePanel.amberRingShades.count - 1)])
+                                    .frame(width: 5, height: 5)
+                                Text(row.title)
+                                    .font(.system(size: 11.5, weight: .regular))
+                                    .foregroundStyle(SonicTheme.textSecondary)
+                                    .lineLimit(1)
+                                Text("\(row.percentage)%")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .monospacedDigit()
+                                    .foregroundStyle(SonicTheme.textPrimary.opacity(0.88))
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }

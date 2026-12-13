@@ -134,6 +134,7 @@ struct MobileScrobbleStatusCard: View {
                 }
             }
             .buttonStyle(.borderedProminent)
+            .tint(SonicTheme.amberAccent)
             .controlSize(.small)
         case .denied, .restricted:
             Button("系统设置") {

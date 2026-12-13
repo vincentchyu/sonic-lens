@@ -1013,34 +1013,43 @@ func GetUnscrobbledRecordsByIds(ctx context.Context, ids []int64) ([]*TrackPlayR
 	return records, nil
 }
 
-// GetPlayCountsBySource 获取按来源统计的播放次数
+// GetPlayCountsBySource 获取按来源统计的播放次数（全历史）
 func GetPlayCountsBySource(ctx context.Context) (map[string]int64, error) {
-	sourceCounts, err := GetPlayCountsBySourceFromStat(ctx)
-	if err == nil && len(sourceCounts) > 0 {
-		return sourceCounts, nil
-	}
+	return GetPlayCountsBySourceWithDays(ctx, 0)
+}
 
-	var result []map[string]interface{}
-	err = GetDB().WithContext(ctx).Model(&TrackPlayRecord{}).
-		Select("source, COUNT(*) as count").
-		Group("source").
-		Find(&result).Error
-	if err != nil {
-		return nil, err
-	}
-
-	// 转换为map[string]int64
-	sourceCounts = make(map[string]int64)
-	for _, item := range result {
-		if source, ok := item["source"].(string); ok {
-			if count, ok := item["count"].(int64); ok {
-				sourceCounts[source] = count
-			} else if countFloat, ok := item["count"].(float64); ok {
-				sourceCounts[source] = int64(countFloat)
-			}
+// GetPlayCountsBySourceWithDays 按指定周期天数获取各播放渠道计数，days <= 0 表示全历史。
+func GetPlayCountsBySourceWithDays(ctx context.Context, days int) (map[string]int64, error) {
+	periodDays := normalizeOptionalPeriodDays(days)
+	if periodDays == 0 {
+		sourceCounts, err := GetPlayCountsBySourceFromStat(ctx)
+		if err == nil && len(sourceCounts) > 0 {
+			return sourceCounts, nil
 		}
 	}
 
+	query := GetDB().WithContext(ctx).Model(&TrackPlayRecord{}).
+		Where("TRIM(COALESCE(source, '')) <> ''")
+	if periodDays > 0 {
+		query = query.Where("play_time >= ?", dashboardPeriodStartTime(time.Now(), periodDays))
+	}
+
+	type sourceRow struct {
+		Source string
+		Count  int64
+	}
+	var rows []sourceRow
+	if err := query.Select("source, COUNT(*) as count").Group("source").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+
+	sourceCounts := make(map[string]int64, len(rows))
+	for _, row := range rows {
+		if row.Source == "" {
+			continue
+		}
+		sourceCounts[row.Source] = row.Count
+	}
 	return sourceCounts, nil
 }
 

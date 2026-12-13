@@ -115,6 +115,7 @@ struct HomeHotModulePresentation: Equatable {
 
     let genres: [HomeHotGenrePresentationItem]
     let artists: [HomeHotArtistPresentationItem]
+    let artistsByTracks: [HomeHotArtistPresentationItem]
     let albums: [HomeHotAlbumPresentationItem]
     let tracks: [HomeHotTrackPresentationItem]
     let sources: [HomeHotSourcePresentationItem]
@@ -131,6 +132,7 @@ struct HomeHotModulePresentation: Equatable {
     init(
         topGenres: [TopGenre],
         topArtists: [TopArtist],
+        topArtistsByTracks: [TopArtist] = [],
         topAlbums: [TopAlbum],
         topTracks: [TopTrack],
         playSourceCounts: [String: Int64],
@@ -139,6 +141,7 @@ struct HomeHotModulePresentation: Equatable {
     ) {
         let genres = Self.makeGenres(topGenres)
         let artists = Self.makeArtists(topArtists)
+        let artistsByTracks = Self.makeArtists(topArtistsByTracks)
         let albums = Self.makeAlbums(topAlbums)
         let tracks = Self.makeTracks(topTracks, albums: topAlbums, recentPlays: recentPlays)
         let sources = Self.makeSources(playSourceCounts)
@@ -153,6 +156,7 @@ struct HomeHotModulePresentation: Equatable {
 
         self.genres = genres
         self.artists = artists
+        self.artistsByTracks = artistsByTracks
         self.albums = albums
         self.tracks = tracks
         self.sources = sources

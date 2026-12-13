@@ -540,22 +540,12 @@ private struct PhoneNowPlayingInsightPanel: View {
     let items: [Insight]
 
     var body: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            InsightPrimaryContentView(
-                insight: items.primaryInsight,
-                style: .phoneImmersive,
-                emptyTitle: "暂无音眸",
-                emptySubtitle: "当前曲目还没有生成洞察内容。"
-            )
-            .padding(.horizontal, 4)
-            .padding(.vertical, 8)
-        }
-        .mask(
-            LinearGradient(
-                colors: [.clear, .black.opacity(0.94), .black, .black.opacity(0.94), .clear],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+        ImmersiveInsightVersionPanel(
+            items: items,
+            style: .phoneImmersive,
+            isCompact: true,
+            horizontalPadding: 4,
+            verticalPadding: 8
         )
         .frame(maxWidth: .infinity, minHeight: 320, alignment: .top)
     }

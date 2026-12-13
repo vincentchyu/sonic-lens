@@ -1720,18 +1720,36 @@ func GetAlbumCounts(ctx context.Context) (int64, error) {
 }
 
 // GetTopArtistsByPlayCount returns the top artists by play count
-func GetTopArtistsByPlayCount(ctx context.Context, limit int) ([]map[string]interface{}, error) {
-	statResult, err := GetTopArtistsFromStat(ctx, "plays", limit)
+func GetTopArtistsByPlayCount(ctx context.Context, limit int) ([]map[string]any, error) {
+	return GetTopArtistsByPlayCountWithDays(ctx, 0, limit)
+}
+
+// GetTopArtistsByPlayCountWithDays 按指定周期天数统计播放次数最多的艺术家，days <= 0 表示全历史。
+func GetTopArtistsByPlayCountWithDays(ctx context.Context, days int, limit int) ([]map[string]any, error) {
+	periodDays := normalizeOptionalPeriodDays(days)
+	statResult, err := GetTopArtistsFromStatByDays(ctx, "plays", periodDays, limit)
 	if err == nil && len(statResult) > 0 {
 		return statResult, nil
 	}
-	var result []map[string]interface{}
-	err = GetDB().WithContext(ctx).Model(&Track{}).
-		Select("artist, SUM(play_count) as play_count").
-		Group("artist").
-		Order("SUM(play_count) DESC").
-		Limit(limit).
-		Find(&result).Error
+
+	var result []map[string]any
+	if periodDays > 0 {
+		startTime := dashboardPeriodStartTime(time.Now(), periodDays)
+		err = GetDB().WithContext(ctx).Model(&TrackPlayRecord{}).
+			Where("play_time >= ? AND TRIM(COALESCE(artist, '')) <> ''", startTime).
+			Select("artist, COUNT(*) as play_count").
+			Group("artist").
+			Order("COUNT(*) DESC").
+			Limit(limit).
+			Find(&result).Error
+	} else {
+		err = GetDB().WithContext(ctx).Model(&Track{}).
+			Select("artist, SUM(play_count) as play_count").
+			Group("artist").
+			Order("SUM(play_count) DESC").
+			Limit(limit).
+			Find(&result).Error
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1742,18 +1760,40 @@ func GetTopArtistsByPlayCount(ctx context.Context, limit int) ([]map[string]inte
 }
 
 // GetTopArtistsByTrackCount returns the top artists by track count
-func GetTopArtistsByTrackCount(ctx context.Context, limit int) ([]map[string]interface{}, error) {
-	statResult, err := GetTopArtistsFromStat(ctx, "tracks", limit)
+func GetTopArtistsByTrackCount(ctx context.Context, limit int) ([]map[string]any, error) {
+	return GetTopArtistsByTrackCountWithDays(ctx, 0, limit)
+}
+
+// GetTopArtistsByTrackCountWithDays 按指定周期天数统计独立曲目数最多的艺术家，days <= 0 表示全历史。
+func GetTopArtistsByTrackCountWithDays(ctx context.Context, days int, limit int) ([]map[string]any, error) {
+	periodDays := normalizeOptionalPeriodDays(days)
+	statResult, err := GetTopArtistsFromStatByDays(ctx, "tracks", periodDays, limit)
 	if err == nil && len(statResult) > 0 {
 		return statResult, nil
 	}
-	var result []map[string]interface{}
-	err = GetDB().WithContext(ctx).Model(&Track{}).
-		Select("artist, COUNT(*) as track_count").
-		Group("artist").
-		Order("COUNT(*) DESC").
-		Limit(limit).
-		Find(&result).Error
+
+	var result []map[string]any
+	if periodDays > 0 {
+		startTime := dashboardPeriodStartTime(time.Now(), periodDays)
+		distinctTrackExpr := "COUNT(DISTINCT (album || '|' || track || '|' || disc_number || '|' || track_number)) AS track_count"
+		if isMySQL(GetDB()) {
+			distinctTrackExpr = "COUNT(DISTINCT CONCAT(album, '|', track, '|', disc_number, '|', track_number)) AS track_count"
+		}
+		err = GetDB().WithContext(ctx).Model(&TrackPlayRecord{}).
+			Where("play_time >= ? AND TRIM(COALESCE(artist, '')) <> ''", startTime).
+			Select("artist, " + distinctTrackExpr).
+			Group("artist").
+			Order("track_count DESC").
+			Limit(limit).
+			Find(&result).Error
+	} else {
+		err = GetDB().WithContext(ctx).Model(&Track{}).
+			Select("artist, COUNT(*) as track_count").
+			Group("artist").
+			Order("COUNT(*) DESC").
+			Limit(limit).
+			Find(&result).Error
+	}
 	if err != nil {
 		return nil, err
 	}

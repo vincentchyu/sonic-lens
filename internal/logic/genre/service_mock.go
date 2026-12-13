@@ -78,6 +78,17 @@ func (m *MockGenreService) GetTopGenresWithDetails(ctx context.Context, limit in
 	return result.([]*model.TopGenre), args.Error(1)
 }
 
+func (m *MockGenreService) GetTopGenresWithDetailsByDays(
+	ctx context.Context, days int, limit int,
+) ([]*model.TopGenre, error) {
+	args := m.Called(ctx, days, limit)
+	result := args.Get(0)
+	if result == nil {
+		return nil, args.Error(1)
+	}
+	return result.([]*model.TopGenre), args.Error(1)
+}
+
 func (m *MockGenreService) GetGenreCount(ctx context.Context) (int64, error) {
 	args := m.Called(ctx)
 	return args.Get(0).(int64), args.Error(1)

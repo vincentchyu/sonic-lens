@@ -12,9 +12,14 @@ final class HomeViewModel: ObservableObject {
     @Published var recentPlays: [RecentPlayRecord] = []
     @Published var trendPoints: [TrendPoint] = []
     @Published var hourlyData: [HourlyData] = []
+    @Published var featuredInsights: [InsightSummary] = []
     @Published private(set) var recentPlayArtworkURLs: [Int64: String] = [:]
+    @Published private(set) var featuredInsightArtworkURLs: [Int64: String] = [:]
     @Published private(set) var hotModulePresentation: HomeHotModulePresentation = .empty
     @Published private(set) var trendSnapshot: HomeTrendSnapshot = .empty
+    @Published private(set) var journalPulseSnapshot: HomeTrendSnapshot = .empty
+    @Published private(set) var journalNarrative: HomeJournalNarrative = .empty
+    @Published private(set) var listeningClock: HomeListeningClockSummary = .empty
     
     // 过滤与搜索状态
     @Published var selectedTrendRange: Int
@@ -33,6 +38,7 @@ final class HomeViewModel: ObservableObject {
     private var queuedLoadServer: ServerConfig?
     private var recentPlayArtworkWarmupRevision: Int = 0
     private var recentPlayArtworkWarmupTask: Task<Void, Never>?
+    private var featuredInsightArtworkWarmupTask: Task<Void, Never>?
     private var recentPlayArtworkCache: [String: String] = [:]
     private var recentPlayArtworkMissingKeys: Set<String> = []
 
@@ -76,15 +82,48 @@ final class HomeViewModel: ObservableObject {
         }
     }
 
-    // 独立拉取函数，方便局部刷新
+    func selectJournalPeriod(_ days: Int, using server: ServerConfig?) async {
+        guard topAlbumsDays != days else { return }
+        topAlbumsDays = days
+        refreshDerivedState()
+
+        #if DEBUG
+        if UIVerificationLaunchConfig.current.isEnabled {
+            return
+        }
+        #endif
+
+        guard let server else { return }
+        if trendPoints.count < days || hourlyData.count < days {
+            async let refreshTask: Void = updateTopAlbums(using: server, days: days)
+            async let trendTask = fetchTrendSnapshot(using: server, rangeDays: max(days, selectedTrendRange))
+            await refreshTask
+            if let fetchedTrend = await trendTask {
+                self.trendPoints = fetchedTrend.points
+                self.hourlyData = fetchedTrend.hourlyData
+                self.selectedTrendRange = fetchedTrend.rangeDays
+                refreshDerivedState()
+                saveCache()
+            }
+        } else {
+            await updateTopAlbums(using: server, days: days)
+        }
+    }
+
+    // 独立拉取函数，方便局部刷新当前周期内的全维度榜单
     func updateTopAlbums(using server: ServerConfig, days: Int) async {
         self.topAlbumsDays = days
         do {
             async let albumsReq = fetchTopAlbums(server: server)
             async let tracksReq = fetchRanking(server: server)
+            async let genresReq = fetchTopGenres(server: server)
+            async let sourcesReq = fetchPlaySourceCounts(server: server)
             self.topAlbums = try await albumsReq
             self.topTracks = try await tracksReq
+            self.topGenres = try await genresReq
+            self.playSourceCounts = try await sourcesReq
             refreshDerivedState()
+            saveCache()
         } catch {
             print("Failed to update top albums: \(error)")
         }
@@ -124,6 +163,7 @@ final class HomeViewModel: ObservableObject {
         activeLoadServer = server
         recentPlayArtworkWarmupRevision = revision
         recentPlayArtworkWarmupTask?.cancel()
+        featuredInsightArtworkWarmupTask?.cancel()
         isLoading = true
         errorMessage = nil
 
@@ -145,8 +185,9 @@ final class HomeViewModel: ObservableObject {
             async let topTracksReq = fetchRanking(server: server)
             async let recentPlaysReq = fetchRecentPlays(server: server)
             async let trendReq = fetchTrendSnapshot(using: server, rangeDays: defaultTrendRange)
+            async let insightsReq = fetchFeaturedInsights(using: server)
 
-            let (s, tap, tat, sourceCounts, tal, tg, tt, rp, trend) = try await (
+            let (s, tap, tat, sourceCounts, tal, tg, tt, rp, trend, insights) = try await (
                 statsReq,
                 topArtistsPlaysReq,
                 topArtistsTracksReq,
@@ -155,7 +196,8 @@ final class HomeViewModel: ObservableObject {
                 topGenresReq,
                 topTracksReq,
                 recentPlaysReq,
-                trendReq
+                trendReq,
+                insightsReq
             )
 
             guard activeLoadRevision == revision, loadRevision == revision else {
@@ -170,6 +212,7 @@ final class HomeViewModel: ObservableObject {
             self.topGenres = tg
             self.topTracks = tt
             self.recentPlays = rp
+            self.featuredInsights = insights
             self.recentPlayArtworkURLs = directRecentPlayArtworkURLs(for: rp, server: server)
 
             if let trend {
@@ -181,6 +224,7 @@ final class HomeViewModel: ObservableObject {
             refreshDerivedState()
             saveCache()
             scheduleRecentPlayArtworkWarmup(for: rp, using: server, revision: revision)
+            scheduleFeaturedInsightArtworkWarmup(for: insights, using: server, revision: revision)
         } catch {
             guard activeLoadRevision == revision, loadRevision == revision else {
                 return
@@ -207,7 +251,10 @@ final class HomeViewModel: ObservableObject {
 
     private func fetchPlaySourceCounts(server: ServerConfig) async throws -> [String: Int64] {
         let client = APIClient(baseURL: server.baseURL)
-        return try await client.getJSON(path: APIPath.playCountsBySource)
+        return try await client.getJSON(
+            path: APIPath.playCountsBySource,
+            queryItems: [URLQueryItem(name: "days", value: "\(topAlbumsDays)")]
+        )
     }
 
     private func fetchTopAlbums(server: ServerConfig) async throws -> [TopAlbum] {
@@ -222,7 +269,10 @@ final class HomeViewModel: ObservableObject {
         let client = APIClient(baseURL: server.baseURL)
         return try await client.getJSON(
             path: APIPath.topGenres,
-            queryItems: [URLQueryItem(name: "limit", value: "50")]
+            queryItems: [
+                URLQueryItem(name: "days", value: "\(topAlbumsDays)"),
+                URLQueryItem(name: "limit", value: "50")
+            ]
         )
     }
 
@@ -261,6 +311,23 @@ final class HomeViewModel: ObservableObject {
         }
     }
 
+    private func fetchFeaturedInsights(using server: ServerConfig) async -> [InsightSummary] {
+        let client = APIClient(baseURL: server.baseURL)
+        do {
+            let page: PaginatedInsights = try await client.getJSON(
+                path: APIPath.insights,
+                queryItems: [
+                    URLQueryItem(name: "limit", value: "4"),
+                    URLQueryItem(name: "offset", value: "0"),
+                    URLQueryItem(name: "analysis_target_type", value: InsightTargetType.track.rawValue)
+                ]
+            )
+            return page.insights.filter { $0.isDisabled != true }
+        } catch {
+            return []
+        }
+    }
+
     private func cacheKey() -> String {
         "soniclens.home.snapshot"
     }
@@ -278,6 +345,7 @@ final class HomeViewModel: ObservableObject {
         recentPlayArtworkURLs = [:]
         trendPoints = snapshot.trendPoints
         hourlyData = snapshot.hourlyData
+        featuredInsights = snapshot.featuredInsights ?? []
         selectedTrendRange = snapshot.selectedTrendRange
         isLoading = false
         errorMessage = nil
@@ -297,6 +365,7 @@ final class HomeViewModel: ObservableObject {
         recentPlayArtworkURLs = [:]
         trendPoints = snapshot.trendPoints
         hourlyData = snapshot.hourlyData
+        featuredInsights = snapshot.featuredInsights ?? []
         selectedTrendRange = defaultTrendRange
         refreshDerivedState()
     }
@@ -313,7 +382,8 @@ final class HomeViewModel: ObservableObject {
             recentPlays: recentPlays,
             trendPoints: trendPoints,
             hourlyData: hourlyData,
-            selectedTrendRange: selectedTrendRange
+            selectedTrendRange: selectedTrendRange,
+            featuredInsights: featuredInsights
         )
         cache.save(snapshot, key: cacheKey())
     }
@@ -322,16 +392,38 @@ final class HomeViewModel: ObservableObject {
         hotModulePresentation = HomeHotModulePresentation(
             topGenres: topGenres,
             topArtists: topArtistsByPlays,
+            topArtistsByTracks: topArtistsByTracks,
             topAlbums: topAlbums,
             topTracks: topTracks,
             playSourceCounts: playSourceCounts,
             stats: stats,
             recentPlays: recentPlays
         )
+        let periodDays = topAlbumsDays
+        let periodPoints = Self.filterRecentItems(trendPoints, days: periodDays, dateOf: \.date)
+        let periodHourly = Self.filterRecentItems(hourlyData, days: periodDays, dateOf: \.date)
         trendSnapshot = HomeTrendSnapshot(
             rangeDays: selectedTrendRange,
             points: trendPoints,
             hourlyData: hourlyData
+        )
+        journalPulseSnapshot = HomeTrendSnapshot(
+            rangeDays: periodDays,
+            points: periodPoints,
+            hourlyData: periodHourly
+        )
+        journalNarrative = HomeJournalNarrative.build(
+            periodDays: periodDays,
+            stats: stats,
+            points: periodPoints,
+            hourlyData: periodHourly,
+            genres: hotModulePresentation.genres
+        )
+        let clockPoints = Self.filterRecentItems(trendPoints, days: 90, dateOf: \.date)
+        let clockHourly = Self.filterRecentItems(hourlyData, days: 90, dateOf: \.date)
+        listeningClock = HomeListeningClockSummary.build(
+            points: clockPoints,
+            hourlyData: clockHourly
         )
     }
 
@@ -348,6 +440,93 @@ final class HomeViewModel: ObservableObject {
             }
         }
         return urls
+    }
+
+    private func scheduleFeaturedInsightArtworkWarmup(
+        for insights: [InsightSummary],
+        using server: ServerConfig,
+        revision: Int
+    ) {
+        let visibleInsights = Array(insights.prefix(5))
+        guard !visibleInsights.isEmpty else {
+            featuredInsightArtworkURLs = [:]
+            return
+        }
+
+        let localLookup = SonicJournalInsightMagazineSection.buildArtworkLookup(
+            albums: hotModulePresentation.albums,
+            recentPlays: recentPlays
+        )
+        var initialURLs: [Int64: String] = [:]
+        var pendingItems: [InsightSummary] = []
+
+        for item in visibleInsights {
+            let pairKey = "\(item.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())::\(item.album.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
+            let albumKey = item.album.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if let raw = localLookup[pairKey] ?? localLookup[albumKey],
+               let resolved = ArtworkURLResolver.resolveArtworkPath(raw, artworkBaseURL: server.artworkBaseURL) {
+                initialURLs[item.id] = resolved
+                continue
+            }
+            let cacheKey = "\(server.id.uuidString)|insight|\(pairKey)|\(item.albumID ?? 0)"
+            if let cached = recentPlayArtworkCache[cacheKey] {
+                initialURLs[item.id] = cached
+                continue
+            }
+            if !recentPlayArtworkMissingKeys.contains(cacheKey) {
+                pendingItems.append(item)
+            }
+        }
+
+        featuredInsightArtworkURLs = initialURLs
+        guard !pendingItems.isEmpty else { return }
+
+        featuredInsightArtworkWarmupTask = Task { [weak self] in
+            guard let self else { return }
+            var resolvedByInsightID: [Int64: String] = [:]
+            var cacheEntries: [(cacheKey: String, url: String?)] = []
+
+            await withTaskGroup(of: (Int64, String, String?).self) { group in
+                for item in pendingItems {
+                    let pairKey = "\(item.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())::\(item.album.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
+                    let cacheKey = "\(server.id.uuidString)|insight|\(pairKey)|\(item.albumID ?? 0)"
+                    group.addTask {
+                        let url = await ArtworkResolveService.shared.resolveArtworkURL(
+                            using: server,
+                            albumID: item.albumID,
+                            albumArtist: nil,
+                            artist: item.artist,
+                            album: item.album,
+                            artworkKey: nil
+                        )
+                        return (item.id, cacheKey, url)
+                    }
+                }
+                for await (insightID, cacheKey, url) in group {
+                    cacheEntries.append((cacheKey, url))
+                    if let url {
+                        resolvedByInsightID[insightID] = url
+                    }
+                }
+            }
+
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard self.recentPlayArtworkWarmupRevision == revision else { return }
+                for entry in cacheEntries {
+                    if let url = entry.url {
+                        self.recentPlayArtworkCache[entry.cacheKey] = url
+                    } else {
+                        self.recentPlayArtworkMissingKeys.insert(entry.cacheKey)
+                    }
+                }
+                var merged = self.featuredInsightArtworkURLs
+                for (insightID, url) in resolvedByInsightID {
+                    merged[insightID] = url
+                }
+                self.featuredInsightArtworkURLs = merged
+            }
+        }
     }
 
     private func scheduleRecentPlayArtworkWarmup(
@@ -472,6 +651,25 @@ final class HomeViewModel: ObservableObject {
             return results
         }
     }
+
+    private static let dayParserFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+
+    fileprivate static func filterRecentItems<T>(_ items: [T], days: Int, dateOf: (T) -> String) -> [T] {
+        guard !items.isEmpty, days > 0 else { return items }
+        let sorted = items.sorted { dateOf($0) < dateOf($1) }
+        guard let lastDateString = sorted.last.map(dateOf),
+              let lastDate = dayParserFormatter.date(from: lastDateString),
+              let cutoffDate = Calendar(identifier: .gregorian).date(byAdding: .day, value: -(days - 1), to: lastDate) else {
+            return Array(sorted.suffix(days))
+        }
+        let cutoffString = dayParserFormatter.string(from: cutoffDate)
+        return sorted.filter { dateOf($0) >= cutoffString }
+    }
 }
 
 private struct RecentPlayArtworkRequest {
@@ -486,4 +684,261 @@ struct HomeTrendSnapshot: Equatable {
     let hourlyData: [HourlyData]
 
     static let empty = HomeTrendSnapshot(rangeDays: 0, points: [], hourlyData: [])
+}
+
+/// 纯客户端本地派生的个人声音志叙事摘要（复用现有趋势与流派接口，0 新增后端请求）
+struct HomeJournalNarrative: Equatable {
+    let periodDays: Int
+    let eyebrowText: String
+    let headline: String
+    let summaryLine: String
+    let streakDays: Int
+    let peakWindowText: String?
+
+    static let empty = HomeJournalNarrative(
+        periodDays: 30,
+        eyebrowText: "SONIC JOURNAL · 近 30 天声音切片",
+        headline: "开启你的个人声音志",
+        summaryLine: "同步播放记录后，这里会自动沉淀你的声景节律与常听唱片。",
+        streakDays: 0,
+        peakWindowText: nil
+    )
+
+    static func build(
+        periodDays: Int,
+        stats: DashboardStats?,
+        points: [TrendPoint],
+        hourlyData: [HourlyData],
+        genres: [HomeHotGenrePresentationItem]
+    ) -> HomeJournalNarrative {
+        let periodLabel = periodDays >= 365 ? "近 1 年" : "近 \(periodDays) 天"
+        let eyebrow = "SONIC JOURNAL · \(periodLabel)声音切片"
+        let periodPlays: Int64 = {
+            if !points.isEmpty {
+                return Int64(points.reduce(0) { $0 + max($1.count, 0) })
+            }
+            if !hourlyData.isEmpty {
+                let sum = hourlyData.reduce(0) { partial, day in
+                    partial + day.hourly.values.reduce(0) { $0 + max($1, 0) }
+                }
+                return Int64(sum)
+            }
+            return stats?.totalPlays ?? 0
+        }()
+        let streak = computeStreakDays(from: points)
+        let peakWindow = computePeakWindow(from: hourlyData)
+
+        guard periodPlays > 0 || !genres.isEmpty else {
+            return HomeJournalNarrative(
+                periodDays: periodDays,
+                eyebrowText: eyebrow,
+                headline: "开启你的个人声音志",
+                summaryLine: "同步播放记录后，这里会自动沉淀你的声景节律与常听唱片。",
+                streakDays: 0,
+                peakWindowText: nil
+            )
+        }
+
+        let topGenreNames = genres.prefix(2).map(\.title)
+        let moodPrefix = peakWindow?.moodWord ?? "日常"
+        let headline: String
+        if topGenreNames.count >= 2 {
+            headline = "你的\(moodPrefix)\(topGenreNames[0])与\(topGenreNames[1])时刻"
+        } else if let firstGenre = topGenreNames.first {
+            headline = "你的\(moodPrefix)\(firstGenre)时刻"
+        } else {
+            headline = "你的\(moodPrefix)聆听时刻"
+        }
+
+        var summaryParts: [String] = ["\(periodLabel)累计 \(periodPlays.formatted()) 次聆听"]
+        if streak > 0 {
+            summaryParts.append("连续活跃 \(streak) 天")
+        }
+        if let peakRange = peakWindow?.rangeText {
+            summaryParts.append("黄金时段 \(peakRange)")
+        }
+
+        return HomeJournalNarrative(
+            periodDays: periodDays,
+            eyebrowText: eyebrow,
+            headline: headline,
+            summaryLine: summaryParts.joined(separator: " · "),
+            streakDays: streak,
+            peakWindowText: peakWindow?.rangeText
+        )
+    }
+
+    private static func computeStreakDays(from points: [TrendPoint]) -> Int {
+        guard !points.isEmpty else { return 0 }
+        let sorted = points.sorted { $0.date > $1.date }
+        var streak = 0
+        var started = false
+        for point in sorted {
+            if point.count > 0 {
+                streak += 1
+                started = true
+            } else if started {
+                break
+            } else {
+                // 允许今天尚未听歌时从昨天起算连续天数
+                if streak == 0 && point.date == sorted.first?.date {
+                    continue
+                }
+                break
+            }
+        }
+        return streak
+    }
+
+    private static func computePeakWindow(from hourlyData: [HourlyData]) -> (rangeText: String, moodWord: String)? {
+        guard !hourlyData.isEmpty else { return nil }
+        var hourTotals = Array(repeating: 0, count: 24)
+        for day in hourlyData {
+            for (hour, count) in day.hourly where (0..<24).contains(hour) {
+                hourTotals[hour] += count
+            }
+        }
+        let grandTotal = hourTotals.reduce(0, +)
+        guard grandTotal > 0 else { return nil }
+
+        var bestStartHour = 0
+        var bestSum = -1
+        for startHour in 0..<24 {
+            let sum = hourTotals[startHour]
+                + hourTotals[(startHour + 1) % 24]
+                + hourTotals[(startHour + 2) % 24]
+            if sum > bestSum {
+                bestSum = sum
+                bestStartHour = startHour
+            }
+        }
+
+        let endHour = (bestStartHour + 3) % 24
+        let rangeText = String(format: "%02d:00–%02d:00", bestStartHour, endHour)
+        let moodWord: String
+        switch bestStartHour {
+        case 0...5:
+            moodWord = "凌晨"
+        case 6...11:
+            moodWord = "清晨"
+        case 12...17:
+            moodWord = "午后"
+        case 18...20:
+            moodWord = "傍晚"
+        default:
+            moodWord = "深夜"
+        }
+        return (rangeText, moodWord)
+    }
+}
+
+struct HomeListeningClockSlot: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let rangeText: String
+    let count: Int
+    let share: Double
+}
+
+struct HomeListeningClockSummary: Equatable {
+    let slots: [HomeListeningClockSlot]
+    let totalPlays: Int
+    let dailyAverage: Int
+    let activeDays: Int
+    let peakDateLabel: String?
+    let peakCount: Int
+    let headline: String
+
+    static let empty = HomeListeningClockSummary(
+        slots: [
+            HomeListeningClockSlot(id: "dawn", title: "凌晨", rangeText: "00–06", count: 0, share: 0),
+            HomeListeningClockSlot(id: "morning", title: "上午", rangeText: "06–12", count: 0, share: 0),
+            HomeListeningClockSlot(id: "afternoon", title: "午后", rangeText: "12–18", count: 0, share: 0),
+            HomeListeningClockSlot(id: "night", title: "深夜", rangeText: "18–24", count: 0, share: 0)
+        ],
+        totalPlays: 0,
+        dailyAverage: 0,
+        activeDays: 0,
+        peakDateLabel: nil,
+        peakCount: 0,
+        headline: ""
+    )
+
+    static func build(points: [TrendPoint], hourlyData: [HourlyData]) -> HomeListeningClockSummary {
+        var bucketCounts = [0, 0, 0, 0]
+        for day in hourlyData {
+            for (hour, count) in day.hourly where (0..<24).contains(hour) && count > 0 {
+                let idx = min(3, max(0, hour / 6))
+                bucketCounts[idx] += count
+            }
+        }
+
+        let hourlyTotal = bucketCounts.reduce(0, +)
+        let metadata: [(id: String, title: String, rangeText: String)] = [
+            ("dawn", "凌晨", "00–06"),
+            ("morning", "上午", "06–12"),
+            ("afternoon", "午后", "12–18"),
+            ("night", "深夜", "18–24")
+        ]
+
+        let slots = metadata.enumerated().map { idx, meta in
+            let count = bucketCounts[idx]
+            let share = hourlyTotal > 0 ? Double(count) / Double(hourlyTotal) : 0
+            return HomeListeningClockSlot(
+                id: meta.id,
+                title: meta.title,
+                rangeText: meta.rangeText,
+                count: count,
+                share: share
+            )
+        }
+
+        let totalFromPoints = points.reduce(0) { $0 + max($1.count, 0) }
+        let totalPlays = totalFromPoints > 0 ? totalFromPoints : hourlyTotal
+        let activeDays = points.filter { $0.count > 0 }.count
+        let dailyAverage = activeDays > 0 ? Int((Double(totalPlays) / Double(activeDays)).rounded()) : 0
+
+        let peakPoint = points.max { lhs, rhs in
+            if lhs.count != rhs.count { return lhs.count < rhs.count }
+            return lhs.date < rhs.date
+        }
+        let peakCount = max(peakPoint?.count ?? 0, 0)
+        let peakDateLabel: String? = {
+            guard peakCount > 0, let raw = peakPoint?.date else { return nil }
+            return formatShortDate(raw)
+        }()
+
+        let headline: String
+        if let dominant = slots.max(by: { $0.count < $1.count }), dominant.count > 0, hourlyTotal > 0 {
+            let pct = Int((dominant.share * 100).rounded())
+            if peakCount > 0 {
+                headline = "你的 \(pct)% 聆听集中在\(dominant.title)，90 天单日峰值 \(peakCount) 次"
+            } else {
+                headline = "你的 \(pct)% 聆听集中在\(dominant.title)（\(dominant.rangeText)）"
+            }
+        } else if peakCount > 0 {
+            headline = "90 天单日峰值 \(peakCount) 次，日均 \(dailyAverage) 次"
+        } else {
+            headline = ""
+        }
+
+        return HomeListeningClockSummary(
+            slots: slots,
+            totalPlays: totalPlays,
+            dailyAverage: dailyAverage,
+            activeDays: activeDays,
+            peakDateLabel: peakDateLabel,
+            peakCount: peakCount,
+            headline: headline
+        )
+    }
+
+    private static func formatShortDate(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = trimmed.split(separator: "-")
+        if parts.count == 3 {
+            return "\(parts[1])/\(parts[2])"
+        }
+        return trimmed
+    }
 }

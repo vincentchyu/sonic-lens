@@ -70,19 +70,26 @@ public final class ToastManager: ObservableObject {
         action: (() -> Void)? = nil
     ) {
         dismissTask?.cancel()
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+        let effectiveDuration: TimeInterval
+        if duration > 0, (style == .error || actionTitle != nil) {
+            effectiveDuration = max(duration, 6.0)
+        } else {
+            effectiveDuration = duration
+        }
+
+        withAnimation(.easeInOut(duration: 0.22)) {
             currentToast = ToastMessage(
                 message: message,
                 style: style,
-                duration: duration,
+                duration: effectiveDuration,
                 actionTitle: actionTitle,
                 action: action
             )
         }
 
-        if duration > 0 {
+        if effectiveDuration > 0 {
             dismissTask = Task {
-                try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
+                try? await Task.sleep(nanoseconds: UInt64(effectiveDuration * 1_000_000_000))
                 guard !Task.isCancelled else { return }
                 withAnimation(.easeInOut(duration: 0.25)) {
                     self.currentToast = nil
@@ -101,6 +108,15 @@ public final class ToastManager: ObservableObject {
 
 struct ToastOverlayView: View {
     @ObservedObject var toastManager: ToastManager = .shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var closeHitSize: CGFloat {
+        #if os(iOS)
+        44
+        #else
+        24
+        #endif
+    }
 
     var body: some View {
         VStack {
@@ -137,10 +153,11 @@ struct ToastOverlayView: View {
                         Image(systemName: "xmark")
                             .font(.system(size: 11, weight: .bold))
                             .foregroundStyle(.secondary)
-                            .frame(width: 20, height: 20)
+                            .frame(width: closeHitSize, height: closeHitSize)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("关闭提示")
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
@@ -148,11 +165,14 @@ struct ToastOverlayView: View {
                 .shadow(color: Color.black.opacity(0.14), radius: 14, x: 0, y: 8)
                 .padding(.horizontal, 24)
                 .padding(.top, 12)
-                .transition(.move(edge: .top).combined(with: .opacity))
+                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
             }
             Spacer()
         }
-        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: toastManager.currentToast)
+        .animation(
+            reduceMotion ? .easeInOut(duration: 0.18) : .spring(response: 0.35, dampingFraction: 0.8),
+            value: toastManager.currentToast
+        )
         .allowsHitTesting(toastManager.currentToast != nil)
     }
 }

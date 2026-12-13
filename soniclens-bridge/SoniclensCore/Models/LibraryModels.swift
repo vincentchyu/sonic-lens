@@ -378,6 +378,38 @@ struct InsightSummary: Codable, Identifiable, Hashable {
         case isDisabled = "is_disabled"
     }
 
+    init(
+        id: Int64,
+        analysisTargetType: InsightTargetType = .track,
+        trackID: Int64? = nil,
+        albumID: Int64? = nil,
+        artist: String,
+        album: String,
+        track: String,
+        analysisSummary: String? = nil,
+        llmProvider: String? = nil,
+        likeCount: Int? = nil,
+        dislikeCount: Int? = nil,
+        latestFeedbackScore: Int? = nil,
+        createdAt: String? = nil,
+        isDisabled: Bool? = nil
+    ) {
+        self.id = id
+        self.analysisTargetType = analysisTargetType
+        self.trackID = trackID
+        self.albumID = albumID
+        self.artist = artist
+        self.album = album
+        self.track = track
+        self.analysisSummary = analysisSummary
+        self.llmProvider = llmProvider
+        self.likeCount = likeCount
+        self.dislikeCount = dislikeCount
+        self.latestFeedbackScore = latestFeedbackScore
+        self.createdAt = createdAt
+        self.isDisabled = isDisabled
+    }
+
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(Int64.self, forKey: .id)

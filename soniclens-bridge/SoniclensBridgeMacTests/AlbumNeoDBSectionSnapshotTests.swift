@@ -165,6 +165,64 @@ final class AlbumNeoDBSectionSnapshotTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
     }
 
+    func testAlbumDetailHeroAndTracksRegularLight() throws {
+        let info = Self.makeSampleInfo()
+        let tracks = [
+            Track(id: 1, artist: "Pink Floyd", album: "Wish You Were Here", track: "Shine On You Crazy Diamond, Pts. 1–5", playCount: 18, trackNumber: 1, discNumber: 1, duration: 814, hasInsight: true),
+            Track(id: 2, artist: "Pink Floyd", album: "Wish You Were Here", track: "Welcome to the Machine", playCount: 12, trackNumber: 2, discNumber: 1, duration: 450, hasInsight: true),
+            Track(id: 3, artist: "Pink Floyd", album: "Wish You Were Here", track: "Have a Cigar", playCount: 9, trackNumber: 3, discNumber: 1, duration: 307, hasInsight: false),
+            Track(id: 4, artist: "Pink Floyd feat. Roy Harper", album: "Wish You Were Here", track: "Wish You Were Here", playCount: 24, trackNumber: 4, discNumber: 1, duration: 338, hasInsight: true)
+        ]
+        let detail = AlbumDetail(
+            id: 1,
+            name: "Wish You Were Here",
+            nameSubtitle: "2011 Remaster",
+            artist: "Pink Floyd",
+            releaseDate: "1975-09-12",
+            originalReleaseDate: "1975-09-12",
+            coverArtURL: nil,
+            coverArtMime: nil,
+            coverArtObjectKey: nil,
+            genre: "Rock",
+            totalDiscs: 1,
+            tracks: tracks,
+            releaseMB: nil,
+            releaseType: "album"
+        )
+        let presentation = AlbumTrackPresentation.build(from: tracks)
+        let canvas = NavigationStack {
+            ZStack {
+                SonicTheme.background
+                VStack(alignment: .leading, spacing: 22) {
+                    AlbumHeroSection(
+                        detail: detail,
+                        resolvedArtworkURL: nil,
+                        layout: .regular,
+                        favoriteTrackCount: 3,
+                        trackCountOverride: presentation.trackCount,
+                        totalDurationOverride: presentation.totalDuration,
+                        neodbInfo: info
+                    )
+                    AlbumTrackListSection(
+                        presentation: presentation,
+                        isCompact: false,
+                        favoriteTrackIDs: [1, 4],
+                        albumArtist: detail.artist
+                    )
+                }
+                .padding(28)
+            }
+        }
+
+        let url = try SnapshotRenderer.render(
+            canvas,
+            named: "album_detail_hero_tracks_regular_light.png",
+            size: CGSize(width: 900, height: 820),
+            appearance: .light
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+    }
+
     func testInsightDetailReadingRegularDark() throws {
         let json = """
         {
@@ -195,6 +253,759 @@ final class AlbumNeoDBSectionSnapshotTests: XCTestCase {
             named: "insight_detail_reading_regular_dark.png",
             size: CGSize(width: 900, height: 820),
             appearance: .dark
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testInsightDetailReadingRegularLight() throws {
+        let json = """
+        {
+          "id": 101,
+          "artist": "Pink Floyd",
+          "album": "Wish You Were Here",
+          "track": "Wish You Were Here",
+          "llm_provider": "Gemini 2.5 Pro",
+          "created_at": "2026-12-07 19:20",
+          "analysis_summary": "这是一首写给缺席者的挽歌，也是对现代音乐工业异化的温柔控诉。木吉他十二弦泛音像电台里传来的遥远信号，把听众迅速拉入私人记忆与历史错位之间。",
+          "lyrics_translation": "<original>So, so you think you can tell</original><translation>那么，你以为你能分辨吗</translation><original>Heaven from hell</original><translation>天堂与地狱的边界</translation><explain>开篇连续的二元对立（天堂/地狱、蓝天/痛苦）并非哲学思辨，而是对商业包装麻痹真实感知的反问。</explain>",
+          "analysis_by_section": {
+            "编曲与音色": "前奏使用经过高频滤波的十二弦吉他与调频广播杂音叠加，刻意营造出“隔着客厅收音机听往事”的疏离感，随后全频段原声吉他进入，实现空间由窄到宽的情绪释放。",
+            "结构与主题": "全曲以简洁的民谣和弦行进承载极高密度的怀旧情绪，主副歌界限被故意模糊，像一封未寄出的书信。"
+          },
+          "background_info": "1975年录音期间，久未露面的 Syd Barrett 意外出现在 Abbey Road 录音室，这次震撼的重逢直接凝结成了整张专辑的情感核心。"
+        }
+        """
+        let insight = try JSONDecoder().decode(Insight.self, from: Data(json.utf8))
+        let canvas = ZStack {
+            SonicTheme.background
+            InsightPrimaryContentView(insight: insight, style: .detail)
+                .frame(maxWidth: 740, alignment: .leading)
+                .padding(28)
+        }
+
+        let url = try SnapshotRenderer.render(
+            canvas,
+            named: "insight_detail_reading_regular_light.png",
+            size: CGSize(width: 900, height: 860),
+            appearance: .light
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testTrackDetailStageAndDualPaneRegularDark() throws {
+        try renderTrackDetailDualPaneSnapshot(
+            named: "track_detail_dual_regular_dark.png",
+            appearance: .dark
+        )
+    }
+
+    func testTrackDetailStageAndDualPaneRegularLight() throws {
+        try renderTrackDetailDualPaneSnapshot(
+            named: "track_detail_dual_regular_light.png",
+            appearance: .light
+        )
+    }
+
+    private func renderTrackDetailDualPaneSnapshot(
+        named: String,
+        appearance: SnapshotAppearance
+    ) throws {
+        let track = Track(
+            id: 4,
+            artist: "Pink Floyd",
+            album: "Wish You Were Here",
+            track: "Wish You Were Here",
+            playCount: 24,
+            trackNumber: 4,
+            discNumber: 1,
+            duration: 338,
+            genre: "Progressive Rock",
+            hasInsight: true
+        )
+        let lines = [
+            LyricLine(time: 12, text: "So, so you think you can tell", secondaryText: "那么，你以为你能分辨吗", isSectionLabel: false),
+            LyricLine(time: 18, text: "Heaven from hell", secondaryText: "天堂与地狱的边界", isSectionLabel: false),
+            LyricLine(time: 24, text: "Blue skies from pain", secondaryText: "蔚蓝天空与痛苦之间", isSectionLabel: false),
+            LyricLine(time: 31, text: "Can you tell a green field", secondaryText: "你能辨认出一片绿野", isSectionLabel: false),
+            LyricLine(time: 36, text: "From a cold steel rail?", secondaryText: "与冰冷钢轨的区别吗？", isSectionLabel: false)
+        ]
+        let json = """
+        {
+          "id": 101,
+          "artist": "Pink Floyd",
+          "album": "Wish You Were Here",
+          "track": "Wish You Were Here",
+          "llm_provider": "Gemini 2.5 Pro",
+          "created_at": "2026-12-07 19:20",
+          "analysis_summary": "这是一首写给缺席者的挽歌，木吉他十二弦泛音像电台里传来的遥远信号，把听众迅速拉入私人记忆与历史错位之间。",
+          "analysis_by_section": {
+            "编曲与音色": "前奏使用经过高频滤波的十二弦吉他与调频广播杂音叠加，刻意营造出“隔着客厅收音机听往事”的疏离感。"
+          }
+        }
+        """
+        let insight = try JSONDecoder().decode(Insight.self, from: Data(json.utf8))
+        let canvas = ZStack {
+            if appearance == .light {
+                SonicTheme.background
+            } else {
+                Color(nsColor: .windowBackgroundColor)
+            }
+            VStack(alignment: .leading, spacing: 26) {
+                TrackDetailHeader(
+                    track: track,
+                    playCount: 24,
+                    artworkURL: nil,
+                    isFavorite: true,
+                    layout: .regular,
+                    onToggleFavorite: {}
+                )
+
+                HStack(alignment: .top, spacing: 28) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("歌词")
+                                .font(SonicTypography.editorialTitle(compact: true))
+                                .foregroundStyle(SonicTheme.textPrimary)
+                            Spacer()
+                            Text("LRC")
+                                .font(SonicTypography.metaLabel())
+                                .foregroundStyle(SonicTheme.textSecondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.primary.opacity(0.06), in: Capsule())
+                        }
+                        Divider().opacity(0.32)
+                        LyricsPane(lines: lines, currentLineID: lines[1].id)
+                            .frame(height: 360)
+                    }
+                    .frame(width: 340, alignment: .topLeading)
+
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.08))
+                        .frame(width: 1)
+
+                    InsightPrimaryContentView(insight: insight, style: .detail)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                }
+            }
+            .padding(32)
+        }
+
+        let url = try SnapshotRenderer.render(
+            canvas,
+            named: named,
+            size: CGSize(width: 1080, height: 820),
+            appearance: appearance
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testTrackDetailLongInsightDualPaneDark() throws {
+        let track = Track(
+            id: 24,
+            artist: "万能青年旅店",
+            album: "冀西南林路行",
+            track: "郊眠寺",
+            playCount: 39,
+            trackNumber: 8,
+            discNumber: 1,
+            duration: 502,
+            genre: "Progressive Rock",
+            hasInsight: true
+        )
+        let lines = (1...18).map { index in
+            LyricLine(
+                time: TimeInterval(index * 15),
+                text: index == 4 ? "没有潮汐的梦 胸口已暮色苍茫" : "第 \(index) 段示例歌词行 —— 星河滚烫与霓虹倒影",
+                secondaryText: nil,
+                isSectionLabel: false
+            )
+        }
+        let repeatedSegments = (1...6).map { idx in
+            """
+            <original>肥胖的城市 递给他一个 第 \(idx) 幕</original>
+            <original>背叛能让你获得自由</original>
+            <explain>“肥胖的城市”是极具批判色彩的拟人化意象，指代过度扩张与功利化的现代都市；第 \(idx) 节进一步揭示个体理想逝去后的苍凉与异化。</explain>
+            """
+        }.joined(separator: "\n")
+
+        let jsonDict: [String: Any] = [
+            "id": 902,
+            "artist": "万能青年旅店",
+            "album": "冀西南林路行",
+            "track": "郊眠寺",
+            "llm_provider": "Gemini 2.5 Pro",
+            "created_at": "2026-12-13 16:20",
+            "analysis_summary": "全曲以宏大管弦与工业噪音交织，在长篇叙事中刻画个体于现代都市进程中的疏离与精神求索。",
+            "lyrics_translation": repeatedSegments
+        ]
+        let jsonData = try JSONSerialization.data(withJSONObject: jsonDict)
+        let insight = try JSONDecoder().decode(Insight.self, from: jsonData)
+
+        let canvas = VStack(alignment: .leading, spacing: 22) {
+            TrackDetailHeader(
+                track: track,
+                playCount: 39,
+                artworkURL: nil,
+                isFavorite: true,
+                layout: .regular,
+                onToggleFavorite: {}
+            )
+
+            HStack(alignment: .top, spacing: 28) {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("歌词")
+                        .font(SonicTypography.editorialTitle(compact: true))
+                        .foregroundStyle(SonicTheme.textPrimary)
+                    Divider().opacity(0.32)
+                    LyricsPane(
+                        lines: lines,
+                        currentLineID: nil,
+                        scrollable: true,
+                        fadeEdges: false,
+                        isReadingMode: true
+                    )
+                    .frame(maxHeight: .infinity)
+                }
+                .frame(width: 340, alignment: .topLeading)
+                .frame(maxHeight: .infinity, alignment: .topLeading)
+
+                Rectangle()
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(width: 1)
+
+                ScrollView {
+                    InsightPrimaryContentView(insight: insight, style: .detail)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .padding(.top, 24)
+        .padding(.horizontal, 32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(SonicTheme.background)
+
+        let url = try SnapshotRenderer.render(
+            canvas,
+            named: "track_detail_long_insight_dual_dark.png",
+            size: CGSize(width: 1080, height: 820),
+            appearance: .dark
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testTrackDetailMultiVersionHeaderLight() throws {
+        let track = Track(
+            id: 3,
+            artist: "万能青年旅店",
+            album: "万能青年旅店",
+            track: "揪心的玩笑与漫长的白日梦",
+            playCount: 24,
+            trackNumber: 3,
+            discNumber: 1,
+            duration: 335,
+            genre: "Adult Alternative",
+            hasInsight: true
+        )
+        let lines = [
+            LyricLine(time: nil, text: "VERSE", secondaryText: nil, isSectionLabel: true),
+            LyricLine(time: 12, text: "溜出时代银行的后门", secondaryText: nil, isSectionLabel: false),
+            LyricLine(time: 18, text: "撕开夜幕和喧嚣的平原", secondaryText: nil, isSectionLabel: false),
+            LyricLine(time: 24, text: "越过淡季森林和电", secondaryText: nil, isSectionLabel: false),
+            LyricLine(time: 30, text: "牵引我们癫痫的心", secondaryText: nil, isSectionLabel: false),
+            LyricLine(time: nil, text: "VERSE", secondaryText: nil, isSectionLabel: true),
+            LyricLine(time: 40, text: "在愿望的最后一个季节", secondaryText: nil, isSectionLabel: false),
+            LyricLine(time: 46, text: "解散清晨还有黄昏", secondaryText: nil, isSectionLabel: false),
+            LyricLine(time: 52, text: "记起我曾身藏利刃", secondaryText: nil, isSectionLabel: false),
+            LyricLine(time: nil, text: "VERSE", secondaryText: nil, isSectionLabel: true),
+            LyricLine(time: 64, text: "是谁来自山川湖海", secondaryText: nil, isSectionLabel: false),
+            LyricLine(time: 70, text: "却囿于昼夜厨房与爱", secondaryText: nil, isSectionLabel: false)
+        ]
+        let jsonDict: [String: Any] = [
+            "id": 303,
+            "artist": "万能青年旅店",
+            "album": "万能青年旅店",
+            "track": "揪心的玩笑与漫长的白日梦",
+            "llm_provider": "gemini:gemini-3-flash-preview",
+            "created_at": "2026-03-08T17:26:30+08:00",
+            "analysis_summary": "《揪心的玩笑与漫长的白日梦》是万能青年旅店的灵魂之作，它以诗化的语言勾勒了一幅当代人的精神图景。歌曲通过“山川湖海”与“厨房与爱”的经典对峙，探讨了理想主义者在平庸现实中的精神磨损。",
+            "lyrics_translation": "<original>溜出时代银行的后门</original><original>撕开夜幕和喧嚣的平原</original><explain>开篇以极富工业秩序感的意象切入，逃离规则束缚，奔向广袤而不羁的精神原野。</explain>"
+        ]
+        let insight = try JSONDecoder().decode(Insight.self, from: JSONSerialization.data(withJSONObject: jsonDict))
+        let cards = [
+            InsightWorkbenchVersionCard(id: 303, selection: .primary, title: "当前推荐", provider: "gemini:gemini-3-flash-preview", createdAt: "2026-03-08T17:26:30+08:00", score: 5, feedbackStatusText: "已认可", analysisSummary: nil, badges: ["当前推荐", "最佳"]),
+            InsightWorkbenchVersionCard(id: 302, selection: .history(302), title: "历史版本", provider: "doubao:doubao-seed-2-0", createdAt: "2026-03-01T10:15:00+08:00", score: 1, feedbackStatusText: "未评价", analysisSummary: nil, badges: []),
+            InsightWorkbenchVersionCard(id: 301, selection: .history(301), title: "历史版本", provider: "claude:claude-3-7-sonnet", createdAt: "2026-02-20T14:00:00+08:00", score: 0, feedbackStatusText: "未评价", analysisSummary: nil, badges: []),
+            InsightWorkbenchVersionCard(id: 300, selection: .history(300), title: "历史版本", provider: "openai:gpt-4.1", createdAt: "2026-02-12T09:00:00+08:00", score: 0, feedbackStatusText: "未评价", analysisSummary: nil, badges: [])
+        ]
+
+        let canvas = VStack(alignment: .leading, spacing: 22) {
+            TrackDetailHeader(
+                track: track,
+                playCount: 24,
+                artworkURL: nil,
+                isFavorite: true,
+                layout: .regular,
+                onToggleFavorite: {}
+            )
+
+            HStack(alignment: .top, spacing: 28) {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("歌词")
+                        .font(SonicTypography.editorialTitle(compact: true))
+                        .foregroundStyle(SonicTheme.textPrimary)
+                    Divider().opacity(0.32)
+                    LyricsPane(
+                        lines: lines,
+                        currentLineID: nil,
+                        scrollable: true,
+                        fadeEdges: false,
+                        isReadingMode: true
+                    )
+                    .frame(maxHeight: .infinity)
+                }
+                .frame(width: 340, alignment: .topLeading)
+                .frame(maxHeight: .infinity, alignment: .topLeading)
+
+                Rectangle()
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(width: 1)
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        InsightWorkbenchHeaderBar(
+                            versionCountText: "共 4 个版本",
+                            cards: cards,
+                            selectedSelection: .primary,
+                            isCompact: false,
+                            isRailExpanded: false,
+                            activeProviderLine: insight.providerLine,
+                            regenerateTitle: "重新生成",
+                            isRegenerateDisabled: false,
+                            isRegenerating: false,
+                            onSelectCard: { _ in },
+                            onToggleRail: {},
+                            onRegenerate: {}
+                        )
+
+                        InsightPrimaryContentView(
+                            insight: insight,
+                            style: InsightRenderStyle.detail.hidingProviderLine()
+                        )
+                    }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .padding(.top, 24)
+        .padding(.horizontal, 32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(SonicTheme.background)
+
+        let url = try SnapshotRenderer.render(
+            canvas,
+            named: "track_detail_multi_version_light.png",
+            size: CGSize(width: 1080, height: 820),
+            appearance: .light
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testInsightFeedbackEditorialDark() throws {
+        try renderInsightFeedbackEditorialSnapshot(
+            named: "insight_feedback_editorial_dark.png",
+            appearance: .dark
+        )
+    }
+
+    func testInsightFeedbackEditorialLight() throws {
+        try renderInsightFeedbackEditorialSnapshot(
+            named: "insight_feedback_editorial_light.png",
+            appearance: .light
+        )
+    }
+
+    private func renderInsightFeedbackEditorialSnapshot(
+        named: String,
+        appearance: SnapshotAppearance
+    ) throws {
+        let negativeLatest = InsightFeedbackRecord(
+            id: 201,
+            insightID: 303,
+            score: -1,
+            comment: "歌词第 3 段把“肥胖的城市”简单归因于自然衰退，忽略了工业转型的历史肌理。",
+            reasonCodes: ["背景理解偏差", "细节不够贴合"],
+            sectionKey: "lyrics_translation",
+            sourcePlatform: "macos",
+            createdAt: "2026-03-09T11:20:00+08:00"
+        )
+        let negativeOlder = InsightFeedbackRecord(
+            id: 200,
+            insightID: 303,
+            score: -1,
+            comment: "开头综述略偏笼统，可以点出小号进入段落的情绪转折。",
+            reasonCodes: ["概述太空泛"],
+            sectionKey: "summary",
+            sourcePlatform: "macos",
+            createdAt: "2026-03-08T18:05:00+08:00"
+        )
+        let summary = InsightFeedbackSummary(
+            insightID: 303,
+            analysisTargetType: .track,
+            likeCount: 5,
+            dislikeCount: 2,
+            hasFeedback: true,
+            latestFeedback: negativeLatest,
+            latestNegativeFeedback: negativeLatest,
+            topReasonCodes: ["背景理解偏差", "概述太空泛"]
+        )
+
+        let canvas = VStack(alignment: .leading, spacing: 18) {
+            Divider().opacity(0.28)
+            InsightFeedbackSection(
+                summary: summary,
+                history: [negativeLatest, negativeOlder],
+                isLoading: false,
+                isSubmitting: false,
+                errorMessage: nil,
+                isCompact: false,
+                onHelpful: {},
+                onSubmitIssue: { _ in }
+            )
+        }
+        .padding(28)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(SonicTheme.background)
+
+        let url = try SnapshotRenderer.render(
+            canvas,
+            named: named,
+            size: CGSize(width: 720, height: 420),
+            appearance: appearance
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testDashboardSonicJournalRegularDark() throws {
+        try renderDashboardSonicJournalSnapshot(
+            named: "dashboard_journal_regular_dark.png",
+            appearance: .dark
+        )
+    }
+
+    func testDashboardSonicJournalRegularLight() throws {
+        try renderDashboardSonicJournalSnapshot(
+            named: "dashboard_journal_regular_light.png",
+            appearance: .light
+        )
+    }
+
+    func testDashboardWidePulseHoverLight() throws {
+        let viewModel = HomeViewModel()
+        viewModel.applyUIVerificationFixture(.dense)
+        let hotPresentation = viewModel.hotModulePresentation
+        let pulseSnapshot = viewModel.journalPulseSnapshot
+        let pulseDays = pulseSnapshot.rangeDays > 0 ? pulseSnapshot.rangeDays : viewModel.topAlbumsDays
+        let canvas = VStack(alignment: .leading, spacing: 26) {
+            SonicJournalMasthead(
+                narrative: viewModel.journalNarrative,
+                selectedPeriod: viewModel.topAlbumsDays,
+                compact: false,
+                onSelectPeriod: { _ in }
+            )
+
+            HStack(alignment: .top, spacing: 28) {
+                SonicJournalAlbumStage(
+                    items: Array(hotPresentation.albums.prefix(6)),
+                    artworkBaseURL: nil,
+                    totalAlbumsCount: hotPresentation.totalAlbumsCount,
+                    periodDays: viewModel.topAlbumsDays,
+                    maxCompanions: 5,
+                    compact: false,
+                    onAlbumTap: { _ in }
+                )
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+
+                Rectangle()
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(width: 1)
+                    .padding(.vertical, 4)
+
+                SonicJournalPulsePanel(
+                    rangeDays: pulseDays,
+                    points: pulseSnapshot.points,
+                    hourlyData: pulseSnapshot.hourlyData,
+                    genres: hotPresentation.genres,
+                    sources: hotPresentation.sources,
+                    availableWidth: 740,
+                    previewHoveredCell: PulseCellCoordinate(row: 2, col: 14),
+                    onOpenTrendDetail: {}
+                )
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+
+            Divider()
+                .opacity(0.28)
+
+            HStack(alignment: .top, spacing: 28) {
+                SonicJournalTrackList(
+                    items: Array(hotPresentation.tracks.prefix(5)),
+                    artworkBaseURL: nil,
+                    totalTracksCount: hotPresentation.totalTracksCount,
+                    compact: false,
+                    onTrackTap: { _ in }
+                )
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+
+                Rectangle()
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(width: 1)
+                    .padding(.vertical, 4)
+
+                RecentPlaysSection(
+                    items: viewModel.recentPlays,
+                    artworkURLs: [:],
+                    totalPlaysCount: hotPresentation.totalPlaysCount,
+                    accentKey: hotPresentation.primaryAccentKey,
+                    isEditorialStyle: true,
+                    maxEditorialItems: 4,
+                    onTrackTap: { _ in }
+                )
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+        }
+        .padding(.horizontal, 32)
+        .padding(.vertical, 24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(SonicTheme.background)
+
+        let url = try SnapshotRenderer.render(
+            canvas,
+            named: "dashboard_wide_pulse_hover_light.png",
+            size: CGSize(width: 1680, height: 820),
+            appearance: .light
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    private func renderDashboardSonicJournalSnapshot(
+        named: String,
+        appearance: SnapshotAppearance
+    ) throws {
+        let viewModel = HomeViewModel()
+        viewModel.applyUIVerificationFixture(.dense)
+        let canvas = HStack(spacing: 0) {
+            SidebarView(
+                selection: .constant(.home),
+                previewNowPlaying: SidebarMiniPlayerSnapshot(
+                    track: "Wish You Were Here",
+                    artist: "Pink Floyd",
+                    artworkURL: nil,
+                    isPaused: false,
+                    isActive: true
+                )
+            )
+            .frame(width: 220)
+            .frame(maxHeight: .infinity)
+
+            Rectangle()
+                .fill(Color.primary.opacity(appearance == .dark ? 0.08 : 0.09))
+                .frame(width: 1)
+
+            HomeContentView(
+                viewModel: viewModel,
+                currentServer: nil,
+                selectedRecentTrack: .constant(nil),
+                selectedAlbumID: .constant(nil),
+                selectedGenreItem: .constant(nil),
+                rankingSearchText: .constant(""),
+                onSelectAlbum: { _ in },
+                onSelectTrack: { _ in }
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(SonicTheme.background)
+
+        let url = try SnapshotRenderer.render(
+            canvas,
+            named: named,
+            size: CGSize(width: 1440, height: 900),
+            appearance: appearance
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testDashboardCollapsedSidebarFloatingPlayerDark() throws {
+        let viewModel = HomeViewModel()
+        viewModel.applyUIVerificationFixture(.dense)
+        let canvas = HomeContentView(
+            viewModel: viewModel,
+            currentServer: nil,
+            selectedRecentTrack: .constant(nil),
+            selectedAlbumID: .constant(nil),
+            selectedGenreItem: .constant(nil),
+            rankingSearchText: .constant(""),
+            onSelectAlbum: { _ in },
+            onSelectTrack: { _ in }
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .bottomTrailing) {
+            SidebarMiniPlayerContent(
+                snapshot: SidebarMiniPlayerSnapshot(
+                    track: "Wish You Were Here",
+                    artist: "Pink Floyd",
+                    artworkURL: nil,
+                    isPaused: false,
+                    isActive: true
+                ),
+                isControlLoading: false,
+                isFloatingCorner: true,
+                onActivate: {},
+                onTogglePlayPause: {}
+            )
+            .padding(.trailing, 22)
+            .padding(.bottom, 18)
+        }
+        .background(SonicTheme.background)
+
+        let url = try SnapshotRenderer.render(
+            canvas,
+            named: "dashboard_journal_collapsed_sidebar_dark.png",
+            size: CGSize(width: 1440, height: 900),
+            appearance: .dark
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testDashboardInsightMagazineDark() throws {
+        try renderDashboardInsightMagazineSnapshot(
+            named: "dashboard_insight_magazine_dark.png",
+            appearance: .dark
+        )
+    }
+
+    func testDashboardInsightMagazineLight() throws {
+        try renderDashboardInsightMagazineSnapshot(
+            named: "dashboard_insight_magazine_light.png",
+            appearance: .light
+        )
+    }
+
+    private func renderDashboardInsightMagazineSnapshot(
+        named: String,
+        appearance: SnapshotAppearance
+    ) throws {
+        let insights = UIVerificationFixtures.homeSnapshot(days: 30, kind: .dense).featuredInsights ?? []
+        let canvas = VStack(alignment: .leading) {
+            SonicJournalInsightMagazineSection(
+                items: insights,
+                compact: false,
+                onSelectInsight: { _ in },
+                onOpenAll: {}
+            )
+            .padding(.horizontal, 32)
+            .padding(.vertical, 28)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(SonicTheme.background)
+
+        let url = try SnapshotRenderer.render(
+            canvas,
+            named: named,
+            size: CGSize(width: 1220, height: 420),
+            appearance: appearance
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testDashboardSecondCanvasArchiveDark() throws {
+        try renderSecondCanvasArchiveSnapshot(
+            named: "dashboard_second_canvas_archive_dark.png",
+            appearance: .dark
+        )
+    }
+
+    func testDashboardSecondCanvasArchiveLight() throws {
+        try renderSecondCanvasArchiveSnapshot(
+            named: "dashboard_second_canvas_archive_light.png",
+            appearance: .light
+        )
+    }
+
+    @MainActor
+    private func renderSecondCanvasArchiveSnapshot(
+        named: String,
+        appearance: SnapshotAppearance
+    ) throws {
+        let viewModel = HomeViewModel()
+        viewModel.applyUIVerificationFixture(.dense)
+        let hotPresentation = viewModel.hotModulePresentation
+        let canvasWidth: CGFloat = 1360
+        let contentWidth = canvasWidth - 64
+        let artworkLookup = SonicJournalInsightMagazineSection.buildArtworkLookup(
+            albums: hotPresentation.albums,
+            recentPlays: viewModel.recentPlays
+        )
+
+        let canvas = VStack(alignment: .leading, spacing: 26) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(SonicTheme.amberAccent)
+                    .frame(width: 5, height: 5)
+                Text("SONIC ARCHIVE · 个人声音档案")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .tracking(0.8)
+                    .foregroundStyle(SonicTheme.textSecondary)
+            }
+
+            SonicJournalInsightMagazineSection(
+                items: viewModel.featuredInsights,
+                artworkBaseURL: nil,
+                artworkLookup: artworkLookup,
+                compact: false,
+                onSelectInsight: { _ in },
+                onOpenAll: {}
+            )
+
+            Divider()
+                .opacity(0.24)
+
+            SonicJournalArchiveOverviewSection(
+                totalPlaysCount: hotPresentation.totalPlaysCount,
+                totalAlbumsCount: hotPresentation.totalAlbumsCount,
+                totalTracksCount: hotPresentation.totalTracksCount,
+                totalArtistsCount: hotPresentation.totalArtistsCount,
+                clock: viewModel.listeningClock,
+                wideLayout: true,
+                compact: false
+            )
+
+            Divider()
+                .opacity(0.24)
+
+            SonicJournalArtistStrip(
+                items: hotPresentation.artists,
+                itemsByTracks: hotPresentation.artistsByTracks,
+                artworkBaseURL: nil,
+                totalArtistsCount: hotPresentation.totalArtistsCount,
+                availableWidth: contentWidth,
+                compact: false
+            )
+        }
+        .padding(.horizontal, 32)
+        .padding(.vertical, 28)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(SonicTheme.background)
+
+        let url = try SnapshotRenderer.render(
+            canvas,
+            named: named,
+            size: CGSize(width: canvasWidth, height: 820),
+            appearance: appearance
         )
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
     }

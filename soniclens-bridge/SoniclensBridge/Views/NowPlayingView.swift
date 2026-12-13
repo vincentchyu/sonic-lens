@@ -661,6 +661,13 @@ struct NowPlayingView: View {
                     .frame(width: metrics.leftColumnWidth, alignment: .topLeading)
                     .frame(height: stageHeight, alignment: .topLeading)
 
+                    if !showsArtworkColumn {
+                        Rectangle()
+                            .fill(Color.white.opacity(0.10))
+                            .frame(width: 1)
+                            .padding(.vertical, 6)
+                    }
+
                     // 中央主展示区 (Primary Slot)：歌词与音眸面板按需懒挂载并保活，切换时只做轻量淡切
                     ZStack(alignment: .topLeading) {
                         if shouldKeepPrimaryLyricsAlive {
@@ -704,18 +711,26 @@ struct NowPlayingView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
-                    // 宽屏三栏右翼：音眸伴读面板（仅增量滑入，不打散左/中锚点）
+                    // 宽屏三栏右翼：去框化 1px 竖线分隔 + 编辑部音眸伴读栏
                     if metrics.stageMode == .wideTheaterTriple, let rightWidth = metrics.rightColumnWidth {
-                        MacNowPlayingTheaterInsightColumn(
-                            items: viewModel.insights,
-                            selectedInsightIndex: $viewModel.selectedInsightIndex,
-                            insightViewMode: $viewModel.insightViewMode,
-                            actionState: insightActionState,
-                            onGenerateInsight: triggerInsightGeneration,
-                            onCollapse: {
-                                insightExpandBinding.wrappedValue = false
-                            }
-                        )
+                        HStack(alignment: .top, spacing: 20) {
+                            Rectangle()
+                                .fill(Color.white.opacity(0.10))
+                                .frame(width: 1)
+                                .padding(.vertical, 6)
+
+                            MacNowPlayingTheaterInsightColumn(
+                                items: viewModel.insights,
+                                selectedInsightIndex: $viewModel.selectedInsightIndex,
+                                insightViewMode: $viewModel.insightViewMode,
+                                actionState: insightActionState,
+                                onGenerateInsight: triggerInsightGeneration,
+                                onCollapse: {
+                                    insightExpandBinding.wrappedValue = false
+                                }
+                            )
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        }
                         .frame(width: rightWidth, height: stageHeight, alignment: .topLeading)
                         .accessibilityIdentifier(UIAccessibilityID.nowPlayingInsightColumn)
                         .transition(
@@ -1124,7 +1139,7 @@ struct NowPlayingTopBar: View {
                                 .padding(.horizontal, 13)
                                 .frame(height: 34)
                                 .sonicLiquidGlassCapsule(
-                                    tint: isInsightPaneExpanded ? .indigo : nil,
+                                    tint: isInsightPaneExpanded ? SonicTheme.amberAccent : nil,
                                     isActive: isInsightPaneExpanded,
                                     performanceModeEnabled: performanceModeEnabled
                                 )
@@ -1154,7 +1169,7 @@ struct NowPlayingTopBar: View {
                                 .padding(.horizontal, 13)
                                 .frame(height: 34)
                                 .sonicLiquidGlassCapsule(
-                                    tint: lyricsFollowMode ? .blue : nil,
+                                    tint: lyricsFollowMode ? SonicTheme.amberAccent : nil,
                                     isActive: lyricsFollowMode,
                                     performanceModeEnabled: performanceModeEnabled
                                 )
@@ -1365,6 +1380,33 @@ struct MacNowPlayingInsightPanel: View {
         return items.first
     }
 
+    private var workbenchCards: [InsightWorkbenchVersionCard] {
+        items.enumerated().map { index, item in
+            InsightWorkbenchVersionCard(
+                id: item.id,
+                selection: index == 0 ? .primary : .history(item.id),
+                title: index == 0 ? "当前推荐" : "历史版本",
+                provider: item.llmProvider,
+                createdAt: item.createdAt,
+                score: item.totalScore,
+                feedbackStatusText: "",
+                analysisSummary: item.analysisSummary,
+                badges: index == 0 ? ["当前推荐"] : []
+            )
+        }
+    }
+
+    private var selectedWorkbenchSelection: InsightWorkbenchSelection {
+        guard items.indices.contains(selectedInsightIndex), selectedInsightIndex > 0 else {
+            return .primary
+        }
+        return .history(items[selectedInsightIndex].id)
+    }
+
+    private var versionCountText: String {
+        items.count > 1 ? "共 \(items.count) 个版本" : "1 个版本"
+    }
+
     private var showsHeaderRow: Bool {
         !items.isEmpty && (items.count > 1 || onGenerateInsight != nil)
     }
@@ -1374,35 +1416,40 @@ struct MacNowPlayingInsightPanel: View {
 
         VStack(alignment: .leading, spacing: 6) {
             if showsHeaderRow {
-                HStack(spacing: 12) {
-                    Text(
-                        insightViewMode == .history
-                            ? "共 \(items.count) 个历史版本"
-                            : (currentInsight.map { formattedHeaderMeta(for: $0) } ?? "音眸洞察")
-                    )
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.68))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-
-                    Spacer(minLength: 12)
-
-                    if items.count > 1 {
-                        versionModeCapsule
-                    }
-
-                    if let onGenerateInsight {
-                        MacNowPlayingInsightRegenerateButton(
-                            buttonSize: 28,
-                            actionState: actionState,
-                            performanceModeEnabled: performanceModeEnabled,
-                            action: onGenerateInsight
-                        )
-                    }
-                }
+                InsightWorkbenchHeaderBar(
+                    versionCountText: versionCountText,
+                    cards: workbenchCards,
+                    selectedSelection: selectedWorkbenchSelection,
+                    isCompact: isCompactStage,
+                    isRailExpanded: insightViewMode == .history,
+                    isImmersiveDark: true,
+                    activeProviderLine: currentInsight?.providerLine,
+                    regenerateTitle: onGenerateInsight != nil
+                        ? (actionState.isBusy ? "生成中" : "重新生成")
+                        : nil,
+                    isRegenerateDisabled: !actionState.isEnabled || actionState.isBusy,
+                    isRegenerating: actionState.isBusy,
+                    onSelectCard: { card in
+                        switch card.selection {
+                        case .primary:
+                            selectedInsightIndex = 0
+                        case let .history(id):
+                            if let idx = items.firstIndex(where: { $0.id == id }) {
+                                selectedInsightIndex = idx
+                            }
+                        }
+                        insightViewMode = .current
+                    },
+                    onToggleRail: {
+                        withAnimation(performanceModeEnabled ? nil : .easeInOut(duration: 0.16)) {
+                            insightViewMode = insightViewMode == .history ? .current : .history
+                        }
+                    },
+                    onRegenerate: onGenerateInsight
+                )
                 .padding(.horizontal, LyricsPresentationStyle.immersiveMain.horizontalPadding)
                 .padding(.top, 8)
-                .padding(.bottom, 2)
+                .padding(.bottom, 4)
             }
 
             if !items.isEmpty {
@@ -1442,17 +1489,16 @@ struct MacNowPlayingInsightPanel: View {
                         emptySubtitle: "当前曲目还没有生成洞察内容。"
                     )
                     .padding(.horizontal, LyricsPresentationStyle.immersiveMain.horizontalPadding)
-                    .padding(.top, showsHeaderRow ? 10 : 18)
+                    .padding(.top, showsHeaderRow ? 8 : 18)
                     .padding(.bottom, 20)
                     .id("insight-\(selectedInsightIndex)")
                 }
             }
-            .textSelection(.enabled)
             .mask(
                 LinearGradient(
                     stops: [
                         .init(color: .clear, location: 0.0),
-                        .init(color: .black, location: 0.04),
+                        .init(color: .black, location: 0.03),
                         .init(color: .black, location: 0.93),
                         .init(color: .clear, location: 1.0)
                     ],
@@ -1462,74 +1508,6 @@ struct MacNowPlayingInsightPanel: View {
             )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-
-    private var versionModeCapsule: some View {
-        HStack(spacing: 2) {
-            versionCapsuleButton(title: "当前", mode: .current)
-            versionCapsuleButton(title: "历史 (\(items.count))", mode: .history)
-        }
-        .padding(2.5)
-        .frame(height: 30)
-        .sonicLiquidGlassCapsule(performanceModeEnabled: performanceModeEnabled)
-    }
-
-    @ViewBuilder
-    private func versionCapsuleButton(title: String, mode: InsightViewMode) -> some View {
-        let isSelected = insightViewMode == mode
-        Button {
-            withAnimation(performanceModeEnabled ? nil : .easeInOut(duration: 0.16)) {
-                insightViewMode = mode
-            }
-        } label: {
-            Text(title)
-                .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(.white.opacity(isSelected ? 0.98 : 0.66))
-                .padding(.horizontal, 12)
-                .frame(height: 25)
-                .background(
-                    Capsule()
-                        .fill(isSelected ? Color.white.opacity(0.18) : Color.clear)
-                )
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .contentShape(Capsule())
-    }
-
-    private func formattedHeaderMeta(for insight: Insight) -> String {
-        var parts: [String] = []
-
-        if let rawProvider = insight.llmProvider?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !rawProvider.isEmpty {
-            var cleaned = rawProvider.replacingOccurrences(of: "models/", with: "")
-            if let colonIndex = cleaned.firstIndex(of: ":") {
-                let prefix = String(cleaned[..<colonIndex]).lowercased()
-                let suffix = String(cleaned[cleaned.index(after: colonIndex)...])
-                if !prefix.isEmpty && suffix.lowercased().hasPrefix(prefix) {
-                    cleaned = suffix
-                }
-            }
-            if !cleaned.isEmpty {
-                parts.append(cleaned)
-            }
-        }
-
-        if let rawDate = insight.createdAt?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !rawDate.isEmpty {
-            let normalized = rawDate.replacingOccurrences(of: "T", with: " ")
-            if normalized.count >= 16, normalized[normalized.index(normalized.startIndex, offsetBy: 4)] == "-" {
-                let start = normalized.index(normalized.startIndex, offsetBy: 5)
-                let end = normalized.index(normalized.startIndex, offsetBy: 16)
-                parts.append(String(normalized[start..<end]))
-            } else {
-                parts.append(normalized)
-            }
-        }
-
-        return parts.isEmpty ? "音眸洞察" : parts.joined(separator: " · ")
     }
 }
 
@@ -1551,64 +1529,98 @@ struct MacNowPlayingTheaterInsightColumn: View {
         return items.first
     }
 
+    private var workbenchCards: [InsightWorkbenchVersionCard] {
+        items.enumerated().map { index, item in
+            InsightWorkbenchVersionCard(
+                id: item.id,
+                selection: index == 0 ? .primary : .history(item.id),
+                title: index == 0 ? "当前推荐" : "历史版本",
+                provider: item.llmProvider,
+                createdAt: item.createdAt,
+                score: item.totalScore,
+                feedbackStatusText: "",
+                analysisSummary: item.analysisSummary,
+                badges: index == 0 ? ["当前推荐"] : []
+            )
+        }
+    }
+
+    private var selectedWorkbenchSelection: InsightWorkbenchSelection {
+        guard items.indices.contains(selectedInsightIndex), selectedInsightIndex > 0 else {
+            return .primary
+        }
+        return .history(items[selectedInsightIndex].id)
+    }
+
+    private var showsHeaderToolbar: Bool {
+        !items.isEmpty && (items.count > 1 || onGenerateInsight != nil)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 HStack(spacing: 6) {
                     Image(systemName: "sparkles")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.84))
+                        .foregroundStyle(SonicTheme.amberAccent)
                     Text("音眸伴读")
-                        .font(.system(size: 12, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.88))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.90))
                 }
 
                 Spacer(minLength: 8)
 
-                if items.count > 1 {
-                    Button {
-                        withAnimation(performanceModeEnabled ? nil : .easeInOut(duration: 0.18)) {
-                            insightViewMode = insightViewMode == .history ? .current : .history
-                        }
-                    } label: {
-                        Text(insightViewMode == .history ? "返回当前" : "历史 (\(items.count))")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.86))
-                            .padding(.horizontal, 10)
-                            .frame(height: 26)
-                            .sonicLiquidGlassCapsule(
-                                isActive: insightViewMode == .history,
-                                performanceModeEnabled: performanceModeEnabled
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                if !items.isEmpty, let onGenerateInsight {
-                    MacNowPlayingInsightRegenerateButton(
-                        buttonSize: 26,
-                        actionState: actionState,
-                        performanceModeEnabled: performanceModeEnabled,
-                        action: onGenerateInsight
-                    )
-                }
-
                 Button(action: onCollapse) {
                     Image(systemName: "sidebar.right")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.76))
+                        .foregroundStyle(.white.opacity(0.72))
                         .frame(width: 26, height: 26)
-                        .sonicLiquidGlassCapsule(performanceModeEnabled: performanceModeEnabled)
+                        .background(Color.white.opacity(0.06), in: Circle())
                 }
                 .buttonStyle(.plain)
                 .help("收起音眸伴读（⌘I）")
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
+
+            if showsHeaderToolbar {
+                InsightWorkbenchHeaderBar(
+                    versionCountText: items.count > 1 ? "共 \(items.count) 个版本" : "1 个版本",
+                    cards: workbenchCards,
+                    selectedSelection: selectedWorkbenchSelection,
+                    isCompact: true,
+                    isRailExpanded: insightViewMode == .history,
+                    isImmersiveDark: true,
+                    activeProviderLine: currentInsight?.providerLine,
+                    regenerateTitle: onGenerateInsight != nil
+                        ? (actionState.isBusy ? "生成中" : "重新生成")
+                        : nil,
+                    isRegenerateDisabled: !actionState.isEnabled || actionState.isBusy,
+                    isRegenerating: actionState.isBusy,
+                    onSelectCard: { card in
+                        switch card.selection {
+                        case .primary:
+                            selectedInsightIndex = 0
+                        case let .history(id):
+                            if let idx = items.firstIndex(where: { $0.id == id }) {
+                                selectedInsightIndex = idx
+                            }
+                        }
+                        insightViewMode = .current
+                    },
+                    onToggleRail: {
+                        withAnimation(performanceModeEnabled ? nil : .easeInOut(duration: 0.16)) {
+                            insightViewMode = insightViewMode == .history ? .current : .history
+                        }
+                    },
+                    onRegenerate: onGenerateInsight
+                )
+            }
+
+            Rectangle()
+                .fill(Color.white.opacity(0.10))
+                .frame(height: 1)
 
             if !items.isEmpty {
                 MacNowPlayingInsightInlineStatusBanner(actionState: actionState)
-                    .padding(.horizontal, 16)
             }
 
             ScrollView(.vertical, showsIndicators: false) {
@@ -1619,8 +1631,7 @@ struct MacNowPlayingTheaterInsightColumn: View {
                         performanceModeEnabled: performanceModeEnabled,
                         onGenerate: onGenerateInsight
                     )
-                    .padding(.horizontal, 16)
-                    .padding(.top, 14)
+                    .padding(.top, 8)
                     .padding(.bottom, 18)
                 } else if insightViewMode == .history {
                     InsightHistoryList(
@@ -1633,27 +1644,26 @@ struct MacNowPlayingTheaterInsightColumn: View {
                             }
                         )
                     )
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, 8)
                 } else {
                     InsightPrimaryContentView(
                         insight: currentInsight,
-                        style: .theaterCompanion,
+                        style: showsHeaderToolbar
+                            ? InsightRenderStyle.theaterCompanion.hidingProviderLine()
+                            : .theaterCompanion,
                         emptyTitle: "暂无音眸",
                         emptySubtitle: "当前曲目还没有生成洞察内容。"
                     )
-                    .padding(.horizontal, 14)
-                    .padding(.top, 14)
+                    .padding(.top, 6)
                     .padding(.bottom, 18)
                     .id("theater-insight-\(selectedInsightIndex)")
                 }
             }
-            .textSelection(.enabled)
             .mask(
                 LinearGradient(
                     stops: [
                         .init(color: .clear, location: 0.0),
-                        .init(color: .black, location: 0.035),
+                        .init(color: .black, location: 0.03),
                         .init(color: .black, location: 0.93),
                         .init(color: .clear, location: 1.0)
                     ],
@@ -1662,50 +1672,8 @@ struct MacNowPlayingTheaterInsightColumn: View {
                 )
             )
         }
+        .padding(.top, 6)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(Color.white.opacity(performanceModeEnabled ? 0.05 : 0.032))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(Color.white.opacity(0.09), lineWidth: 0.75)
-        )
-    }
-}
-
-private struct MacNowPlayingInsightRegenerateButton: View {
-    let buttonSize: CGFloat
-    let actionState: MacNowPlayingInsightActionState
-    let performanceModeEnabled: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Group {
-                if actionState.isBusy {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .tint(.white.opacity(0.88))
-                } else {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.84))
-                }
-            }
-            .frame(width: buttonSize, height: buttonSize)
-            .sonicLiquidGlassCapsule(
-                tint: actionState.generationState == .generating ? .indigo : nil,
-                isActive: actionState.generationState == .generating,
-                performanceModeEnabled: performanceModeEnabled
-            )
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .disabled(!actionState.isEnabled || actionState.isBusy)
-        .opacity(actionState.isEnabled ? 1 : 0.45)
-        .accessibilityIdentifier(UIAccessibilityID.nowPlayingInsightRegenerateButton)
-        .help(actionState.generationState == .generating ? "音眸正在后台生成中" : "选择其他模型重新生成音眸")
     }
 }
 
@@ -2181,7 +2149,7 @@ struct NowPlayingSideLyricsPanel: View {
     @State private var isHovered = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             if let trackHeader {
                 HStack(spacing: 10) {
                     ArtworkSquareView(
@@ -2199,48 +2167,52 @@ struct NowPlayingSideLyricsPanel: View {
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(trackHeader.track)
-                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                            .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.95))
                             .lineLimit(1)
 
                         Text(trackHeader.artist)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.66))
+                            .font(.system(size: 11.5, weight: .regular))
+                            .foregroundStyle(.white.opacity(0.64))
                             .lineLimit(1)
                     }
 
-                    Spacer(minLength: 4)
-                }
-                .padding(.horizontal, 4)
-                .padding(.bottom, 2)
-            }
+                    Spacer(minLength: 6)
 
-            HStack {
-                HStack(spacing: 6) {
-                    Image(systemName: "music.note.list")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.9))
-                    Text("LRC 辅助 · 实时同步")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.9))
-                }
-                Spacer()
-                HStack(spacing: 4) {
-                    Text("点击切回主屏")
+                    Button(action: onExpandToMain) {
+                        HStack(spacing: 3) {
+                            Text("主歌词")
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 9.5, weight: .semibold))
+                        }
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.7))
-                    Image(systemName: "arrow.up.right.and.arrow.down.left.rectangle")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.7))
+                        .foregroundStyle(SonicTheme.amberAccent.opacity(isHovered ? 1.0 : 0.85))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.bottom, 2)
+
+                Rectangle()
+                    .fill(Color.white.opacity(0.10))
+                    .frame(height: 1)
+            } else {
+                HStack {
+                    Text("实时歌词")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.75))
+                    Spacer()
+                    Button(action: onExpandToMain) {
+                        HStack(spacing: 3) {
+                            Text("切回主屏")
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 9.5, weight: .semibold))
+                        }
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(SonicTheme.amberAccent)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .sonicLiquidGlassRoundedRect(
-                cornerRadius: 10,
-                isActive: isHovered,
-                performanceModeEnabled: performanceModeEnabled
-            )
 
             NowPlayingLyricsPanel(
                 lines: lines,
@@ -2253,15 +2225,8 @@ struct NowPlayingSideLyricsPanel: View {
                 isActiveVisibility: isActiveVisibility
             )
         }
-        .padding(10)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(.white.opacity(isHovered ? 0.08 : 0.03))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(.white.opacity(isHovered ? 0.22 : 0.08), lineWidth: 1)
-        )
+        .padding(.vertical, 6)
+        .padding(.trailing, 4)
         .contentShape(Rectangle())
         .onHover { hovering in
             withAnimation(.easeInOut(duration: 0.16)) {

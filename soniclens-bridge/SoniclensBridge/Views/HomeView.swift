@@ -26,6 +26,12 @@ struct HomeView: View {
             },
             onSelectTrack: { track in
                 navigationCoordinator.push(.trackDetail(track: track))
+            },
+            onSelectInsight: { summary in
+                navigationCoordinator.push(.insightSummary(summary: summary))
+            },
+            onOpenSonicLens: {
+                navigationCoordinator.selectTab(.sonicLens)
             }
         )
     }
@@ -40,182 +46,243 @@ struct HomeContentView: View {
     @Binding var rankingSearchText: String
     let onSelectAlbum: (Int64) -> Void
     let onSelectTrack: (Track) -> Void
+    var onSelectInsight: ((InsightSummary) -> Void)? = nil
+    var onOpenSonicLens: (() -> Void)? = nil
     @State private var layoutModes = HomeLayoutModes()
     @State private var activeListeningProfileDetailMode: ListeningProfileDetailMode? = nil
-
-    private static let homeAmbientOrbs: [AmbientOrb] = [
-        AmbientOrb(color: SonicTheme.primary.opacity(0.35), size: 520, blur: 120, opacity: 0.7, offsetFrom: CGSize(width: -200, height: -260), offsetTo: CGSize(width: -120, height: -180), duration: 18),
-        AmbientOrb(color: SonicTheme.primary.opacity(0.25), size: 420, blur: 130, opacity: 0.7, offsetFrom: CGSize(width: 260, height: 120), offsetTo: CGSize(width: 200, height: 220), duration: 22),
-        AmbientOrb(color: SonicTheme.primary.opacity(0.18), size: 360, blur: 140, opacity: 0.6, offsetFrom: CGSize(width: 120, height: -40), offsetTo: CGSize(width: 80, height: 40), duration: 26)
-    ]
+    @State private var showTrendDetailSheet: Bool = false
 
     var body: some View {
         ViewportScrollView { viewportWidth in
                 let contentWidth = max(viewportWidth - 64, 0)
                 let activeLayoutModes = HomeLayoutModes.resolved(for: contentWidth)
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 26) {
                     if let message = viewModel.errorMessage {
                         ErrorBanner(message: message)
                     }
 
                     let hotPresentation = viewModel.hotModulePresentation
-                    let trendSnapshot = viewModel.trendSnapshot
+                    let pulseSnapshot = viewModel.journalPulseSnapshot
+                    let pulseDays = pulseSnapshot.rangeDays > 0 ? pulseSnapshot.rangeDays : viewModel.topAlbumsDays
                     let selectedAccent = hotPresentation.primaryAccentKey
 
-                    HomeHeroSection()
-                        .equatable()
+                    SonicJournalMasthead(
+                        narrative: viewModel.journalNarrative,
+                        selectedPeriod: viewModel.topAlbumsDays,
+                        compact: false,
+                        onSelectPeriod: { days in
+                            Task {
+                                await viewModel.selectJournalPeriod(days, using: currentServer)
+                            }
+                        }
+                    )
+                    .equatable()
 
                     if activeLayoutModes.wideInsights {
-                        WideListeningInsightsSection(
-                            points: trendSnapshot.points,
-                            hourlyData: trendSnapshot.hourlyData,
-                            trendSubtitle: "按日期展开 24 小时播放分布，自动折叠连续空档，完整呈现近 90 天活跃时段。",
-                            summaryText: hotPresentation.combinedSummaryText,
-                            footnoteText: hotPresentation.profileFootnoteText,
-                            genres: hotPresentation.genres,
-                            sources: hotPresentation.sources,
-                            accentKey: selectedAccent,
-                            onSelectGenre: { item in
-                                selectedGenreItem = item
-                            },
-                            onOpenDetailMode: { mode in
-                                activeListeningProfileDetailMode = mode
-                            }
-                        )
-                        .equatable()
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
-                    } else {
-                        DashboardTrendSection(
-                            points: trendSnapshot.points,
-                            hourlyData: trendSnapshot.hourlyData,
-                            subtitle: "按日期展开 24 小时播放分布，自动折叠连续空档，完整呈现近 90 天活跃时段。",
-                            heatmapLayout: .fixedWidthScrollable(cellWidth: 8),
-                            axisLabelStyle: .dayStride(step: 3, rotationDegrees: 42)
-                        )
-                        .equatable()
-                        .frame(maxWidth: .infinity)
+                        let columnSpacing: CGFloat = 28
+                        let halfColumnWidth = max((contentWidth - columnSpacing * 2 - 1) * 0.5, 320)
+                        let companionBudget = max(halfColumnWidth - 228, 0)
+                        let maxCompanions = max(2, min(6, Int((companionBudget + 12) / 100)))
 
-                        ListeningProfileCard(
-                            summaryText: hotPresentation.combinedSummaryText,
-                            footnoteText: hotPresentation.profileFootnoteText,
-                            genres: hotPresentation.genres,
-                            sources: hotPresentation.sources,
-                            accentKey: selectedAccent,
-                            layoutStyle: .split,
-                            onSelectGenre: { item in
-                                selectedGenreItem = item
-                            },
-                            onOpenDetailMode: { mode in
-                                activeListeningProfileDetailMode = mode
-                            }
-                        )
-                        .equatable()
-                        .accessibilityIdentifier(UIAccessibilityID.homeProfileCard)
-                    }
-
-                    if activeLayoutModes.wideRankings {
-                        HStack(alignment: .top, spacing: 16) {
-                            AlbumShelfCard(
-                                items: Array(hotPresentation.albums.prefix(5)),
+                        HStack(alignment: .top, spacing: columnSpacing) {
+                            SonicJournalAlbumStage(
+                                items: Array(hotPresentation.albums.prefix(1 + maxCompanions)),
                                 artworkBaseURL: currentServer?.artworkBaseURL,
-                                style: .featureGrid,
-                                collectionCount: hotPresentation.totalAlbumsCount,
-                                accentKey: selectedAccent,
+                                totalAlbumsCount: hotPresentation.totalAlbumsCount,
+                                periodDays: viewModel.topAlbumsDays,
+                                maxCompanions: maxCompanions,
+                                compact: false,
                                 onAlbumTap: onSelectAlbum
                             )
                             .equatable()
                             .frame(maxWidth: .infinity, alignment: .topLeading)
 
-                            ArtistLadderCard(
-                                items: Array(hotPresentation.artists.prefix(6)),
-                                artworkBaseURL: currentServer?.artworkBaseURL,
-                                collectionCount: hotPresentation.totalArtistsCount,
-                                accentKey: selectedAccent
+                            Rectangle()
+                                .fill(Color.primary.opacity(0.08))
+                                .frame(width: 1)
+                                .padding(.vertical, 4)
+
+                            SonicJournalPulsePanel(
+                                rangeDays: pulseDays,
+                                points: pulseSnapshot.points,
+                                hourlyData: pulseSnapshot.hourlyData,
+                                genres: hotPresentation.genres,
+                                sources: hotPresentation.sources,
+                                availableWidth: halfColumnWidth,
+                                onSelectGenre: { item in
+                                    selectedGenreItem = item
+                                },
+                                onOpenDetailMode: { mode in
+                                    activeListeningProfileDetailMode = mode
+                                },
+                                onOpenTrendDetail: {
+                                    showTrendDetailSheet = true
+                                }
                             )
                             .equatable()
                             .frame(maxWidth: .infinity, alignment: .topLeading)
                         }
+                    } else {
+                        SonicJournalAlbumStage(
+                            items: Array(hotPresentation.albums.prefix(4)),
+                            artworkBaseURL: currentServer?.artworkBaseURL,
+                            totalAlbumsCount: hotPresentation.totalAlbumsCount,
+                            periodDays: viewModel.topAlbumsDays,
+                            maxCompanions: 3,
+                            compact: false,
+                            onAlbumTap: onSelectAlbum
+                        )
+                        .equatable()
 
-                        HStack(alignment: .top, spacing: 16) {
-                            TrackShelfCard(
-                                items: Array(hotPresentation.tracks.prefix(10)),
+                        Divider()
+                            .opacity(0.28)
+
+                        SonicJournalPulsePanel(
+                            rangeDays: pulseDays,
+                            points: pulseSnapshot.points,
+                            hourlyData: pulseSnapshot.hourlyData,
+                            genres: hotPresentation.genres,
+                            sources: hotPresentation.sources,
+                            availableWidth: min(contentWidth, 560),
+                            onSelectGenre: { item in
+                                selectedGenreItem = item
+                            },
+                            onOpenDetailMode: { mode in
+                                activeListeningProfileDetailMode = mode
+                            },
+                            onOpenTrendDetail: {
+                                showTrendDetailSheet = true
+                            }
+                        )
+                        .equatable()
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                    }
+
+                    Divider()
+                        .opacity(0.28)
+
+                    if activeLayoutModes.wideRankings {
+                        HStack(alignment: .top, spacing: 28) {
+                            SonicJournalTrackList(
+                                items: Array(hotPresentation.tracks.prefix(5)),
                                 artworkBaseURL: currentServer?.artworkBaseURL,
-                                style: .featureGrid,
-                                visibleItemCount: 9,
                                 totalTracksCount: hotPresentation.totalTracksCount,
-                                accentKey: selectedAccent,
+                                compact: false,
                                 onTrackTap: { onSelectTrack($0.bridgeTrack) }
                             )
                             .equatable()
                             .frame(maxWidth: .infinity, alignment: .topLeading)
+
+                            Rectangle()
+                                .fill(Color.primary.opacity(0.08))
+                                .frame(width: 1)
+                                .padding(.vertical, 4)
 
                             RecentPlaysSection(
                                 items: viewModel.recentPlays,
                                 artworkURLs: viewModel.recentPlayArtworkURLs,
                                 totalPlaysCount: hotPresentation.totalPlaysCount,
                                 accentKey: selectedAccent,
+                                isEditorialStyle: true,
+                                maxEditorialItems: 4,
                                 onTrackTap: onSelectTrack
                             )
                             .equatable()
                             .frame(maxWidth: .infinity, alignment: .topLeading)
                         }
                     } else {
-                        AlbumShelfCard(
-                            items: Array(hotPresentation.albums.prefix(5)),
-                            artworkBaseURL: currentServer?.artworkBaseURL,
-                            style: .featureGrid,
-                            collectionCount: hotPresentation.totalAlbumsCount,
-                            accentKey: selectedAccent,
-                            onAlbumTap: onSelectAlbum
-                        )
-                        .equatable()
-
-                        ArtistLadderCard(
-                            items: Array(hotPresentation.artists.prefix(6)),
-                            artworkBaseURL: currentServer?.artworkBaseURL,
-                            collectionCount: hotPresentation.totalArtistsCount,
-                            accentKey: selectedAccent
-                        )
-                        .equatable()
-
-                        TrackShelfCard(
+                        SonicJournalTrackList(
                             items: Array(hotPresentation.tracks.prefix(5)),
                             artworkBaseURL: currentServer?.artworkBaseURL,
-                            style: .featureGrid,
-                            visibleItemCount: 5,
                             totalTracksCount: hotPresentation.totalTracksCount,
-                            accentKey: selectedAccent,
+                            compact: false,
                             onTrackTap: { onSelectTrack($0.bridgeTrack) }
                         )
                         .equatable()
+
+                        Divider()
+                            .opacity(0.28)
 
                         RecentPlaysSection(
                             items: viewModel.recentPlays,
                             artworkURLs: viewModel.recentPlayArtworkURLs,
                             totalPlaysCount: hotPresentation.totalPlaysCount,
                             accentKey: selectedAccent,
+                            isEditorialStyle: true,
+                            maxEditorialItems: 4,
                             onTrackTap: onSelectTrack
                         )
                         .equatable()
                     }
+
+                    // 第二画布 · 个人声音档案（SONIC ARCHIVE）：音眸卷首专栏 + 全站档案刻度 | 90天生物钟 + 常听创作者双视角自适应
+                    Divider()
+                        .opacity(0.24)
+                        .padding(.top, 44)
+
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(SonicTheme.amberAccent)
+                            .frame(width: 5, height: 5)
+                        Text("SONIC ARCHIVE · 个人声音档案")
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .tracking(0.8)
+                            .foregroundStyle(SonicTheme.textSecondary)
+                    }
+
+                    let archiveArtworkLookup = SonicJournalInsightMagazineSection.buildArtworkLookup(
+                        albums: hotPresentation.albums,
+                        recentPlays: viewModel.recentPlays
+                    )
+
+                    if !viewModel.featuredInsights.isEmpty {
+                        SonicJournalInsightMagazineSection(
+                            items: viewModel.featuredInsights,
+                            artworkBaseURL: currentServer?.artworkBaseURL,
+                            artworkLookup: archiveArtworkLookup,
+                            resolvedArtworkURLs: viewModel.featuredInsightArtworkURLs,
+                            compact: false,
+                            onSelectInsight: { summary in
+                                onSelectInsight?(summary)
+                            },
+                            onOpenAll: onOpenSonicLens
+                        )
+                        .equatable()
+
+                        Divider()
+                            .opacity(0.24)
+                    }
+
+                    SonicJournalArchiveOverviewSection(
+                        totalPlaysCount: hotPresentation.totalPlaysCount,
+                        totalAlbumsCount: hotPresentation.totalAlbumsCount,
+                        totalTracksCount: hotPresentation.totalTracksCount,
+                        totalArtistsCount: hotPresentation.totalArtistsCount,
+                        clock: viewModel.listeningClock,
+                        wideLayout: activeLayoutModes.wideRankings,
+                        compact: false
+                    )
+                    .equatable()
+
+                    Divider()
+                        .opacity(0.24)
+
+                    SonicJournalArtistStrip(
+                        items: hotPresentation.artists,
+                        itemsByTracks: hotPresentation.artistsByTracks,
+                        artworkBaseURL: currentServer?.artworkBaseURL,
+                        totalArtistsCount: hotPresentation.totalArtistsCount,
+                        availableWidth: contentWidth,
+                        compact: false
+                    )
+                    .equatable()
                 }
                 .padding(.horizontal, 32)
-                .padding(.top, 20)
-                .padding(.bottom, 108)
+                .padding(.top, 24)
+                .padding(.bottom, 48)
             }
             .accessibilityIdentifier(UIAccessibilityID.homeScrollView)
-            .background {
-                AmbientBackgroundView(
-                    gradient: LinearGradient(
-                        colors: [SonicTheme.background, SonicTheme.background],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    orbs: Self.homeAmbientOrbs,
-                    renderingStyle: .staticHome,
-                    ignoresSafeArea: false
-                )
-            }
+            .background(SonicTheme.background)
         .overlay {
             if viewModel.isLoading && viewModel.stats == nil {
                 LoadingOverlay()
@@ -254,6 +321,14 @@ struct HomeContentView: View {
                 }
             )
         }
+        .sheet(isPresented: $showTrendDetailSheet) {
+            let pulse = viewModel.journalPulseSnapshot
+            TrendDetailModalSheet(
+                rangeDays: pulse.rangeDays > 0 ? pulse.rangeDays : viewModel.topAlbumsDays,
+                points: pulse.points,
+                hourlyData: pulse.hourlyData
+            )
+        }
     }
 }
 
@@ -263,8 +338,8 @@ private struct HomeLayoutModes: Equatable {
 
     static func resolved(for contentWidth: CGFloat) -> HomeLayoutModes {
         HomeLayoutModes(
-            wideInsights: contentWidth >= 1060,
-            wideRankings: contentWidth >= 900
+            wideInsights: contentWidth >= 920,
+            wideRankings: contentWidth >= 820
         )
     }
 }
@@ -409,6 +484,7 @@ struct DashboardTrendSection: View, Equatable {
     var actionPlacement: TrendActionPlacement = .header
     var actionTitle: String? = nil
     var onAction: (() -> Void)? = nil
+    var useEditorialShell: Bool = false
     var previewHoveredCell: (dayIndex: Int, hourIndex: Int)? = nil
     var previewHoveredGapIndex: Int? = nil
 
@@ -422,29 +498,37 @@ struct DashboardTrendSection: View, Equatable {
         lhs.axisLabelStyle == rhs.axisLabelStyle &&
         lhs.actionPlacement == rhs.actionPlacement &&
         lhs.actionTitle == rhs.actionTitle &&
+        lhs.useEditorialShell == rhs.useEditorialShell &&
         lhs.previewHoveredCell?.dayIndex == rhs.previewHoveredCell?.dayIndex &&
         lhs.previewHoveredCell?.hourIndex == rhs.previewHoveredCell?.hourIndex &&
         lhs.previewHoveredGapIndex == rhs.previewHoveredGapIndex
     }
 
     var body: some View {
-        GlassPanel(cornerRadius: 18, padding: 0) {
-            DashboardTrendSectionBody(
-                points: points,
-                hourlyData: hourlyData,
-                title: title,
-                subtitle: subtitle,
-                heatmapHeight: heatmapHeight,
-                heatmapLayout: heatmapLayout,
-                axisLabelStyle: axisLabelStyle,
-                actionPlacement: actionPlacement,
-                actionTitle: actionTitle,
-                onAction: onAction,
-                previewHoveredCell: previewHoveredCell,
-                previewHoveredGapIndex: previewHoveredGapIndex
-            )
+        let contentBody = DashboardTrendSectionBody(
+            points: points,
+            hourlyData: hourlyData,
+            title: title,
+            subtitle: subtitle,
+            heatmapHeight: heatmapHeight,
+            heatmapLayout: heatmapLayout,
+            axisLabelStyle: axisLabelStyle,
+            actionPlacement: actionPlacement,
+            actionTitle: actionTitle,
+            onAction: onAction,
+            previewHoveredCell: previewHoveredCell,
+            previewHoveredGapIndex: previewHoveredGapIndex
+        )
+
+        if useEditorialShell {
+            contentBody
+                .accessibilityIdentifier(UIAccessibilityID.homeTrendSection)
+        } else {
+            GlassPanel(cornerRadius: 18, padding: 0) {
+                contentBody
+            }
+            .accessibilityIdentifier(UIAccessibilityID.homeTrendSection)
         }
-        .accessibilityIdentifier(UIAccessibilityID.homeTrendSection)
     }
 }
 
@@ -2421,50 +2505,15 @@ private struct TrendHeatmapInteractiveGrid: View {
     }
 
     private func tooltipCard(day: TrendHeatmapView.DayColumn, hour: Int, count: Int) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-
-        return VStack(alignment: .leading, spacing: 3) {
-            Text("\(day.tooltipDateLabel) · \(String(format: "%02d:00–%02d:00", hour, hour + 1))")
-                .font(.system(size: 10, weight: .medium, design: .monospaced))
-                .foregroundStyle(SonicTheme.textSecondary)
-
-            HStack(spacing: 6) {
-                RoundedRectangle(cornerRadius: 2, style: .continuous)
-                    .fill(TrendHeatmapView.color(for: count, maxCount: maxCount))
-                    .frame(width: 7, height: 7)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 2, style: .continuous)
-                            .stroke(Self.swatchBorderColor, lineWidth: 0.5)
-                    )
-
-                if count > 0 {
-                    Text("\(count) 次播放")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(SonicTheme.textPrimary)
-                } else {
-                    Text("无播放记录")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(SonicTheme.textSecondary)
-                }
-
-                if day.totalCount > 0 {
-                    Text("· 当日共 \(day.totalCount) 次")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(SonicTheme.textSecondary)
-                }
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background {
-            shape
-                .fill(Self.tooltipBackgroundColor)
-                .shadow(color: Color.black.opacity(0.16), radius: 8, x: 0, y: 4)
-        }
-        .overlay {
-            shape
-                .stroke(Self.tooltipBorderColor, lineWidth: 1)
-        }
+        HeatmapTooltipCard(
+            titleLine: "\(day.tooltipDateLabel) · \(String(format: "%02d:00–%02d:00", hour, hour + 1))",
+            swatchColor: TrendHeatmapView.color(for: count, maxCount: maxCount),
+            count: count,
+            totalSuffix: day.totalCount > 0 ? "· 当日共 \(day.totalCount) 次" : nil,
+            backgroundColor: Self.tooltipBackgroundColor,
+            borderColor: Self.tooltipBorderColor,
+            swatchBorderColor: Self.swatchBorderColor
+        )
     }
 
     private func gapTooltipCard(gap: TrendHeatmapView.CollapsedGap) -> some View {
@@ -3001,11 +3050,17 @@ struct RecentPlaysSection: View, Equatable {
     let artworkURLs: [Int64: String]
     let totalPlaysCount: Int64?
     let accentKey: HomeHotAccentKey?
+    var isEditorialStyle: Bool = false
+    var maxEditorialItems: Int = 4
+    var compactTrailingTimestamp: Bool = false
     let onTrackTap: (Track) -> Void
 
     static func == (lhs: RecentPlaysSection, rhs: RecentPlaysSection) -> Bool {
         lhs.totalPlaysCount == rhs.totalPlaysCount &&
         lhs.accentKey == rhs.accentKey &&
+        lhs.isEditorialStyle == rhs.isEditorialStyle &&
+        lhs.maxEditorialItems == rhs.maxEditorialItems &&
+        lhs.compactTrailingTimestamp == rhs.compactTrailingTimestamp &&
         lhs.artworkURLs == rhs.artworkURLs &&
         lhs.items.count == rhs.items.count &&
         zip(lhs.items, rhs.items).allSatisfy {
@@ -3018,41 +3073,178 @@ struct RecentPlaysSection: View, Equatable {
     }
 
     var body: some View {
-        GlassPanel(cornerRadius: 20, padding: 18) {
-            VStack(alignment: .leading, spacing: 14) {
-                HotModuleSectionHeader(
-                    title: "最近播放",
-                    subtitle: "按时间倒序展示最近 10 次播放记录，优先突出封面和曲目信息。",
-                    metricTag: totalPlaysCount.map { "总：\(compactCount($0))" },
-                    accentKey: accentKey
-                )
+        if isEditorialStyle {
+            editorialBody
+        } else {
+            GlassPanel(cornerRadius: 20, padding: 18) {
+                VStack(alignment: .leading, spacing: 14) {
+                    HotModuleSectionHeader(
+                        title: "最近播放",
+                        subtitle: "按时间倒序展示最近 10 次播放记录，优先突出封面和曲目信息。",
+                        metricTag: totalPlaysCount.map { "总：\(compactCount($0))" },
+                        accentKey: accentKey
+                    )
 
-                if items.isEmpty {
-                    HotModuleEmptyState(
-                        title: "还没有最近播放",
-                        message: "等播放记录同步进来，这里会变成一条更轻的播放流。"
-                    )
-                } else {
-                    VStack(spacing: 0) {
-                        ForEach(Array(items.prefix(10).enumerated()), id: \.element.id) { index, item in
-                            recentPlayRow(
-                                item: item,
-                                rank: index + 1,
-                                isLast: index == min(items.count, 10) - 1
-                            )
+                    if items.isEmpty {
+                        HotModuleEmptyState(
+                            title: "还没有最近播放",
+                            message: "等播放记录同步进来，这里会变成一条更轻的播放流。"
+                        )
+                    } else {
+                        VStack(spacing: 0) {
+                            ForEach(Array(items.prefix(10).enumerated()), id: \.element.id) { index, item in
+                                recentPlayRow(
+                                    item: item,
+                                    rank: index + 1,
+                                    isLast: index == min(items.count, 10) - 1
+                                )
+                            }
                         }
+                        .background(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .fill(SonicTheme.dynamicColor(light: .sonicWhite(1, alpha: 0.55), dark: .sonicWhite(1, alpha: 0.04)))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .stroke(SonicTheme.glassBorder, lineWidth: 1)
+                        )
                     }
-                    .background(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(SonicTheme.dynamicColor(light: .sonicWhite(1, alpha: 0.55), dark: .sonicWhite(1, alpha: 0.04)))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .stroke(SonicTheme.glassBorder, lineWidth: 1)
-                    )
                 }
             }
         }
+    }
+
+    private var editorialBody: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 8) {
+                HStack(spacing: 6) {
+                    if !compactTrailingTimestamp {
+                        Image(systemName: "clock")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(SonicTheme.amberAccent)
+                    }
+                    Text(compactTrailingTimestamp ? "近期足迹" : "近期聆听足迹")
+                        .font(.system(size: compactTrailingTimestamp ? 15 : 13.5, weight: .semibold))
+                        .foregroundStyle(SonicTheme.textPrimary)
+                }
+
+                Spacer()
+            }
+
+            if items.isEmpty {
+                Text("播放记录同步后，这里会按时间轴记录你的每一次聆听足迹。")
+                    .font(SonicTypography.listSecondary())
+                    .foregroundStyle(SonicTheme.textSecondary)
+                    .padding(.vertical, 12)
+            } else {
+                LazyVStack(spacing: 0) {
+                    let visible = Array(items.prefix(maxEditorialItems))
+                    ForEach(Array(visible.enumerated()), id: \.element.id) { index, item in
+                        editorialTimelineRow(item: item, isFirst: index == 0, isLast: index == visible.count - 1)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    private func editorialTimelineRow(item: RecentPlayRecord, isFirst: Bool, isLast: Bool) -> some View {
+        Button {
+            onTrackTap(item.bridgeTrack)
+        } label: {
+            if compactTrailingTimestamp {
+                HStack(alignment: .center, spacing: 12) {
+                    RecentPlayArtworkView(
+                        item: item,
+                        artworkURL: artworkURLs[item.id],
+                        size: 40,
+                        cornerRadius: 8
+                    )
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.track)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(SonicTheme.textPrimary)
+                            .lineLimit(1)
+
+                        Text(item.artist)
+                            .font(.system(size: 12, weight: .regular))
+                            .foregroundStyle(SonicTheme.textSecondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 8)
+
+                    Text(formatEditorialPlayTime(item.playTime))
+                        .font(.system(size: 11.5, weight: isFirst ? .medium : .regular))
+                        .monospacedDigit()
+                        .foregroundStyle(isFirst ? SonicTheme.amberAccent : SonicTheme.textSecondary)
+                        .lineLimit(1)
+                }
+                .padding(.vertical, 9)
+                .contentShape(Rectangle())
+            } else {
+                HStack(alignment: .center, spacing: 12) {
+                    Text(formatEditorialPlayTime(item.playTime))
+                        .font(.system(size: 11.5, weight: isFirst ? .medium : .regular))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                        .foregroundStyle(isFirst ? SonicTheme.amberAccent : SonicTheme.textSecondary)
+                        .frame(width: 72, alignment: .trailing)
+
+                    GeometryReader { proxy in
+                        let midX = proxy.size.width * 0.5
+                        let midY = proxy.size.height * 0.5
+                        ZStack {
+                            if !isFirst {
+                                Path { path in
+                                    path.move(to: CGPoint(x: midX, y: 0))
+                                    path.addLine(to: CGPoint(x: midX, y: midY))
+                                }
+                                .stroke(Color.primary.opacity(0.14), lineWidth: 1)
+                            }
+                            if !isLast {
+                                Path { path in
+                                    path.move(to: CGPoint(x: midX, y: midY))
+                                    path.addLine(to: CGPoint(x: midX, y: proxy.size.height))
+                                }
+                                .stroke(Color.primary.opacity(0.14), lineWidth: 1)
+                            }
+                            Circle()
+                                .fill(isFirst ? SonicTheme.amberAccent : SonicTheme.textSecondary.opacity(0.45))
+                                .frame(width: 6, height: 6)
+                                .position(x: midX, y: midY)
+                        }
+                    }
+                    .frame(width: 12)
+
+                    RecentPlayArtworkView(
+                        item: item,
+                        artworkURL: artworkURLs[item.id],
+                        size: 36,
+                        cornerRadius: 7
+                    )
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.track)
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(SonicTheme.textPrimary)
+                            .lineLimit(1)
+
+                        Text("\(item.artist) · \(item.displayAlbum)")
+                            .font(.system(size: 11.5, weight: .regular))
+                            .foregroundStyle(SonicTheme.textSecondary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 4)
+                }
+                .padding(.vertical, 11)
+                .contentShape(Rectangle())
+            }
+        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder
@@ -3118,6 +3310,25 @@ struct RecentPlaysSection: View, Equatable {
         }
     }
 
+    private func formatEditorialPlayTime(_ timeString: String) -> String {
+        guard let date = Self.parsedDate(from: timeString) else {
+            return timeString
+        }
+        let interval = Date().timeIntervalSince(date)
+        switch interval {
+        case ..<60:
+            return "刚刚"
+        case ..<3600:
+            return "\(max(1, Int(interval / 60))) 分钟前"
+        case ..<86400:
+            return "\(max(1, Int(interval / 3600))) 小时前"
+        case ..<604800:
+            return "\(max(1, Int(interval / 86400))) 天前"
+        default:
+            return Self.editorialTimeDisplayFormatter.string(from: date)
+        }
+    }
+
     private func formatRecentPlayTime(_ timeString: String) -> String {
         guard let date = Self.parsedDate(from: timeString) else {
             return timeString
@@ -3133,7 +3344,7 @@ struct RecentPlaysSection: View, Equatable {
         case ..<604800:
             return "\(max(1, Int(interval / 86400)))d前"
         default:
-            return Self.playTimeDisplayFormatter.string(from: date)
+            return Self.editorialTimeDisplayFormatter.string(from: date)
         }
     }
 
@@ -3141,7 +3352,7 @@ struct RecentPlaysSection: View, Equatable {
         if let cached = parsedDateCache[timeString] {
             return cached
         }
-        guard let date = isoFormatter.date(from: timeString) else {
+        guard let date = isoFormatter.date(from: timeString) ?? sqlDateTimeFormatter.date(from: timeString) else {
             return nil
         }
         if parsedDateCache.count >= 256 {
@@ -3156,6 +3367,20 @@ struct RecentPlaysSection: View, Equatable {
     private static let isoFormatter: ISO8601DateFormatter = {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
+        return formatter
+    }()
+
+    private static let sqlDateTimeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return formatter
+    }()
+
+    private static let editorialTimeDisplayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "MM/dd HH:mm"
         return formatter
     }()
 
@@ -3192,5 +3417,610 @@ private func compactCount(_ value: Int64) -> String {
         return String(format: "%.1fk", Double(value) / 1_000)
     default:
         return "\(value)"
+    }
+}
+
+/// 抽象复用的热力图 Hover 悬浮提示气泡（供首屏声景脉冲矩阵与 90 天详表共用）
+struct HeatmapTooltipCard: View {
+    let titleLine: String
+    let swatchColor: Color
+    let count: Int
+    let totalSuffix: String?
+    let backgroundColor: Color
+    let borderColor: Color
+    let swatchBorderColor: Color
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+
+        VStack(alignment: .leading, spacing: 3) {
+            Text(titleLine)
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .foregroundStyle(SonicTheme.textSecondary)
+
+            HStack(spacing: 6) {
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(swatchColor)
+                    .frame(width: 7, height: 7)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .stroke(swatchBorderColor, lineWidth: 0.5)
+                    )
+
+                if count > 0 {
+                    Text("\(count) 次播放")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(SonicTheme.textPrimary)
+                } else {
+                    Text("无播放记录")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(SonicTheme.textSecondary)
+                }
+
+                if let totalSuffix, !totalSuffix.isEmpty {
+                    Text(totalSuffix)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(SonicTheme.textSecondary)
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background {
+            shape
+                .fill(backgroundColor)
+                .shadow(color: Color.black.opacity(0.16), radius: 8, x: 0, y: 4)
+        }
+        .overlay {
+            shape
+                .stroke(borderColor, lineWidth: 1)
+        }
+    }
+}
+
+struct PulseCellCoordinate: Equatable {
+    let row: Int
+    let col: Int
+}
+
+/// 个人声音志右栏面板：X 轴日期 × Y 轴全天 4 个 6 小时时段密度脉冲矩阵 + Hover 气泡 + 单色暖金品味圆环
+struct SonicJournalPulsePanel: View, Equatable {
+    let rangeDays: Int
+    let points: [TrendPoint]
+    let hourlyData: [HourlyData]
+    let genres: [HomeHotGenrePresentationItem]
+    var sources: [HomeHotSourcePresentationItem] = []
+    var availableWidth: CGFloat = 460
+    var previewHoveredCell: PulseCellCoordinate? = nil
+    var onSelectGenre: ((HomeHotGenrePresentationItem) -> Void)? = nil
+    var onOpenDetailMode: ((ListeningProfileDetailMode) -> Void)? = nil
+    var onOpenTrendDetail: (() -> Void)? = nil
+
+    @State private var hoveredCell: PulseCellCoordinate?
+
+    static func == (lhs: SonicJournalPulsePanel, rhs: SonicJournalPulsePanel) -> Bool {
+        lhs.rangeDays == rhs.rangeDays &&
+        lhs.points == rhs.points &&
+        lhs.hourlyData == rhs.hourlyData &&
+        lhs.genres == rhs.genres &&
+        lhs.sources == rhs.sources &&
+        abs(lhs.availableWidth - rhs.availableWidth) < 1 &&
+        lhs.previewHoveredCell == rhs.previewHoveredCell
+    }
+
+    private var columnsCount: Int {
+        let gridBudget = max(availableWidth - 28, 200)
+        let maxColsByWidth = max(7, min(30, Int((gridBudget + 4) / 19)))
+        if rangeDays <= 7 {
+            return 7
+        }
+        if rangeDays <= 31 {
+            return min(rangeDays, maxColsByWidth)
+        }
+        return min(max(18, maxColsByWidth), 30)
+    }
+
+    private let rowsCount = 4
+    private static let rowStartLabels = ["00", "06", "12", "18"]
+    private static let rowRangeLabels = ["00:00–06:00", "06:00–12:00", "12:00–18:00", "18:00–24:00"]
+
+    private struct PulseColumnBucket {
+        let startDateLabel: String
+        let endDateLabel: String
+        let columnTotal: Int
+        var counts: [Int]
+        var levels: [Int]
+
+        var dateRangeDisplay: String {
+            if startDateLabel == endDateLabel {
+                return startDateLabel
+            }
+            return "\(startDateLabel)–\(endDateLabel)"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            pulseMatrixSection
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier(UIAccessibilityID.homeTrendSection)
+
+            genreRingSection
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier(UIAccessibilityID.homeProfileCard)
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    private var pulseMatrixSection: some View {
+        let cols = columnsCount
+        let buckets = aggregatedBuckets(columnsCount: cols)
+        let activeHover = previewHoveredCell ?? hoveredCell
+        let maxGridWidth: CGFloat = rangeDays <= 7
+            ? 196
+            : min(max(availableWidth, 340), 580)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(rangeDays >= 365 ? "年度声景脉冲" : "\(rangeDays) 天声景脉冲")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(SonicTheme.textSecondary)
+
+                Spacer()
+
+                if let onOpenTrendDetail {
+                    Button(action: onOpenTrendDetail) {
+                        HStack(spacing: 3) {
+                            Text("详图")
+                            Image(systemName: "arrow.up.right")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(SonicTheme.amberAccent)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .center, spacing: 8) {
+                    // Y 轴：4 个 6 小时时段密度标签
+                    VStack(spacing: 4) {
+                        ForEach(0..<rowsCount, id: \.self) { row in
+                            let isRowHighlighted = activeHover?.row == row
+                            Text(Self.rowStartLabels[row])
+                                .font(.system(size: 10, weight: isRowHighlighted ? .semibold : .regular, design: .monospaced))
+                                .foregroundStyle(isRowHighlighted ? SonicTheme.amberAccent : SonicTheme.textSecondary.opacity(0.75))
+                                .frame(width: 18, alignment: .leading)
+                                .frame(maxHeight: .infinity)
+                        }
+                    }
+
+                    // 密度矩阵网格
+                    Grid(horizontalSpacing: 4, verticalSpacing: 4) {
+                        ForEach(0..<rowsCount, id: \.self) { row in
+                            GridRow {
+                                ForEach(0..<cols, id: \.self) { col in
+                                    let bucket = buckets[col]
+                                    let level = bucket.levels[row]
+                                    let coord = PulseCellCoordinate(row: row, col: col)
+                                    let isHovered = activeHover == coord
+                                    let isAxisMatch = activeHover != nil && (activeHover?.row == row || activeHover?.col == col)
+
+                                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                                        .fill(Self.cellColor(level: level))
+                                        .aspectRatio(1, contentMode: .fit)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                                                .fill(isAxisMatch && !isHovered ? SonicTheme.amberAccent.opacity(0.10) : Color.clear)
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                                                .stroke(isHovered ? Self.hoverBorderColor : Color.clear, lineWidth: 1.5)
+                                        )
+                                        .contentShape(Rectangle())
+                                        .onHover { hovering in
+                                            if hovering {
+                                                hoveredCell = coord
+                                            } else if hoveredCell == coord {
+                                                hoveredCell = nil
+                                            }
+                                        }
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .overlay(alignment: .top) {
+                    if let activeHover,
+                       (0..<rowsCount).contains(activeHover.row),
+                       (0..<buckets.count).contains(activeHover.col) {
+                        let bucket = buckets[activeHover.col]
+                        let count = bucket.counts[activeHover.row]
+                        let level = bucket.levels[activeHover.row]
+                        let unitLabel = bucket.startDateLabel == bucket.endDateLabel ? "当日" : "该段"
+                        HeatmapTooltipCard(
+                            titleLine: "\(bucket.dateRangeDisplay) · \(Self.rowRangeLabels[activeHover.row])",
+                            swatchColor: Self.cellColor(level: level),
+                            count: count,
+                            totalSuffix: bucket.columnTotal > 0 ? "· \(unitLabel)共 \(bucket.columnTotal) 次" : nil,
+                            backgroundColor: Self.tooltipBackgroundColor,
+                            borderColor: Self.tooltipBorderColor,
+                            swatchBorderColor: Self.swatchBorderColor
+                        )
+                        .fixedSize()
+                        .offset(y: -48)
+                        .allowsHitTesting(false)
+                    }
+                }
+
+                // X 轴：真实日期跨度刻度
+                HStack {
+                    Text(buckets.first?.startDateLabel ?? "--")
+                    Spacer()
+                    if buckets.count >= 5 {
+                        Text(buckets[buckets.count / 2].startDateLabel)
+                        Spacer()
+                    }
+                    Text(buckets.last?.endDateLabel ?? "--")
+                }
+                .font(.system(size: 10, weight: .regular, design: .monospaced))
+                .foregroundStyle(SonicTheme.textSecondary.opacity(0.75))
+                .padding(.leading, 26)
+            }
+            .frame(maxWidth: maxGridWidth, alignment: .leading)
+        }
+    }
+
+    private var genreRingSection: some View {
+        let topGenres = Array(genres.prefix(4))
+        let topSources = Array(sources.prefix(4))
+        let showsDualRings = availableWidth >= 420 && !topSources.isEmpty
+
+        return Group {
+            if showsDualRings {
+                HStack(alignment: .center, spacing: 20) {
+                    genreBreakdownBlock(topGenres)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.08))
+                        .frame(width: 1, height: 56)
+
+                    sourceBreakdownBlock(topSources)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                genreBreakdownBlock(topGenres)
+            }
+        }
+        .padding(.top, 4)
+    }
+
+    private func genreBreakdownBlock(_ topGenres: [HomeHotGenrePresentationItem]) -> some View {
+        let totalCount = max(topGenres.reduce(0) { $0 + max($1.count, 0) }, 1)
+
+        return HStack(alignment: .center, spacing: 14) {
+            Button {
+                onOpenDetailMode?(.genre)
+            } label: {
+                AmberMonochromeDonutRing(counts: topGenres.map(\.count), totalCount: totalCount)
+                    .frame(width: 72, height: 72)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+
+            if topGenres.isEmpty {
+                Text("完成流派梳理后，这里会呈现你的声音风味权重。")
+                    .font(SonicTypography.listSecondary())
+                    .foregroundStyle(SonicTheme.textSecondary)
+            } else {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(topGenres.enumerated()), id: \.element.id) { index, item in
+                        let percentage = Int((Double(max(item.count, 0)) / Double(totalCount) * 100).rounded())
+                        Button {
+                            if let onSelectGenre {
+                                onSelectGenre(item)
+                            } else {
+                                onOpenDetailMode?(.genre)
+                            }
+                        } label: {
+                            ringLegendRow(
+                                color: Self.amberRingShades[min(index, Self.amberRingShades.count - 1)],
+                                title: item.title,
+                                percentage: percentage
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+    }
+
+    private func sourceBreakdownBlock(_ topSources: [HomeHotSourcePresentationItem]) -> some View {
+        let totalCount = max(topSources.reduce(0) { $0 + max($1.count, 0) }, 1)
+
+        return HStack(alignment: .center, spacing: 14) {
+            Button {
+                onOpenDetailMode?(.source)
+            } label: {
+                AmberMonochromeDonutRing(counts: topSources.map(\.count), totalCount: totalCount)
+                    .frame(width: 72, height: 72)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(topSources.enumerated()), id: \.element.id) { index, item in
+                    let percentage = Int((Double(max(item.count, 0)) / Double(totalCount) * 100).rounded())
+                    Button {
+                        onOpenDetailMode?(.source)
+                    } label: {
+                        ringLegendRow(
+                            color: Self.amberRingShades[min(index, Self.amberRingShades.count - 1)],
+                            title: item.title,
+                            percentage: percentage
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func ringLegendRow(color: Color, title: String, percentage: Int) -> some View {
+        HStack(spacing: 7) {
+            Circle()
+                .fill(color)
+                .frame(width: 6, height: 6)
+
+            Text(title)
+                .font(.system(size: 12, weight: .regular))
+                .foregroundStyle(SonicTheme.textSecondary)
+                .lineLimit(1)
+
+            Text("\(percentage)%")
+                .font(.system(size: 12, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(SonicTheme.textPrimary.opacity(0.88))
+        }
+        .contentShape(Rectangle())
+    }
+
+    private func aggregatedBuckets(columnsCount: Int) -> [PulseColumnBucket] {
+        var bucketCounts = Array(
+            repeating: Array(repeating: 0, count: rowsCount),
+            count: columnsCount
+        )
+        var bucketStartDates = Array<String?>(repeating: nil, count: columnsCount)
+        var bucketEndDates = Array<String?>(repeating: nil, count: columnsCount)
+
+        if !hourlyData.isEmpty {
+            // 按最新日期在左、越往右越早排列，与详图 X 轴方向一致
+            let sorted = hourlyData.sorted { $0.date > $1.date }
+            let totalDays = sorted.count
+            for (dayIndex, entry) in sorted.enumerated() {
+                let col: Int
+                if totalDays >= columnsCount {
+                    col = min(columnsCount - 1, dayIndex * columnsCount / totalDays)
+                } else {
+                    col = min(columnsCount - 1, dayIndex)
+                }
+                let shortDate = Self.shortMonthDay(entry.date)
+                if bucketStartDates[col] == nil {
+                    bucketStartDates[col] = shortDate
+                }
+                bucketEndDates[col] = shortDate
+                for hour in 0..<24 {
+                    let row = min(rowsCount - 1, hour / 6)
+                    bucketCounts[col][row] += max(0, entry.countForHour(hour))
+                }
+            }
+        } else if !points.isEmpty {
+            let sorted = points.sorted { $0.date > $1.date }
+            let totalDays = sorted.count
+            for (dayIndex, point) in sorted.enumerated() {
+                let col = totalDays >= columnsCount
+                    ? min(columnsCount - 1, dayIndex * columnsCount / totalDays)
+                    : min(columnsCount - 1, dayIndex)
+                let shortDate = Self.shortMonthDay(point.date)
+                if bucketStartDates[col] == nil {
+                    bucketStartDates[col] = shortDate
+                }
+                bucketEndDates[col] = shortDate
+                let count = max(0, point.count)
+                let weights = [0.22, 0.14, 0.26, 0.38]
+                for row in 0..<rowsCount {
+                    bucketCounts[col][row] += Int((Double(count) * weights[row]).rounded())
+                }
+            }
+        }
+
+        let peak = bucketCounts.flatMap { $0 }.max() ?? 0
+        return (0..<columnsCount).map { col in
+            let rowCounts = bucketCounts[col]
+            let rowLevels: [Int] = rowCounts.map { value in
+                guard peak > 0, value > 0 else { return 0 }
+                let ratio = Double(value) / Double(peak)
+                switch ratio {
+                case 0.72...:
+                    return 4
+                case 0.45...:
+                    return 3
+                case 0.22...:
+                    return 2
+                default:
+                    return 1
+                }
+            }
+            let startLabel = bucketStartDates[col] ?? "--"
+            let endLabel = bucketEndDates[col] ?? startLabel
+            return PulseColumnBucket(
+                startDateLabel: startLabel,
+                endDateLabel: endLabel,
+                columnTotal: rowCounts.reduce(0, +),
+                counts: rowCounts,
+                levels: rowLevels
+            )
+        }
+    }
+
+    private static func shortMonthDay(_ raw: String) -> String {
+        let parts = raw.split(separator: "-")
+        if parts.count == 3 {
+            return "\(parts[1])/\(parts[2])"
+        }
+        return raw
+    }
+
+    private static let hoverBorderColor = SonicTheme.dynamicColor(
+        light: .sonicRGBA(0.58, 0.36, 0.08, 0.95),
+        dark: .sonicRGBA(1.0, 0.88, 0.62, 0.95)
+    )
+
+    private static let swatchBorderColor = SonicTheme.dynamicColor(
+        light: .sonicRGBA(0.60, 0.42, 0.16, 0.25),
+        dark: .sonicRGBA(1.0, 0.90, 0.70, 0.25)
+    )
+
+    private static let tooltipBackgroundColor = SonicTheme.dynamicColor(
+        light: .sonicRGBA(1.0, 0.99, 0.96, 0.97),
+        dark: .sonicRGBA(0.14, 0.12, 0.10, 0.96)
+    )
+
+    private static let tooltipBorderColor = SonicTheme.dynamicColor(
+        light: .sonicRGBA(0.76, 0.56, 0.22, 0.22),
+        dark: .sonicRGBA(0.88, 0.70, 0.34, 0.26)
+    )
+
+    static func cellColor(level: Int) -> Color {
+        switch level {
+        case 4:
+            return SonicTheme.dynamicColor(
+                light: .sonicRGBA(0.72, 0.49, 0.12, 1),
+                dark: .sonicRGBA(0.94, 0.70, 0.28, 1)
+            )
+        case 3:
+            return SonicTheme.dynamicColor(
+                light: .sonicRGBA(0.80, 0.57, 0.20, 0.85),
+                dark: .sonicRGBA(0.73, 0.51, 0.18, 0.92)
+            )
+        case 2:
+            return SonicTheme.dynamicColor(
+                light: .sonicRGBA(0.85, 0.68, 0.38, 0.65),
+                dark: .sonicRGBA(0.46, 0.33, 0.14, 0.90)
+            )
+        case 1:
+            return SonicTheme.dynamicColor(
+                light: .sonicRGBA(0.89, 0.80, 0.63, 0.55),
+                dark: .sonicRGBA(0.24, 0.19, 0.12, 0.95)
+            )
+        default:
+            return SonicTheme.dynamicColor(
+                light: .sonicRGBA(0.90, 0.88, 0.84, 0.75),
+                dark: .sonicRGBA(0.13, 0.12, 0.11, 0.96)
+            )
+        }
+    }
+
+    static let amberRingShades: [Color] = [
+        SonicTheme.dynamicColor(light: .sonicRGBA(0.72, 0.49, 0.12, 1), dark: .sonicRGBA(0.88, 0.64, 0.24, 1)),
+        SonicTheme.dynamicColor(light: .sonicRGBA(0.82, 0.60, 0.22, 1), dark: .sonicRGBA(0.71, 0.49, 0.16, 1)),
+        SonicTheme.dynamicColor(light: .sonicRGBA(0.86, 0.70, 0.38, 1), dark: .sonicRGBA(0.47, 0.33, 0.13, 1)),
+        SonicTheme.dynamicColor(light: .sonicRGBA(0.89, 0.81, 0.63, 1), dark: .sonicRGBA(0.27, 0.21, 0.11, 1))
+    ]
+}
+
+struct AmberMonochromeDonutRing: View {
+    let counts: [Int]
+    let totalCount: Int
+    var lineWidth: CGFloat = 11
+
+    var body: some View {
+        ZStack {
+            if counts.isEmpty {
+                Circle()
+                    .stroke(Color.primary.opacity(0.08), lineWidth: lineWidth)
+            } else {
+                let slices = normalizedSlices()
+                ForEach(Array(slices.enumerated()), id: \.offset) { index, slice in
+                    Circle()
+                        .trim(from: slice.start, to: slice.end)
+                        .stroke(
+                            SonicJournalPulsePanel.amberRingShades[min(index, SonicJournalPulsePanel.amberRingShades.count - 1)],
+                            style: StrokeStyle(lineWidth: lineWidth, lineCap: .butt)
+                        )
+                        .rotationEffect(.degrees(-90))
+                }
+            }
+        }
+        .padding(lineWidth * 0.55)
+    }
+
+    private func normalizedSlices() -> [(start: CGFloat, end: CGFloat)] {
+        let gap: CGFloat = counts.count > 1 ? 0.012 : 0
+        var cursor: CGFloat = 0
+        return counts.map { rawCount in
+            let weight = max(CGFloat(max(rawCount, 0)) / CGFloat(max(totalCount, 1)), 0.03)
+            let start = cursor + gap * 0.5
+            let end = max(start + 0.01, cursor + weight - gap * 0.5)
+            cursor += weight
+            return (start: min(start, 1), end: min(end, 1))
+        }
+    }
+}
+
+struct TrendDetailModalSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let rangeDays: Int
+    let points: [TrendPoint]
+    let hourlyData: [HourlyData]
+
+    private var modalTitle: String {
+        rangeDays >= 365 ? "年度声景脉冲详图" : "\(rangeDays) 天声景脉冲详图"
+    }
+
+    private var sectionTitle: String {
+        rangeDays >= 365 ? "年度声景脉冲详情" : "\(rangeDays) 天声景脉冲详情"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(alignment: .center) {
+                Text(modalTitle)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(SonicTheme.textPrimary)
+
+                Spacer()
+
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 18))
+                        .foregroundStyle(SonicTheme.textSecondary)
+                }
+                .buttonStyle(.plain)
+            }
+
+            ScrollView {
+                DashboardTrendSection(
+                    points: points,
+                    hourlyData: hourlyData,
+                    title: sectionTitle,
+                    subtitle: "按日期展开 24 小时播放分布，完整呈现活跃时段。",
+                    heatmapLayout: .fixedWidthScrollable(cellWidth: 8),
+                    axisLabelStyle: .dayStride(step: rangeDays >= 365 ? 10 : 3, rotationDegrees: 42),
+                    useEditorialShell: true
+                )
+                .equatable()
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .padding(24)
+        .frame(minWidth: 780, idealWidth: 940, minHeight: 460)
+        .background(SonicTheme.background)
     }
 }

@@ -16,9 +16,12 @@ struct GlassCardStyle: ViewModifier {
     var isSimplified: Bool = false // 新增：性能模式，用于长列表
     @Environment(\.sonicPerformanceModeEnabled) private var performanceModeEnabled
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     func body(content: Content) -> some View {
-        let simplified = isSimplified || performanceModeEnabled
+        let simplified = isSimplified || performanceModeEnabled || reduceTransparency
+        let increasedContrast = colorSchemeContrast == .increased
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
         #if os(macOS)
@@ -28,6 +31,8 @@ struct GlassCardStyle: ViewModifier {
                 MacGlassPanelBackdrop(
                     cornerRadius: cornerRadius,
                     simplified: simplified,
+                    reduceTransparency: reduceTransparency,
+                    increasedContrast: increasedContrast,
                     colorScheme: colorScheme
                 )
             }
@@ -36,7 +41,9 @@ struct GlassCardStyle: ViewModifier {
             .clipShape(shape)
             .background {
                 Group {
-                    if simplified {
+                    if reduceTransparency {
+                        shape.fill(SonicTheme.opaqueCard)
+                    } else if simplified {
                         shape.fill(SonicTheme.card)
                     } else {
                         shape.fill(.ultraThinMaterial)
@@ -51,7 +58,10 @@ struct GlassCardStyle: ViewModifier {
             }
             .overlay(
                 shape
-                    .stroke(SonicTheme.glassBorder, lineWidth: 1)
+                    .stroke(
+                        increasedContrast ? SonicTheme.highContrastBorder : SonicTheme.glassBorder,
+                        lineWidth: increasedContrast ? 1.2 : 1
+                    )
             )
         #endif
     }

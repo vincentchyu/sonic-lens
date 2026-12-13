@@ -1134,7 +1134,7 @@ func setupRouter(name string) *gin.Engine {
 		"/api/dashboard/trend", func(c *gin.Context) {
 			ctx := c.Request.Context()
 
-			// 获取时间范围参数，默认7天
+			// 获取时间范围参数，默认7天，支持 7/30/90/365
 			rangeStr := c.DefaultQuery("range", "7")
 			rangeDays := 7
 			switch rangeStr {
@@ -1142,6 +1142,8 @@ func setupRouter(name string) *gin.Engine {
 				rangeDays = 30
 			case "90":
 				rangeDays = 90
+			case "365":
+				rangeDays = 365
 			default:
 				rangeDays = 7
 			}
@@ -1195,14 +1197,18 @@ func setupRouter(name string) *gin.Engine {
 		"/api/dashboard/top-artists/plays", func(c *gin.Context) {
 			ctx := c.Request.Context()
 
-			// 获取限制参数，默认10个
+			// 获取限制参数与可选周期参数（days <= 0 表示全历史）
 			limit, _ := strconv.Atoi(c.DefaultQuery("limit", "10"))
 			if limit > 50 {
 				limit = 50 // 限制最大数量
 			}
+			days, _ := strconv.Atoi(c.DefaultQuery("days", "0"))
+			if days < 0 {
+				days = 0
+			}
 
 			// 获取按播放次数统计的热门艺术家
-			artists, err := trackService.GetTopArtistsByPlayCount(ctx, limit)
+			artists, err := trackService.GetTopArtistsByPlayCountByDays(ctx, days, limit)
 			if err != nil {
 				log.Error(ctx, "Failed to get top artists by play count", zap.Error(err))
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get top artists by play count"})
@@ -1218,14 +1224,18 @@ func setupRouter(name string) *gin.Engine {
 		"/api/dashboard/top-artists/tracks", func(c *gin.Context) {
 			ctx := c.Request.Context()
 
-			// 获取限制参数，默认10个
+			// 获取限制参数与可选周期参数（days <= 0 表示全历史）
 			limit, _ := strconv.Atoi(c.DefaultQuery("limit", "10"))
 			if limit > 50 {
 				limit = 50 // 限制最大数量
 			}
+			days, _ := strconv.Atoi(c.DefaultQuery("days", "0"))
+			if days < 0 {
+				days = 0
+			}
 
 			// 获取按曲目数统计的热门艺术家
-			artists, err := trackService.GetTopArtistsByTrackCount(ctx, limit)
+			artists, err := trackService.GetTopArtistsByTrackCountByDays(ctx, days, limit)
 			if err != nil {
 				log.Error(ctx, "Failed to get top artists by track count", zap.Error(err))
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get top artists by track count"})
@@ -1482,12 +1492,16 @@ func setupRouter(name string) *gin.Engine {
 		},
 	)
 
-	// 获取按来源统计的播放次数
+	// 获取按来源统计的播放次数（支持可选 days 周期参数，默认 0 表示全历史）
 	r.GET(
 		"/api/dashboard/play-counts-by-source", func(c *gin.Context) {
 			ctx := c.Request.Context()
+			days, _ := strconv.Atoi(c.DefaultQuery("days", "0"))
+			if days < 0 {
+				days = 0
+			}
 
-			sourceCounts, err := trackService.GetPlayCountsBySource(ctx)
+			sourceCounts, err := trackService.GetPlayCountsBySourceByDays(ctx, days)
 			if err != nil {
 				log.Error(ctx, "Failed to get play counts by source", zap.Error(err))
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get play counts by source"})
@@ -1710,7 +1724,7 @@ func setupRouter(name string) *gin.Engine {
 		"/api/dashboard/top-genres", redisCache(5*time.Minute), func(c *gin.Context) {
 			ctx := c.Request.Context()
 
-			// 获取限制参数，默认50个
+			// 获取限制参数与可选周期参数（days <= 0 表示全历史）
 			limit, _ := strconv.Atoi(c.DefaultQuery("limit", "50"))
 			if limit <= 0 {
 				limit = 50
@@ -1718,9 +1732,13 @@ func setupRouter(name string) *gin.Engine {
 			if limit > 100 {
 				limit = 100 // 限制最大数量
 			}
+			days, _ := strconv.Atoi(c.DefaultQuery("days", "0"))
+			if days < 0 {
+				days = 0
+			}
 
 			// 获取热门流派的详细信息
-			genres, err := genreService.GetTopGenresWithDetails(ctx, limit)
+			genres, err := genreService.GetTopGenresWithDetailsByDays(ctx, days, limit)
 			if err != nil {
 				log.Error(ctx, "Failed to get top genres with details", zap.Error(err))
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to get top genres with details"})

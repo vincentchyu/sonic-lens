@@ -131,10 +131,10 @@ test-bridge:
 	@bash ./soniclens-bridge/scripts/verify_ui.sh phone-tests
 
 release-local:
-	@VERSION=$(or $(VERSION),v1.0.1) bash ./scripts/release.sh --build-only
+	@VERSION=$(or $(VERSION),v1.1.0) bash ./scripts/release.sh --build-only
 
 release:
-	@VERSION=$(or $(VERSION),v1.0.1) bash ./scripts/release.sh
+	@VERSION=$(or $(VERSION),v1.1.0) bash ./scripts/release.sh
 
 clean:
 	@echo "🧹 清理 sonic-lens 构建产物与缓存..."

@@ -9,34 +9,27 @@ enum PhoneTabDestination: String, CaseIterable, Hashable {
     case sonicLens
     case unreported
 
-    var title: String {
+    private var metaDestination: SonicNavigationMeta.Destination {
         switch self {
         case .home:
-            return "主页"
+            return .home
         case .albums:
-            return "专辑"
+            return .albums
         case .tracks:
-            return "曲目"
+            return .tracks
         case .sonicLens:
-            return "音眸"
+            return .sonicLens
         case .unreported:
-            return "未上报"
+            return .unreported
         }
     }
 
+    var title: String {
+        SonicNavigationMeta.title(for: metaDestination)
+    }
+
     var systemImage: String {
-        switch self {
-        case .home:
-            return "house"
-        case .albums:
-            return "square.stack.3d.up"
-        case .tracks:
-            return "music.note.list"
-        case .sonicLens:
-            return "sparkles.rectangle.stack"
-        case .unreported:
-            return "clock.badge.exclamationmark"
-        }
+        SonicNavigationMeta.tabBarSymbol(for: metaDestination)
     }
 }
 
@@ -88,6 +81,7 @@ struct PhoneAppLayoutView: View {
                             }
                     }
                 }
+                .tint(SonicTheme.amberAccent)
                 .environment(\.sonicPerformanceModeEnabled, performanceModeEnabled)
 
                 // 临时隐藏 iPhone 底部播放条，保留 fullScreenCover 播放页能力。
@@ -193,19 +187,8 @@ struct PhoneAppLayoutView: View {
             content()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(AppBackground())
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Text(destination.title)
-                            .font(.headline.weight(.semibold))
-                    }
-                }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if playbackStore.hasActiveNowPlaying {
-                Color.clear
-                    .frame(height: PlaybackBarView.compactHeight + 8)
-                    .allowsHitTesting(false)
-            }
+                .navigationTitle(destination.title)
+                .navigationBarTitleDisplayMode(.inline)
         }
         .tabItem {
             Label(destination.title, systemImage: destination.systemImage)
@@ -256,22 +239,16 @@ private struct PhoneAlbumLibraryTab: View {
     @Binding var routedAlbum: AlbumDetailRoute?
 
     var body: some View {
-        VStack(spacing: 0) {
-            PhoneInlineSearchBar(text: $searchText, prompt: "搜索专辑")
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, 6)
-
-            AlbumGridView(
-                viewModel: viewModel,
-                sort: sort,
-                query: committedQuery,
-                artworkBaseURL: store.currentServer?.artworkBaseURL,
-                statusSummary: LibraryStatusSummary.album(sort: sort),
-                prefersCompactLayout: true
-            )
-            .scrollDismissesKeyboard(.immediately)
-        }
+        AlbumGridView(
+            viewModel: viewModel,
+            sort: sort,
+            query: committedQuery,
+            artworkBaseURL: store.currentServer?.artworkBaseURL,
+            statusSummary: LibraryStatusSummary.album(sort: sort),
+            prefersCompactLayout: true
+        )
+        .scrollDismissesKeyboard(.immediately)
+        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "搜索专辑")
         .toolbar {
             UnifiedLibraryToolbarGroup(performanceModeEnabled: $performanceModeEnabled) {
                 LibrarySortMenu(title: "排序", selection: $sort, options: LibrarySort.albumOptions)
@@ -317,21 +294,15 @@ private struct PhoneTrackLibraryTab: View {
     @Binding var routedTrack: TrackDetailRoute?
 
     var body: some View {
-        VStack(spacing: 0) {
-            PhoneInlineSearchBar(text: $searchText, prompt: "搜索曲目")
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, 6)
-
-            TrackListView(
-                viewModel: viewModel,
-                sort: sort,
-                filter: filter,
-                query: committedQuery,
-                showsInlineControls: false
-            )
-            .scrollDismissesKeyboard(.immediately)
-        }
+        TrackListView(
+            viewModel: viewModel,
+            sort: sort,
+            filter: filter,
+            query: committedQuery,
+            showsInlineControls: false
+        )
+        .scrollDismissesKeyboard(.immediately)
+        .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "搜索曲目")
         .toolbar {
             UnifiedLibraryToolbarGroup(performanceModeEnabled: $performanceModeEnabled) {
                 LibrarySortMenu(title: "排序", selection: $sort, options: LibrarySort.trackOptions)
@@ -363,44 +334,6 @@ private struct PhoneTrackLibraryTab: View {
             guard committedQuery != pendingText else { return }
             committedQuery = pendingText
         }
-    }
-}
-
-private struct PhoneInlineSearchBar: View {
-    @Binding var text: String
-    let prompt: String
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(SonicTheme.textSecondary)
-
-            TextField(prompt, text: $text)
-                .textFieldStyle(.plain)
-                .autocorrectionDisabled(true)
-
-            if !text.isEmpty {
-                Button {
-                    text = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.subheadline)
-                        .foregroundStyle(SonicTheme.textSecondary)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(SonicTheme.card.opacity(0.92))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(SonicTheme.glassBorder, lineWidth: 1)
-        )
     }
 }
 #endif

@@ -19,7 +19,7 @@ const (
 	defaultDashboardStatRefreshMinutes  = 10
 	defaultDashboardHeavyRefreshMinutes = 60
 	defaultDashboardTopN                = 10
-	defaultDashboardTrendDays           = 180
+	defaultDashboardTrendDays           = 365
 )
 
 var dashboardAlbumPeriods = []int{7, 30, 90, 365}
@@ -161,12 +161,15 @@ func GetDashboardStatRuntimeConfig() DashboardStatRuntimeConfig {
 	if runtimeCfg.TopN = cfg.TopN; runtimeCfg.TopN <= 0 {
 		runtimeCfg.TopN = defaultDashboardTopN
 	}
-	if runtimeCfg.TrendDays = cfg.TrendDays; runtimeCfg.TrendDays <= 0 {
+	if runtimeCfg.TrendDays = cfg.TrendDays; runtimeCfg.TrendDays < defaultDashboardTrendDays {
 		runtimeCfg.TrendDays = defaultDashboardTrendDays
 	}
 	if runtimeCfg.HourlyTrendDays = cfg.HourlyTrendDays; runtimeCfg.HourlyTrendDays <= 0 {
 		// 未显式配置时，小时趋势窗口与日趋势窗口保持一致，避免口径不一致。
 		runtimeCfg.HourlyTrendDays = runtimeCfg.TrendDays
+	}
+	if runtimeCfg.HourlyTrendDays < defaultDashboardTrendDays {
+		runtimeCfg.HourlyTrendDays = defaultDashboardTrendDays
 	}
 	if runtimeCfg.HourlyTrendDays > runtimeCfg.TrendDays {
 		runtimeCfg.HourlyTrendDays = runtimeCfg.TrendDays
@@ -295,7 +298,7 @@ func refreshDashboardStatsLightOnly(ctx context.Context, topN int) error {
 }
 
 func refreshDashboardStatsHeavyWithOptions(ctx context.Context, topN, trendDays, hourlyTrendDays int) error {
-	periods := []string{"all", "week", "month"}
+	periods := []string{"all", "week", "month", "quarter", "year"}
 	db := GetDB().WithContext(ctx)
 	err := db.Transaction(
 		func(tx *gorm.DB) error {
@@ -365,8 +368,15 @@ func refreshDashboardOverview(tx *gorm.DB) error {
 	if err := tx.Model(&Track{}).Distinct("artist").Count(&totalArtists).Error; err != nil {
 		return err
 	}
-	if err := tx.Model(&Track{}).Distinct("album").Count(&totalAlbums).Error; err != nil {
+	if err := tx.Model(&Album{}).Count(&totalAlbums).Error; err != nil {
 		return err
+	}
+	if totalAlbums == 0 {
+		if err := tx.Raw(
+			"SELECT COUNT(*) FROM (SELECT 1 FROM track WHERE TRIM(COALESCE(album, '')) <> '' GROUP BY artist, album) AS distinct_albums",
+		).Scan(&totalAlbums).Error; err != nil {
+			return err
+		}
 	}
 
 	row := &DashboardStat{
@@ -427,19 +437,9 @@ func refreshTopArtistStats(tx *gorm.DB, topN int) error {
 		MetricValue int64
 	}
 
-	loadAndStore := func(metricType, selectSQL, orderSQL string) error {
-		var rows []topArtistRow
-		if err := tx.Model(&Track{}).
-			Select(selectSQL).
-			Group("artist").
-			Order(orderSQL).
-			Limit(topN).
-			Find(&rows).Error; err != nil {
-			return err
-		}
-
+	storePeriodRows := func(periodDays int, metricType string, rows []topArtistRow) error {
 		if err := tx.Where(
-			"period_days = ? AND metric_type = ?", 0, metricType,
+			"period_days = ? AND metric_type = ?", periodDays, metricType,
 		).Delete(&TopArtistStat{}).Error; err != nil {
 			return err
 		}
@@ -455,7 +455,7 @@ func refreshTopArtistStats(tx *gorm.DB, topN int) error {
 			items = append(
 				items,
 				TopArtistStat{
-					PeriodDays:  0,
+					PeriodDays:  periodDays,
 					MetricType:  metricType,
 					Artist:      row.Artist,
 					MetricValue: row.MetricValue,
@@ -469,11 +469,63 @@ func refreshTopArtistStats(tx *gorm.DB, topN int) error {
 		return tx.Create(&items).Error
 	}
 
-	if err := loadAndStore("plays", "artist, SUM(play_count) as metric_value", "metric_value DESC"); err != nil {
+	loadAllHistoryAndStore := func(metricType, selectSQL, orderSQL string) error {
+		var rows []topArtistRow
+		if err := tx.Model(&Track{}).
+			Select(selectSQL).
+			Group("artist").
+			Order(orderSQL).
+			Limit(topN).
+			Find(&rows).Error; err != nil {
+			return err
+		}
+		return storePeriodRows(0, metricType, rows)
+	}
+
+	if err := loadAllHistoryAndStore("plays", "artist, SUM(play_count) as metric_value", "metric_value DESC"); err != nil {
 		return err
 	}
-	if err := loadAndStore("tracks", "artist, COUNT(*) as metric_value", "metric_value DESC"); err != nil {
+	if err := loadAllHistoryAndStore("tracks", "artist, COUNT(*) as metric_value", "metric_value DESC"); err != nil {
 		return err
+	}
+
+	// 按 7/30/90/365 天周期基于 track_play_records 统计艺人播放与独立曲目数
+	now := time.Now()
+	distinctTrackExpr := "COUNT(DISTINCT (album || '|' || track || '|' || disc_number || '|' || track_number)) AS metric_value"
+	if isMySQL(tx) {
+		distinctTrackExpr = "COUNT(DISTINCT CONCAT(album, '|', track, '|', disc_number, '|', track_number)) AS metric_value"
+	}
+
+	for _, days := range dashboardAlbumPeriods {
+		startTime := dashboardPeriodStartTime(now, days)
+
+		var playRows []topArtistRow
+		if err := tx.Model(&TrackPlayRecord{}).
+			Where("play_time >= ? AND TRIM(COALESCE(artist, '')) <> ''", startTime).
+			Select("artist, COUNT(*) AS metric_value").
+			Group("artist").
+			Order("metric_value DESC").
+			Limit(topN).
+			Find(&playRows).Error; err != nil {
+			return err
+		}
+		if err := storePeriodRows(days, "plays", playRows); err != nil {
+			return err
+		}
+
+		var trackRows []topArtistRow
+		if err := tx.Model(&TrackPlayRecord{}).
+			Where("play_time >= ? AND TRIM(COALESCE(artist, '')) <> ''", startTime).
+			Select("artist, " + distinctTrackExpr).
+			Group("artist").
+			Order("metric_value DESC").
+			Limit(topN).
+			Find(&trackRows).Error; err != nil {
+			return err
+		}
+		if err := storePeriodRows(days, "tracks", trackRows); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -489,7 +541,7 @@ func refreshTopAlbumStats(tx *gorm.DB, topN int) error {
 	now := time.Now()
 
 	for _, days := range dashboardAlbumPeriods {
-		startTime := now.AddDate(0, 0, -days)
+		startTime := dashboardPeriodStartTime(now, days)
 		var rows []topAlbumRow
 		if err := tx.Table("track_play_records AS tpr").
 			Where("play_time >= ?", startTime).
@@ -554,7 +606,7 @@ func refreshTopGenreStats(tx *gorm.DB, topN int) error {
 		Select(
 			"name as genre_name, play_count as genre_count, name_zh as genre_name_zh, play_count as track_genre_count",
 		).
-		Where("name != ''").
+		Where("name != '' AND play_count > 0").
 		Order("play_count DESC").
 		Limit(genreLimit).
 		Find(&rows).Error; err != nil {
@@ -592,8 +644,8 @@ func refreshTopGenreStats(tx *gorm.DB, topN int) error {
 
 func refreshTrendStats(tx *gorm.DB, trendDays, hourlyTrendDays int) error {
 	now := time.Now()
-	startDaily := startOfDay(now.AddDate(0, 0, -trendDays))
-	startHourly := startOfDay(now.AddDate(0, 0, -hourlyTrendDays))
+	startDaily := dashboardPeriodStartTime(now, trendDays)
+	startHourly := dashboardPeriodStartTime(now, hourlyTrendDays)
 
 	type dailyRow struct {
 		StatDate  string
@@ -668,6 +720,19 @@ func startOfDay(t time.Time) time.Time {
 	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, t.Location())
 }
 
+// dashboardPeriodStartTime 统一计算包含今天在内的最近 days 个自然日的起始零点，使各统计模块窗口口径严格一致。
+func dashboardPeriodStartTime(now time.Time, days int) time.Time {
+	days = max(days, 1)
+	return startOfDay(now.AddDate(0, 0, -(days - 1)))
+}
+
+func normalizeOptionalPeriodDays(days int) int {
+	if days <= 0 {
+		return 0
+	}
+	return normalizeAlbumPeriod(days)
+}
+
 func HasNewTrackPlayRecordsSince(ctx context.Context, since time.Time) (bool, time.Time, error) {
 	var latest time.Time
 	if err := GetDB().WithContext(ctx).
@@ -692,19 +757,45 @@ func normalizeTrackRankPeriod(period string) string {
 		return "week"
 	case "month":
 		return "month"
+	case "quarter":
+		return "quarter"
+	case "year":
+		return "year"
 	default:
 		return "all"
 	}
 }
 
 func normalizeTrackPeriodByDays(days int) string {
+	if days <= 0 {
+		return "all"
+	}
 	switch normalizeAlbumPeriod(days) {
 	case 7:
 		return "week"
-	case 30, 90:
+	case 30:
 		return "month"
+	case 90:
+		return "quarter"
+	case 365:
+		return "year"
 	default:
 		return "all"
+	}
+}
+
+func trackRankPeriodDays(period string) int {
+	switch normalizeTrackRankPeriod(period) {
+	case "week":
+		return 7
+	case "month":
+		return 30
+	case "quarter":
+		return 90
+	case "year":
+		return 365
+	default:
+		return 0
 	}
 }
 
@@ -849,11 +940,8 @@ func refreshTrackRankStats(tx *gorm.DB, topN int, periods []string) error {
 				Find(&rows).Error; err != nil {
 				return err
 			}
-		case "week", "month":
-			startTime := time.Now().AddDate(0, 0, -7)
-			if period == "month" {
-				startTime = time.Now().AddDate(0, -1, 0)
-			}
+		case "week", "month", "quarter", "year":
+			startTime := dashboardPeriodStartTime(time.Now(), trackRankPeriodDays(period))
 			if err := tx.Table("track_play_records AS tpr").
 				Where("play_time >= ?", startTime).
 				Select(
@@ -1144,19 +1232,24 @@ func GetPlayCountsBySourceFromStat(ctx context.Context) (map[string]int64, error
 	return result, nil
 }
 
-func GetTopArtistsFromStat(ctx context.Context, metricType string, limit int) ([]map[string]interface{}, error) {
+func GetTopArtistsFromStat(ctx context.Context, metricType string, limit int) ([]map[string]any, error) {
+	return GetTopArtistsFromStatByDays(ctx, metricType, 0, limit)
+}
+
+func GetTopArtistsFromStatByDays(ctx context.Context, metricType string, days int, limit int) ([]map[string]any, error) {
+	periodDays := normalizeOptionalPeriodDays(days)
 	var rows []*TopArtistStat
 	if err := GetDB().WithContext(ctx).
-		Where("period_days = ? AND metric_type = ?", 0, metricType).
+		Where("period_days = ? AND metric_type = ?", periodDays, metricType).
 		Order("`rank` ASC").
 		Limit(limit).
 		Find(&rows).Error; err != nil {
 		return nil, err
 	}
 
-	result := make([]map[string]interface{}, 0, len(rows))
+	result := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
-		item := map[string]interface{}{"artist": row.Artist, "rank": row.Rank}
+		item := map[string]any{"artist": row.Artist, "rank": row.Rank}
 		if metricType == "tracks" {
 			item["track_count"] = row.MetricValue
 		} else {
