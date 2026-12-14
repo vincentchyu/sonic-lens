@@ -81,31 +81,31 @@ go build -o sonic-lens && ./sonic-lens
 
 支持 `7 天 / 30 天 / 90 天 / 1 年` 全维度周期联动、声景脉冲热力图、流派分布，以及第二屏个人声音档案与常听创作者统计。
 
-![SonicLens Dashboard 声音志主页演示](output/promo/01-dashboard.gif)
+![SonicLens Dashboard 声音志主页演示](static/img/promo/01-dashboard.gif)
 
 ### 2. Albums · 专辑库到详情与 Tab 切换
 
 高保真封面墙搭配音眸完成度金环标识；下钻专辑详情可查看 NeoDB 社区评分、多碟曲目清单、近 12 个月聆听生物钟，并切换「音眸」Tab 阅读专辑级深度总评。
 
-![SonicLens 专辑库到详情与 Tab 切换演示](output/promo/02-albums-flow.gif)
+![SonicLens 专辑库到详情与 Tab 切换演示](static/img/promo/02-albums-flow.gif)
 
 ### 3. Tracks · 曲目列表到详情（歌词 & 音眸）
 
 曲目全库支持 FTS5 毫秒检索与收藏同步；进入曲目详情后采用双栏布局，左栏展示完整 LRC 歌词，右栏展示 AI 音眸深度解读与多模型版本切换。
 
-![SonicLens 曲目列表到详情演示](output/promo/03-tracks-flow.gif)
+![SonicLens 曲目列表到详情演示](static/img/promo/03-tracks-flow.gif)
 
 ### 4. Now Playing · 正在播放沉浸式舞台
 
 黑胶质感沉浸式舞台，实时同步播放进度并高亮滚动歌词；支持一键切换顶部「音眸」胶囊实现边听边读与英中歌词对照。
 
-![SonicLens 正在播放沉浸式舞台演示](output/promo/04-now-playing.gif)
+![SonicLens 正在播放沉浸式舞台演示](static/img/promo/04-now-playing.gif)
 
 ### 5. SonicLens · 音眸工作台全流程
 
 汇总全部曲目与专辑级 AI 乐评，支持按分析对象筛选并进入 Liner Notes 手记详情阅读逐行对照。
 
-![SonicLens 音眸工作台演示](output/promo/05-insights-flow.gif)
+![SonicLens 音眸工作台演示](static/img/promo/05-insights-flow.gif)
 
 <details>
 <summary>查看更多静态截图：Web 后台管理 & iPhone 原生移动端</summary>
