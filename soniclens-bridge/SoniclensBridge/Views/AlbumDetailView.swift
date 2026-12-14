@@ -50,6 +50,7 @@ struct AlbumDetailView: View {
                     trackPresentation: viewModel.trackPresentation,
                     albumInsights: viewModel.albumInsights,
                     neodbContext: viewModel.neodbContext,
+                    listeningStats: viewModel.listeningStats,
                     isLoadingNeoDB: viewModel.isLoadingNeoDB,
                     isLoadingNeoDBComments: viewModel.isLoadingNeoDBComments,
                     showNeoDBUnmatchedHint: viewModel.didAttemptNeoDBAutoMatch && viewModel.neodbContext?.bound != true && !viewModel.isLoadingNeoDB,
@@ -395,6 +396,7 @@ struct AlbumDetailPlatformContainer: View {
     let trackPresentation: AlbumTrackPresentation
     let albumInsights: [AlbumInsight]
     var neodbContext: AlbumNeoDBContextPreview? = nil
+    var listeningStats: AlbumListeningStats? = nil
     var isLoadingNeoDB: Bool = false
     var isLoadingNeoDBComments: Bool = false
     var showNeoDBUnmatchedHint: Bool = false
@@ -423,6 +425,7 @@ struct AlbumDetailPlatformContainer: View {
                 trackPresentation: trackPresentation,
                 albumInsights: albumInsights,
                 neodbContext: neodbContext,
+                listeningStats: listeningStats,
                 isLoadingNeoDB: isLoadingNeoDB,
                 isLoadingNeoDBComments: isLoadingNeoDBComments,
                 showNeoDBUnmatchedHint: showNeoDBUnmatchedHint,
@@ -449,6 +452,7 @@ struct AlbumDetailPlatformContainer: View {
                 trackPresentation: trackPresentation,
                 albumInsights: albumInsights,
                 neodbContext: neodbContext,
+                listeningStats: listeningStats,
                 isLoadingNeoDB: isLoadingNeoDB,
                 isLoadingNeoDBComments: isLoadingNeoDBComments,
                 showNeoDBUnmatchedHint: showNeoDBUnmatchedHint,
@@ -476,6 +480,7 @@ struct AlbumDetailPlatformContainer: View {
             trackPresentation: trackPresentation,
             albumInsights: albumInsights,
             neodbContext: neodbContext,
+            listeningStats: listeningStats,
             isLoadingNeoDB: isLoadingNeoDB,
             isLoadingNeoDBComments: isLoadingNeoDBComments,
             showNeoDBUnmatchedHint: showNeoDBUnmatchedHint,
@@ -505,6 +510,7 @@ private struct RegularAlbumDetailView: View {
     let trackPresentation: AlbumTrackPresentation
     let albumInsights: [AlbumInsight]
     var neodbContext: AlbumNeoDBContextPreview? = nil
+    var listeningStats: AlbumListeningStats? = nil
     var isLoadingNeoDB: Bool = false
     var isLoadingNeoDBComments: Bool = false
     var showNeoDBUnmatchedHint: Bool = false
@@ -545,6 +551,7 @@ private struct RegularAlbumDetailView: View {
                     trackPresentation: trackPresentation,
                     albumInsights: albumInsights,
                     neodbContext: neodbContext,
+                    listeningStats: listeningStats,
                     isLoadingNeoDB: isLoadingNeoDB,
                     isLoadingNeoDBComments: isLoadingNeoDBComments,
                     albumInsightGenerationState: albumInsightGenerationState,
@@ -577,6 +584,7 @@ private struct PhoneAlbumDetailView: View {
     let trackPresentation: AlbumTrackPresentation
     let albumInsights: [AlbumInsight]
     var neodbContext: AlbumNeoDBContextPreview? = nil
+    var listeningStats: AlbumListeningStats? = nil
     var isLoadingNeoDB: Bool = false
     var isLoadingNeoDBComments: Bool = false
     var showNeoDBUnmatchedHint: Bool = false
@@ -617,6 +625,7 @@ private struct PhoneAlbumDetailView: View {
                     trackPresentation: trackPresentation,
                     albumInsights: albumInsights,
                     neodbContext: neodbContext,
+                    listeningStats: listeningStats,
                     isLoadingNeoDB: isLoadingNeoDB,
                     isLoadingNeoDBComments: isLoadingNeoDBComments,
                     albumInsightGenerationState: albumInsightGenerationState,
@@ -648,6 +657,7 @@ private struct AlbumDetailTabContainer: View {
     let trackPresentation: AlbumTrackPresentation
     let albumInsights: [AlbumInsight]
     var neodbContext: AlbumNeoDBContextPreview? = nil
+    var listeningStats: AlbumListeningStats? = nil
     var isLoadingNeoDB: Bool = false
     var isLoadingNeoDBComments: Bool = false
     let albumInsightGenerationState: InsightGenerationState
@@ -665,13 +675,10 @@ private struct AlbumDetailTabContainer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: heroLayout.sectionSpacing) {
-            Picker("内容", selection: $selectedTab) {
-                Text("信息").tag(AlbumDetailTab.info)
-                Text("音眸").tag(AlbumDetailTab.insights)
-            }
-            .pickerStyle(.segmented)
-            .tint(SonicTheme.primary)
-            .frame(maxWidth: heroLayout == .phone ? .infinity : 320)
+            AlbumDetailEditorialTabBar(
+                selectedTab: $selectedTab,
+                compact: heroLayout == .phone
+            )
 
             if selectedTab == .info {
                 AlbumDetailContentView(
@@ -681,6 +688,7 @@ private struct AlbumDetailTabContainer: View {
                     favoriteTrackIDs: favoriteTrackIDs,
                     trackPresentation: trackPresentation,
                     neodbContext: neodbContext,
+                    listeningStats: listeningStats,
                     isLoadingNeoDBComments: isLoadingNeoDBComments,
                     isCurationExpanded: $isCurationExpanded,
                     isSearchingCandidates: isSearchingCandidates,
@@ -728,9 +736,67 @@ private struct AlbumDetailTabContainer: View {
     }
 }
 
-enum AlbumDetailTab: String, Hashable {
+enum AlbumDetailTab: String, Hashable, CaseIterable {
     case info
     case insights
+
+    var title: String {
+        switch self {
+        case .info:
+            return "信息"
+        case .insights:
+            return "音眸"
+        }
+    }
+}
+
+private struct AlbumDetailEditorialTabBar: View {
+    @Binding var selectedTab: AlbumDetailTab
+    let compact: Bool
+    @Namespace private var tabNamespace
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: compact ? 24 : 28) {
+                ForEach(AlbumDetailTab.allCases, id: \.self) { tab in
+                    let isSelected = selectedTab == tab
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            selectedTab = tab
+                        }
+                    } label: {
+                        VStack(spacing: compact ? 8 : 7) {
+                            Text(tab.title)
+                                .font(.system(size: compact ? 15 : 14.5, weight: isSelected ? .semibold : .medium))
+                                .foregroundStyle(isSelected ? SonicTheme.textPrimary : SonicTheme.textSecondary)
+
+                            ZStack {
+                                Color.clear
+                                    .frame(height: 2.5)
+
+                                if isSelected {
+                                    Capsule()
+                                        .fill(SonicTheme.primary)
+                                        .frame(height: 2.5)
+                                        .matchedGeometryEffect(id: "albumDetailTabIndicator", in: tabNamespace)
+                                }
+                            }
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.top, compact ? 6 : 4)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+                }
+
+                Spacer(minLength: 0)
+            }
+
+            Divider()
+                .opacity(0.28)
+        }
+    }
 }
 
 private struct AlbumDetailContentView: View {
@@ -740,6 +806,7 @@ private struct AlbumDetailContentView: View {
     let favoriteTrackIDs: Set<Int64>
     let trackPresentation: AlbumTrackPresentation
     var neodbContext: AlbumNeoDBContextPreview? = nil
+    var listeningStats: AlbumListeningStats? = nil
     var isLoadingNeoDBComments: Bool = false
     @Binding var isCurationExpanded: Bool
     let isSearchingCandidates: Bool
@@ -763,6 +830,13 @@ private struct AlbumDetailContentView: View {
                 favoriteTrackIDs: favoriteTrackIDs,
                 albumArtist: detail.artist
             )
+
+            if let listeningStats, listeningStats.totalPlays > 0 {
+                AlbumListeningHistorySection(
+                    stats: listeningStats,
+                    compact: heroLayout == .phone
+                )
+            }
 
             if let neodbContext, neodbContext.bound, !neodbContext.comments.isEmpty {
                 AlbumNeoDBCommentsCard(
@@ -1861,12 +1935,28 @@ struct AlbumNeoDBIntroCard: View {
     }
 
     var body: some View {
-        DetailSectionCard(title: "专辑简介", compact: compact) {
+        VStack(alignment: .leading, spacing: compact ? 12 : 14) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text("专辑简介")
+                    .font(SonicTypography.editorialTitle(compact: true))
+                    .foregroundStyle(SonicTheme.textPrimary)
+
+                Spacer(minLength: 8)
+
+                NeoDBSourceFooter(
+                    label: info.confirmed ? "资料来源 · NeoDB" : "自动匹配 · NeoDB",
+                    url: info.webURL
+                )
+            }
+
+            Divider()
+                .opacity(0.35)
+
             VStack(alignment: .leading, spacing: compact ? 10 : 12) {
                 if let description = info.trimmedDescription {
                     Text(description)
                         .font(SonicTypography.readingBody(compact: compact))
-                        .foregroundStyle(SonicTheme.textPrimary)
+                        .foregroundStyle(SonicTheme.textPrimary.opacity(0.92))
                         .lineSpacing(SonicTypography.readingLineSpacing(compact: compact))
                         .lineLimit(isExpanded ? nil : collapsedLineLimit)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1881,6 +1971,7 @@ struct AlbumNeoDBIntroCard: View {
                             Text(isExpanded ? "收起简介" : "展开全文")
                                 .font(SonicTypography.metaValue(compact: compact))
                                 .foregroundStyle(SonicTheme.primary)
+                                .padding(.vertical, 2)
                         }
                         .buttonStyle(.plain)
                     }
@@ -1894,17 +1985,13 @@ struct AlbumNeoDBIntroCard: View {
                                 .foregroundStyle(SonicTheme.textSecondary)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 4)
-                                .background(Color.primary.opacity(0.06), in: Capsule())
+                                .background(Color.primary.opacity(0.05), in: Capsule())
                         }
                     }
                 }
-
-                NeoDBSourceFooter(
-                    label: info.confirmed ? "资料来源 · NeoDB" : "自动匹配 · NeoDB",
-                    url: info.webURL
-                )
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier(UIAccessibilityID.albumNeoDBIntroCard)
     }
 }
@@ -1920,9 +2007,22 @@ struct AlbumNeoDBCommentsCard: View {
     }
 
     var body: some View {
-        DetailSectionCard(title: "乐迷短评", compact: compact) {
-            VStack(alignment: .leading, spacing: compact ? 10 : 12) {
-                ForEach(visibleComments) { post in
+        VStack(alignment: .leading, spacing: compact ? 12 : 14) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text("乐迷短评")
+                    .font(SonicTypography.editorialTitle(compact: true))
+                    .foregroundStyle(SonicTheme.textPrimary)
+
+                Spacer(minLength: 8)
+
+                NeoDBSourceFooter(label: "精选自 NeoDB 社区", url: webURL)
+            }
+
+            Divider()
+                .opacity(0.35)
+
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(visibleComments.enumerated()), id: \.element.id) { index, post in
                     if let text = post.trimmedContent {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 8) {
@@ -1961,17 +2061,17 @@ struct AlbumNeoDBCommentsCard: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .textSelection(.enabled)
                         }
-                        .padding(compact ? 12 : 14)
-                        .background(
-                            Color.primary.opacity(0.035),
-                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        )
+                        .padding(.vertical, compact ? 10 : 12)
+
+                        if index < visibleComments.count - 1 {
+                            Divider()
+                                .opacity(0.18)
+                        }
                     }
                 }
-
-                NeoDBSourceFooter(label: "精选自 NeoDB 社区", url: webURL)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier(UIAccessibilityID.albumNeoDBCommentsCard)
     }
 }
@@ -2598,7 +2698,14 @@ struct AlbumNeoDBCommentsLoadingCard: View {
     let compact: Bool
 
     var body: some View {
-        DetailSectionCard(title: "乐迷短评", compact: compact) {
+        VStack(alignment: .leading, spacing: compact ? 12 : 14) {
+            Text("乐迷短评")
+                .font(SonicTypography.editorialTitle(compact: true))
+                .foregroundStyle(SonicTheme.textPrimary)
+
+            Divider()
+                .opacity(0.35)
+
             HStack(spacing: 8) {
                 ProgressView()
                     .controlSize(.small)
@@ -2607,6 +2714,397 @@ struct AlbumNeoDBCommentsLoadingCard: View {
                     .foregroundStyle(SonicTheme.textSecondary)
             }
             .padding(.vertical, 4)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// 专辑详情页「聆听印记」模块（位于曲目下方，去框化编辑部排版 + 稀疏数据优雅降级）
+struct AlbumListeningHistorySection: View {
+    let stats: AlbumListeningStats
+    let compact: Bool
+    var previewHoveredMonthIndex: Int? = nil
+
+    @State private var hoveredMonthIndex: Int?
+    @State private var isShowingAllRecentPlays = false
+
+    private var activeHoveredIndex: Int? {
+        hoveredMonthIndex ?? previewHoveredMonthIndex
+    }
+
+    private var firstEncounterText: String {
+        AlbumListeningStats.formatDateShort(stats.firstPlayedAt) ?? "未知"
+    }
+
+    private var lastRevisitText: String {
+        AlbumListeningStats.formatRelativePlayTime(stats.lastPlayedAt)
+    }
+
+    private var peakSlot: AlbumListeningClockSlot? {
+        stats.clockSlots.max(by: { $0.count < $1.count })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: compact ? 14 : 18) {
+            if stats.totalPlays < 5 {
+                sparseSummaryRow
+            } else {
+                fullEditorialSection
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .sheet(isPresented: $isShowingAllRecentPlays) {
+            recentPlaysModal
+        }
+    }
+
+    private var sparseSummaryRow: some View {
+        VStack(alignment: .leading, spacing: compact ? 10 : 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text("聆听印记")
+                    .font(SonicTypography.editorialTitle(compact: true))
+                    .foregroundStyle(SonicTheme.textPrimary)
+
+                Spacer(minLength: 8)
+
+                Text("共 \(stats.totalPlays) 次")
+                    .font(SonicTypography.metaLabel(compact: compact))
+                    .monospacedDigit()
+                    .foregroundStyle(SonicTheme.amberAccent)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3.5)
+                    .background(SonicTheme.amberAccent.opacity(0.12), in: Capsule())
+            }
+
+            Divider()
+                .opacity(0.35)
+
+            Text("初次相遇 \(firstEncounterText)  ·  最近重温 \(lastRevisitText)")
+                .font(SonicTypography.listSecondary(compact: compact))
+                .monospacedDigit()
+                .foregroundStyle(SonicTheme.textSecondary)
+                .lineLimit(1)
+        }
+    }
+
+    private var fullEditorialSection: some View {
+        VStack(alignment: .leading, spacing: compact ? 16 : 20) {
+            // 顶部标题行、分割线与叙事副标题
+            VStack(alignment: .leading, spacing: compact ? 10 : 12) {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text("聆听印记")
+                        .font(SonicTypography.editorialTitle(compact: true))
+                        .foregroundStyle(SonicTheme.textPrimary)
+
+                    Spacer(minLength: 8)
+
+                    HStack(spacing: 6) {
+                        Text("累计 \(stats.totalPlays) 次")
+                        if let durationText = stats.formattedTotalDuration {
+                            Text("· \(durationText)")
+                        }
+                    }
+                    .font(SonicTypography.metaLabel(compact: compact))
+                    .monospacedDigit()
+                    .foregroundStyle(SonicTheme.amberAccent)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 3.5)
+                    .background(SonicTheme.amberAccent.opacity(0.12), in: Capsule())
+                }
+
+                Divider()
+                    .opacity(0.35)
+
+                Text("初次相遇 \(firstEncounterText)  ·  最近重温 \(lastRevisitText)")
+                    .font(SonicTypography.listSecondary(compact: compact))
+                    .monospacedDigit()
+                    .foregroundStyle(SonicTheme.textSecondary)
+            }
+
+            // 中部：近 12 个月轨迹 × 昼夜聆听生物钟
+            if compact {
+                VStack(alignment: .leading, spacing: 18) {
+                    monthlyPulseColumn
+                    Divider().opacity(0.20)
+                    listeningClockColumn
+                }
+            } else {
+                HStack(alignment: .top, spacing: 26) {
+                    monthlyPulseColumn
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.08))
+                        .frame(width: 1)
+                        .padding(.vertical, 2)
+
+                    listeningClockColumn
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                }
+            }
+
+            // 底部：最近重温明细
+            if !stats.recentPlays.isEmpty {
+                Divider().opacity(0.20)
+                recentRevisitSection
+            }
+        }
+    }
+
+    private var monthlyPulseColumn: some View {
+        let months = stats.monthlyCounts
+        let maxCount = max(months.map(\.count).max() ?? 0, 1)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                Text("近 12 个月轨迹")
+                    .font(SonicTypography.cardTitle(compact: true))
+                    .foregroundStyle(SonicTheme.textSecondary)
+
+                Spacer(minLength: 6)
+
+                if activeHoveredIndex == nil, let peakMonth = stats.peakMonth, stats.peakMonthCount > 0 {
+                    Text("峰值 \(peakMonth.replacingOccurrences(of: "-", with: "/")) · \(stats.peakMonthCount) 次")
+                        .font(SonicTypography.metaLabel(compact: compact))
+                        .monospacedDigit()
+                        .foregroundStyle(SonicTheme.amberAccent)
+                }
+            }
+
+            HStack(alignment: .bottom, spacing: compact ? 5 : 6) {
+                ForEach(Array(months.enumerated()), id: \.element.id) { index, bucket in
+                    let isHovered = activeHoveredIndex == index
+                    let ratio = bucket.count > 0 ? CGFloat(bucket.count) / CGFloat(maxCount) : 0
+                    let barHeight = bucket.count > 0 ? max(8, 52 * ratio) : 4
+                    let fillColor = monthlyBarColor(count: bucket.count, maxCount: maxCount)
+
+                    VStack(spacing: 4) {
+                        Spacer(minLength: 0)
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .fill(fillColor)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: barHeight)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                    .stroke(isHovered ? SonicTheme.amberAccent : Color.clear, lineWidth: 1.2)
+                            )
+                    }
+                    .frame(height: 54)
+                    .contentShape(Rectangle())
+                    #if os(macOS)
+                    .onHover { hovering in
+                        if hovering {
+                            hoveredMonthIndex = index
+                        } else if hoveredMonthIndex == index {
+                            hoveredMonthIndex = nil
+                        }
+                    }
+                    #endif
+                }
+            }
+            .overlay(alignment: .top) {
+                if let activeHoveredIndex, months.indices.contains(activeHoveredIndex) {
+                    let hovered = months[activeHoveredIndex]
+                    Text("\(hovered.month.replacingOccurrences(of: "-", with: "/")) · \(hovered.count) 次")
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(SonicTheme.textPrimary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(SonicTheme.card)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(SonicTheme.amberAccent.opacity(0.32), lineWidth: 0.8)
+                        )
+                        .offset(y: -26)
+                        .allowsHitTesting(false)
+                }
+            }
+
+            if let first = months.first, let last = months.last {
+                HStack {
+                    Text(first.shortMonthLabel)
+                    Spacer()
+                    if months.count >= 6 {
+                        Text(months[months.count / 2].shortMonthLabel)
+                        Spacer()
+                    }
+                    Text(last.shortMonthLabel)
+                }
+                .font(.system(size: 10, weight: .regular, design: .monospaced))
+                .foregroundStyle(SonicTheme.textSecondary.opacity(0.78))
+            }
+        }
+    }
+
+    private var listeningClockColumn: some View {
+        let slots = stats.clockSlots
+        let dominantID = peakSlot?.count ?? 0 > 0 ? peakSlot?.id : nil
+
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                Text("昼夜聆听生物钟")
+                    .font(SonicTypography.cardTitle(compact: true))
+                    .foregroundStyle(SonicTheme.textSecondary)
+
+                Spacer(minLength: 6)
+
+                if let peakSlot, peakSlot.count > 0 {
+                    Text("偏好\(peakSlot.title) \(peakSlot.rangeText)")
+                        .font(SonicTypography.metaLabel(compact: compact))
+                        .monospacedDigit()
+                        .foregroundStyle(SonicTheme.amberAccent)
+                }
+            }
+
+            VStack(spacing: 8) {
+                ForEach(slots) { slot in
+                    let isDominant = slot.id == dominantID
+                    let pct = Int((slot.share * 100).rounded())
+
+                    HStack(spacing: 10) {
+                        Text("\(slot.title) \(slot.rangeText)")
+                            .font(SonicTypography.metaLabel(compact: compact))
+                            .fontWeight(isDominant ? .semibold : .regular)
+                            .monospacedDigit()
+                            .foregroundStyle(isDominant ? SonicTheme.textPrimary : SonicTheme.textSecondary)
+                            .frame(minWidth: 84, alignment: .leading)
+                            .fixedSize(horizontal: true, vertical: false)
+
+                        GeometryReader { proxy in
+                            let fillWidth = max(slot.share > 0 ? 4 : 0, proxy.size.width * slot.share)
+                            ZStack(alignment: .leading) {
+                                Capsule(style: .continuous)
+                                    .fill(Color.primary.opacity(0.06))
+                                Capsule(style: .continuous)
+                                    .fill(
+                                        isDominant
+                                            ? SonicTheme.amberAccent
+                                            : SonicTheme.amberAccent.opacity(0.42)
+                                    )
+                                    .frame(width: fillWidth)
+                            }
+                        }
+                        .frame(height: 6)
+
+                        Text("\(pct)%")
+                            .font(SonicTypography.metaLabel(compact: compact))
+                            .fontWeight(isDominant ? .semibold : .regular)
+                            .monospacedDigit()
+                            .foregroundStyle(isDominant ? SonicTheme.amberAccent : SonicTheme.textSecondary)
+                            .frame(width: 38, alignment: .trailing)
+                    }
+                }
+            }
+        }
+    }
+
+    private var recentRevisitSection: some View {
+        let previewPlays = Array(stats.recentPlays.prefix(3))
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center) {
+                Text("最近重温")
+                    .font(SonicTypography.cardTitle(compact: true))
+                    .foregroundStyle(SonicTheme.textSecondary)
+
+                Spacer()
+
+                if stats.recentPlays.count > 3 {
+                    Button {
+                        isShowingAllRecentPlays = true
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text("查看全部 \(stats.recentPlays.count) 条")
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .font(SonicTypography.metaValue(compact: compact))
+                        .foregroundStyle(SonicTheme.amberAccent)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            VStack(spacing: 0) {
+                ForEach(previewPlays) { play in
+                    recentPlayRow(play)
+                }
+            }
+        }
+    }
+
+    private func recentPlayRow(_ play: AlbumListeningRecentPlay) -> some View {
+        HStack(spacing: 12) {
+            Text(AlbumListeningStats.formatRelativePlayTime(play.playTime))
+                .font(SonicTypography.metaLabel(compact: compact))
+                .foregroundStyle(SonicTheme.textSecondary)
+                .monospacedDigit()
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minWidth: 88, alignment: .leading)
+
+            Text(play.track)
+                .font(SonicTypography.listPrimary(compact: compact))
+                .foregroundStyle(SonicTheme.textPrimary)
+                .lineLimit(1)
+
+            Spacer(minLength: 8)
+
+            if !play.source.isEmpty {
+                Text(play.source)
+                    .font(SonicTypography.metaLabel(compact: true))
+                    .foregroundStyle(SonicTheme.textSecondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 2.5)
+                    .background(Color.primary.opacity(0.05), in: Capsule())
+            }
+        }
+        .padding(.vertical, 6)
+    }
+
+    private var recentPlaysModal: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(stats.recentPlays) { play in
+                        recentPlayRow(play)
+                        Divider().opacity(0.16)
+                    }
+                }
+                .padding(20)
+            }
+            .background(SonicTheme.background)
+            .navigationTitle("专辑最近重温记录")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") {
+                        isShowingAllRecentPlays = false
+                    }
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 460, minHeight: 380)
+        #endif
+    }
+
+    private func monthlyBarColor(count: Int, maxCount: Int) -> Color {
+        guard count > 0, maxCount > 0 else {
+            return Color.primary.opacity(0.07)
+        }
+        let ratio = Double(count) / Double(maxCount)
+        switch ratio {
+        case 0.72...:
+            return SonicTheme.amberAccent
+        case 0.42...:
+            return SonicTheme.amberAccent.opacity(0.72)
+        default:
+            return SonicTheme.amberAccent.opacity(0.42)
         }
     }
 }

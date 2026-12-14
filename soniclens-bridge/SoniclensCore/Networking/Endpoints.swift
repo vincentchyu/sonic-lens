@@ -49,6 +49,7 @@ enum APIPath {
     static func albumNeoDBBind(albumID: Int64) -> String { "/api/albums/\(albumID)/neodb/bind" }
     static func albumNeoDBRefresh(albumID: Int64) -> String { "/api/albums/\(albumID)/neodb/refresh" }
     static func albumNeoDBContextPreview(albumID: Int64) -> String { "/api/albums/\(albumID)/neodb/context-preview" }
+    static func albumListeningStats(albumID: Int64) -> String { "/api/albums/\(albumID)/listening-stats" }
 
     static let health = "/health"
 }

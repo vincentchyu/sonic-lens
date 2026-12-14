@@ -75,6 +75,7 @@ final class AlbumDetailViewModel: ObservableObject {
     @Published var candidates: [ReleaseCandidate] = []
     @Published var albumInsights: [AlbumInsight] = []
     @Published var neodbContext: AlbumNeoDBContextPreview?
+    @Published var listeningStats: AlbumListeningStats?
     @Published var isLoadingNeoDB: Bool = false
     @Published var isLoadingNeoDBComments: Bool = false
     @Published var didAttemptNeoDBAutoMatch: Bool = false
@@ -101,6 +102,8 @@ final class AlbumDetailViewModel: ObservableObject {
     private var artworkRequestAlbumID: Int64 = 0
     private var neodbLoadTask: Task<Void, Never>?
     private var neodbRequestAlbumID: Int64 = 0
+    private var listeningStatsTask: Task<Void, Never>?
+    private var listeningStatsAlbumID: Int64 = 0
     private var favoriteObserver: NSObjectProtocol?
     private static var aiPlatformCache: [String: [AIPlatformOption]] = [:]
     private static var aiModelCache: [String: [String: [AIModelOption]]] = [:]
@@ -143,6 +146,7 @@ final class AlbumDetailViewModel: ObservableObject {
             if !refreshedArtwork.isEmpty {
                 applyResolvedArtwork(refreshedArtwork)
             }
+            startListeningStatsLoad(using: server, albumID: albumID)
         } catch {
             logger.debug("静默刷新专辑曲目列表失败 album_id=\(albumID, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
         }
@@ -155,6 +159,10 @@ final class AlbumDetailViewModel: ObservableObject {
         neodbLoadTask?.cancel()
         neodbLoadTask = nil
         neodbRequestAlbumID = albumID
+        listeningStatsTask?.cancel()
+        listeningStatsTask = nil
+        listeningStatsAlbumID = albumID
+        listeningStats = nil
         isLoadingNeoDB = false
         isLoadingNeoDBComments = false
         didAttemptNeoDBAutoMatch = false
@@ -180,6 +188,7 @@ final class AlbumDetailViewModel: ObservableObject {
             isLoading = false
             resolveArtworkInBackground(using: server, detail: loadedDetail)
             startNeoDBContextLoad(using: server, albumID: albumID)
+            startListeningStatsLoad(using: server, albumID: albumID)
             async let candidateRequest: [ReleaseCandidate] = (try? await client.getJSON(path: "\(APIPath.musicBrainzCandidates)/\(albumID)")) ?? []
             async let insightRequest: AlbumInsightResponse? = (try? await fetchAlbumInsights(using: client, albumID: albumID))
             candidates = await candidateRequest
@@ -281,6 +290,27 @@ final class AlbumDetailViewModel: ObservableObject {
                         self.didAttemptNeoDBAutoMatch = true
                     }
                 }
+            }
+        }
+    }
+
+    private func startListeningStatsLoad(using server: ServerConfig, albumID: Int64) {
+        listeningStatsTask?.cancel()
+        listeningStatsAlbumID = albumID
+        let client = APIClient(baseURL: server.baseURL)
+        listeningStatsTask = Task { [weak self] in
+            do {
+                let stats: AlbumListeningStats = try await client.getJSON(
+                    path: APIPath.albumListeningStats(albumID: albumID)
+                )
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard let self, self.listeningStatsAlbumID == albumID else { return }
+                    self.listeningStats = stats
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.logger.debug("加载专辑聆听统计失败 album_id=\(albumID, privacy: .public) error=\(error.localizedDescription, privacy: .public)")
             }
         }
     }

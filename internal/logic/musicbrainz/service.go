@@ -1,6 +1,7 @@
 package musicbrainz
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -670,10 +671,14 @@ func deepingMaintenance(ctx context.Context, albumID int64) error {
 				}
 
 				// 创建歌曲
+				trackArtist := cmp.Or(
+					common.UnityFixAll(musicbrainz.TrackPrimaryArtist(mbTrack.Track)),
+					albumObj.Artist,
+				)
 				trackObj, err := model.GetOrCreateTrackByIdentityTx(
 					tx,
 					&model.Track{
-						Artist:        albumObj.Artist,
+						Artist:        trackArtist,
 						AlbumArtist:   albumObj.Artist,
 						Album:         albumObj.Name,
 						AlbumSubtitle: albumObj.NameSubtitle,

@@ -101,6 +101,32 @@ func ArtistCustomFit(artist string) string {
 	return artist
 }
 
+// CompilationAlbumArtist 是跨播放器与 MusicBrainz 对齐的标准合辑专辑艺术家标识。
+const CompilationAlbumArtist = "Various Artists"
+
+// IsCompilationAlbumArtist 判断专辑艺术家字符串是否属于合辑/群星别名。
+func IsCompilationAlbumArtist(value string) bool {
+	normalized := strings.ToLower(ConversionSimplifiedFx(strings.TrimSpace(value)))
+	switch normalized {
+	case "various artists", "various", "群星", "群星 (various artists)", "群星(various artists)", "v.a.", "va":
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeAlbumArtist 统一清洗专辑艺术家，并将常见合辑别名归一为 Various Artists。
+func NormalizeAlbumArtist(value string) string {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return ""
+	}
+	if IsCompilationAlbumArtist(trimmed) {
+		return CompilationAlbumArtist
+	}
+	return ConversionSimplifiedFx(ArtistCustomFit(trimmed))
+}
+
 // TrackCustomFit 歌曲自定义适配
 func TrackCustomFit(name string) string {
 	// strings.HasSuffix(name,"Pt. 1")

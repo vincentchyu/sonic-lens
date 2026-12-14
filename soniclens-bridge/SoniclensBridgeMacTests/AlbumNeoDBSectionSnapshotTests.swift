@@ -1268,4 +1268,94 @@ final class AlbumNeoDBSectionSnapshotTests: XCTestCase {
         )
         XCTAssertTrue(FileManager.default.fileExists(atPath: darkURL.path))
     }
+
+    func testAlbumListeningHistoryRegularAndCompactSnapshots() throws {
+        let now = Date()
+        let formatter = ISO8601DateFormatter()
+        let monthCounts = [
+            ("2026-01", 4), ("2026-02", 8), ("2026-03", 12), ("2026-04", 2),
+            ("2026-05", 0), ("2026-06", 6), ("2026-07", 14), ("2026-08", 22),
+            ("2026-09", 9), ("2026-10", 42), ("2026-11", 19), ("2026-12", 30)
+        ].map { AlbumListeningMonthBucket(month: $0.0, count: $0.1) }
+
+        var hourly = Array(repeating: 0, count: 24)
+        for hour in 0..<6 { hourly[hour] = 2 }
+        for hour in 6..<12 { hourly[hour] = 4 }
+        for hour in 12..<18 { hourly[hour] = 8 }
+        for hour in 18..<24 { hourly[hour] = 14 }
+
+        let recentPlays = [
+            AlbumListeningRecentPlay(id: 101, track: "大石碎胸口", artist: "万能青年旅店", source: "Apple Music", playTime: formatter.string(from: now.addingTimeInterval(-720)), duration: 424),
+            AlbumListeningRecentPlay(id: 102, track: "秦皇岛", artist: "万能青年旅店", source: "Apple Music", playTime: formatter.string(from: now.addingTimeInterval(-3600)), duration: 481),
+            AlbumListeningRecentPlay(id: 103, track: "杀死那个石家庄人", artist: "万能青年旅店", source: "Roon", playTime: formatter.string(from: now.addingTimeInterval(-86400)), duration: 344),
+            AlbumListeningRecentPlay(id: 104, track: "十万嬉皮", artist: "万能青年旅店", source: "Roon", playTime: formatter.string(from: now.addingTimeInterval(-172800)), duration: 284)
+        ]
+
+        let richStats = AlbumListeningStats(
+            albumID: 1,
+            totalPlays: 168,
+            totalDurationSeconds: 168 * 320,
+            firstPlayedAt: "2023-08-14T10:15:00Z",
+            lastPlayedAt: formatter.string(from: now.addingTimeInterval(-720)),
+            peakMonth: "2026-10",
+            peakMonthCount: 42,
+            monthlyCounts: monthCounts,
+            hourlyCounts: hourly,
+            recentPlays: recentPlays
+        )
+
+        let regularCanvas = ScrollView {
+            AlbumListeningHistorySection(
+                stats: richStats,
+                compact: false,
+                previewHoveredMonthIndex: 9
+            )
+            .padding(28)
+        }
+        .background(SonicTheme.background)
+
+        let darkRegularURL = try SnapshotRenderer.render(
+            regularCanvas,
+            named: "album_listening_history_regular_dark.png",
+            size: CGSize(width: 900, height: 420),
+            appearance: .dark
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: darkRegularURL.path))
+
+        let lightRegularURL = try SnapshotRenderer.render(
+            regularCanvas,
+            named: "album_listening_history_regular_light.png",
+            size: CGSize(width: 900, height: 420),
+            appearance: .light
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: lightRegularURL.path))
+
+        let sparseStats = AlbumListeningStats(
+            albumID: 2,
+            totalPlays: 3,
+            totalDurationSeconds: 780,
+            firstPlayedAt: "2026-12-01T19:00:00Z",
+            lastPlayedAt: formatter.string(from: now.addingTimeInterval(-3600)),
+            peakMonth: "2026-12",
+            peakMonthCount: 3,
+            monthlyCounts: monthCounts,
+            hourlyCounts: hourly,
+            recentPlays: Array(recentPlays.prefix(2))
+        )
+
+        let compactCanvas = VStack(alignment: .leading, spacing: 20) {
+            AlbumListeningHistorySection(stats: sparseStats, compact: true)
+            AlbumListeningHistorySection(stats: richStats, compact: true)
+        }
+        .padding(16)
+        .background(SonicTheme.background)
+
+        let compactURL = try SnapshotRenderer.render(
+            compactCanvas,
+            named: "album_listening_history_compact_light.png",
+            size: CGSize(width: 390, height: 640),
+            appearance: .light
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: compactURL.path))
+    }
 }

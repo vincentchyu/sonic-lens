@@ -41,6 +41,7 @@
 | 最近播放记录 | GET | `/api/recent-plays` | `limit` | 播放流水列表，新增 `cover_art_path` 便于客户端直接渲染封面 | 无 | `trackService.GetRecentPlayRecords` |
 | 周/月维度统计 | GET | `/api/track-play-counts/period` | `limit`, `offset`, `period`, `keyword` | 曲目统计列表 | 无 | `trackService.GetTrackPlayCountsByPeriod` |
 | 专辑详情（含曲目） | GET | `/api/albums/:id` | `:id` | `AlbumDetail`（含 `tracks[].has_insight`） | Redis 2m | `trackService.GetAlbumDetail` -> `model.GetAlbumWithTracks` |
+| 专辑聆听时间分析 | GET | `/api/albums/:id/listening-stats` | `:id` | `AlbumListeningStats`（首末次播放、12个月脉冲、24小时分桶、最近记录） | 无 | `trackService.GetAlbumListeningStats` -> `model.GetAlbumListeningStats` |
 | 专辑列表 | GET | `/api/albums` | `limit`, `offset`, `keyword`, `genre` | `albums`, `total` | 无 | `trackService.GetAlbums` / `genreService.GetAlbumsByGenre` |
 | 流派关联专辑 | GET | `/api/genres/:name/albums` | `:name` (英文流派名), `limit`, `offset`, `sort` | `genre`, `genre_zh`, `albums`, `total` | Redis 5m | `genreService.GetAlbumsByGenre` + `GetAlbumsByGenreCount` |
 | 流派权威列表（分页/检索） | GET | `/api/genres` | `limit`, `offset`, `keyword`, `sort` | `genres[]`, `total`, `limit`, `offset` | 无 | `genreService.GetAllGenresWithFilter` |

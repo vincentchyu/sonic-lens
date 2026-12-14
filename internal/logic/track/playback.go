@@ -142,13 +142,12 @@ func NormalizeAppleMusicArtist(artist string) string {
 	return common.ConversionSimplifiedFx(common.ArtistCustomFit(strings.TrimSpace(artist)))
 }
 
-// NormalizeAppleMusicAlbumArtist 统一计算 Apple Music 专辑艺术家，缺失时回退曲目艺术家。
+// NormalizeAppleMusicAlbumArtist 统一计算 Apple Music 专辑艺术家，合辑别名归一为 Various Artists，缺失时回退曲目艺术家。
 func NormalizeAppleMusicAlbumArtist(albumArtist, artist string) string {
-	preferred := cmp.Or(
-		common.ArtistCustomFit(strings.TrimSpace(albumArtist)),
-		common.ArtistCustomFit(strings.TrimSpace(artist)),
+	return cmp.Or(
+		common.NormalizeAlbumArtist(albumArtist),
+		common.ConversionSimplifiedFx(common.ArtistCustomFit(strings.TrimSpace(artist))),
 	)
-	return common.ConversionSimplifiedFx(preferred)
 }
 
 // BuildAppleMusicPlaybackEventInput 将外部采集的 Apple Music 原始记录构造为标准播放事件输入。

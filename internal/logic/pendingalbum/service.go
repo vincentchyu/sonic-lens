@@ -1,6 +1,7 @@
 package pendingalbum
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -845,11 +846,15 @@ func (s *serviceImpl) resolveMusicBrainzMaterial(
 
 	for _, medium := range release.Media {
 		for _, releaseTrack := range medium.Tracks {
+			trackArtist := cmp.Or(
+				common.UnityFixAll(coremusicbrainz.TrackPrimaryArtist(releaseTrack)),
+				detail.WorkItem.Artist,
+			)
 			material.TrackDrafts = append(
 				material.TrackDrafts,
 				pendingAlbumTrackDraft{
 					Title:         common.UnityFixAll(coremusicbrainz.TrackTitleWithFeat(releaseTrack)),
-					TrackArtist:   detail.WorkItem.Artist,
+					TrackArtist:   trackArtist,
 					AlbumArtist:   pendingAlbumOwner(detail.WorkItem),
 					DiscNumber:    int8(medium.Position),
 					TrackNumber:   int8(releaseTrack.Position),

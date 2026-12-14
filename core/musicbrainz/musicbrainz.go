@@ -135,3 +135,35 @@ func TrackTitleWithFeat(track musicbrainzws2.Track) string {
 
 	return title
 }
+
+// TrackPrimaryArtist 提取 MusicBrainz 单曲的主艺术家名称（自动剥离已由 TrackTitleWithFeat 提取的 feat 合作者）。
+func TrackPrimaryArtist(track musicbrainzws2.Track) string {
+	credits := track.ArtistCredit
+	if len(credits) == 0 {
+		credits = track.Recording.ArtistCredit
+	}
+	if len(credits) == 0 {
+		return ""
+	}
+
+	var builder strings.Builder
+	for i, credit := range credits {
+		name := strings.TrimSpace(credit.Name)
+		if name == "" {
+			name = strings.TrimSpace(credit.Artist.Name)
+		}
+		if name == "" {
+			continue
+		}
+		builder.WriteString(name)
+		if i == len(credits)-1 {
+			break
+		}
+		joinLower := strings.ToLower(strings.TrimSpace(credit.JoinPhrase))
+		if strings.Contains(joinLower, "feat") || strings.Contains(joinLower, "ft") {
+			break
+		}
+		builder.WriteString(credit.JoinPhrase)
+	}
+	return strings.TrimSpace(builder.String())
+}

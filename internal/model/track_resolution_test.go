@@ -1469,3 +1469,84 @@ func TestReplayTrackPlayRecordsDefaultIgnoresArchivedHistoricalRows(t *testing.T
 	require.True(t, storedArchived.LibraryApplied)
 	require.Equal(t, TrackPlayRecordResolutionUnresolved, storedArchived.ResolutionStatus)
 }
+
+func TestProcessTrackPlayRecordResolvesCompilationTrackByAlbumPosition(t *testing.T) {
+	db := newTrackResolutionTestDB(t, "track_resolution_compilation_fallback")
+	ctx := t.Context()
+
+	album := &Album{
+		Name:        "Death Stranding (Songs from the Video Game)",
+		Artist:      common.CompilationAlbumArtist,
+		ReleaseDate: "2020-01-31",
+		SyncStatus:  3,
+	}
+	require.NoError(t, db.Create(album).Error)
+
+	// 模拟历史上深度维护将合辑单曲 artist 错写成另一位参与艺人
+	track := &Track{
+		Artist:      "Low Roar",
+		AlbumArtist: common.CompilationAlbumArtist,
+		Album:       "Death Stranding (Songs from the Video Game)",
+		Track:       "Almost Nothing (feat. Okay Kaya)",
+		DiscNumber:  1,
+		TrackNumber: 12,
+		Duration:    297,
+	}
+	require.NoError(t, db.Create(track).Error)
+	require.NoError(
+		t,
+		db.Create(
+			&TrackAlbum{
+				AlbumID:     album.ID,
+				TrackID:     track.ID,
+				DiscNumber:  1,
+				TrackNumber: 12,
+				Track:       "Almost Nothing (feat. Okay Kaya)",
+			},
+		).Error,
+	)
+
+	playRecord := &TrackPlayRecord{
+		Artist:           "SILENT POETS",
+		AlbumArtist:      common.CompilationAlbumArtist,
+		Album:            "Death Stranding (Songs from the Video Game)",
+		Track:            "Almost Nothing (feat. Okay Kaya)",
+		TrackNumber:      12,
+		DiscNumber:       1,
+		Duration:         297,
+		Source:           string(common.PlayerAppleMusic),
+		PlayTime:         modelTestNow,
+		ResolutionStatus: TrackPlayRecordResolutionPending,
+	}
+	require.NoError(t, InsertTrackPlayRecord(ctx, playRecord))
+
+	err := ProcessTrackPlayRecord(
+		ctx,
+		playRecord.ID,
+		TrackMetadata{
+			AlbumArtist: common.CompilationAlbumArtist,
+			TrackNumber: 12,
+			DiscNumber:  1,
+			Duration:    297,
+			Source:      string(common.PlayerAppleMusic),
+			PlayerType:  string(common.PlayerAppleMusic),
+			Confidence:  common.TrackMetadataConfidenceMedium,
+		},
+	)
+	require.NoError(t, err)
+
+	var storedRecord TrackPlayRecord
+	require.NoError(t, db.First(&storedRecord, playRecord.ID).Error)
+	require.Equal(t, TrackPlayRecordResolutionResolved, storedRecord.ResolutionStatus)
+	require.Equal(t, track.ID, storedRecord.ResolvedTrackID)
+	require.Equal(t, album.ID, storedRecord.AlbumID)
+	require.True(t, storedRecord.LibraryApplied)
+
+	var storedTrack Track
+	require.NoError(t, db.First(&storedTrack, track.ID).Error)
+	require.Equal(t, 1, storedTrack.PlayCount)
+
+	var storedAlbum Album
+	require.NoError(t, db.First(&storedAlbum, album.ID).Error)
+	require.Equal(t, int64(1), storedAlbum.PlayCount)
+}

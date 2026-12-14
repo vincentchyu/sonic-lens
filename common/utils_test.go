@@ -86,3 +86,17 @@ func TestCapitalizeWords(t *testing.T) {
 		assert.Equal(t, tt.expected, CapitalizeWords(tt.input))
 	}
 }
+
+func TestNormalizeAlbumArtistAndCompilation(t *testing.T) {
+	assert.True(t, IsCompilationAlbumArtist("群星"))
+	assert.True(t, IsCompilationAlbumArtist("Various Artists"))
+	assert.True(t, IsCompilationAlbumArtist("  v.a. "))
+	assert.True(t, IsCompilationAlbumArtist("VA"))
+	assert.False(t, IsCompilationAlbumArtist("Low Roar"))
+
+	assert.Equal(t, CompilationAlbumArtist, NormalizeAlbumArtist("群星"))
+	assert.Equal(t, CompilationAlbumArtist, NormalizeAlbumArtist("various artists"))
+	assert.Equal(t, CompilationAlbumArtist, NormalizeAlbumArtist("群星 (Various Artists)"))
+	assert.Equal(t, "万能青年旅店", NormalizeAlbumArtist(" 萬能青年旅店 "))
+	assert.Equal(t, "", NormalizeAlbumArtist("   "))
+}

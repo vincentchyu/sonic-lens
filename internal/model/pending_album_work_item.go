@@ -104,13 +104,16 @@ func normalizePendingAlbumSearchText(value string) string {
 }
 
 func normalizePendingAlbumIdentity(artist, albumArtist, album, albumSubtitle string) string {
-	owner := strings.TrimSpace(albumArtist)
-	if owner == "" {
-		owner = strings.TrimSpace(artist)
-	}
+	owner := cmp.Or(common.NormalizeAlbumArtist(albumArtist), strings.TrimSpace(artist))
 	cleanAlbum, _ := common.ParseAlbumTitleAndReleaseType(album)
 	return normalizePendingAlbumSearchText(owner) + "||" +
 		normalizePendingAlbumSearchText(cleanAlbum) + "||" +
+		normalizePendingAlbumSearchText(albumSubtitle)
+}
+
+func pendingAlbumTitleKey(album, albumSubtitle string) string {
+	cleanAlbum, _ := common.ParseAlbumTitleAndReleaseType(album)
+	return normalizePendingAlbumSearchText(cleanAlbum) + "||" +
 		normalizePendingAlbumSearchText(albumSubtitle)
 }
 
@@ -282,6 +285,9 @@ func GetPendingAlbumGroupsPageWithOptions(
 			if group.AlbumSubtitle == "" && albumSubtitle != "" {
 				group.AlbumSubtitle = albumSubtitle
 			}
+			if group.AlbumArtist != common.CompilationAlbumArtist && albumArtist == common.CompilationAlbumArtist {
+				group.AlbumArtist = common.CompilationAlbumArtist
+			}
 			return group
 		}
 		group = &PendingAlbumGroup{
@@ -299,6 +305,29 @@ func GetPendingAlbumGroupsPageWithOptions(
 		return group
 	}
 
+	// 第一遍扫描：识别已有明确合辑信号（群星 / Various Artists）的专辑，用于归并早期云播放缺失回退流水。
+	compilationAlbumKeys := make(map[string]bool)
+	for _, record := range playRecords {
+		if common.IsCompilationAlbumArtist(record.AlbumArtist) {
+			compilationAlbumKeys[pendingAlbumTitleKey(record.Album, record.AlbumSubtitle)] = true
+		}
+	}
+	for _, event := range favoriteEvents {
+		if common.IsCompilationAlbumArtist(event.AlbumArtist) {
+			compilationAlbumKeys[pendingAlbumTitleKey(event.Album, event.AlbumSubtitle)] = true
+		}
+	}
+
+	resolveEffectiveAlbumArtist := func(artist, albumArtist, album, albumSubtitle string) string {
+		normAlbumArtist := common.NormalizeAlbumArtist(albumArtist)
+		if compilationAlbumKeys[pendingAlbumTitleKey(album, albumSubtitle)] {
+			if normAlbumArtist == "" || normalizePendingAlbumSearchText(normAlbumArtist) == normalizePendingAlbumSearchText(artist) {
+				return common.CompilationAlbumArtist
+			}
+		}
+		return normAlbumArtist
+	}
+
 	addTrackName := func(key, rawTitle string) {
 		title := strings.TrimSpace(rawTitle)
 		if title == "" {
@@ -311,8 +340,9 @@ func GetPendingAlbumGroupsPageWithOptions(
 	}
 
 	for _, record := range playRecords {
-		key := normalizePendingAlbumIdentity(record.Artist, record.AlbumArtist, record.Album, record.AlbumSubtitle)
-		group := getGroup(key, record.Artist, record.AlbumArtist, record.Album, record.AlbumSubtitle)
+		effectiveAlbumArtist := resolveEffectiveAlbumArtist(record.Artist, record.AlbumArtist, record.Album, record.AlbumSubtitle)
+		key := normalizePendingAlbumIdentity(record.Artist, effectiveAlbumArtist, record.Album, record.AlbumSubtitle)
+		group := getGroup(key, record.Artist, effectiveAlbumArtist, record.Album, record.AlbumSubtitle)
 		if _, exists := playRecordIDSets[key][record.ID]; !exists {
 			playRecordIDSets[key][record.ID] = struct{}{}
 			group.PlayRecordCount++
@@ -334,8 +364,9 @@ func GetPendingAlbumGroupsPageWithOptions(
 	}
 
 	for _, event := range favoriteEvents {
-		key := normalizePendingAlbumIdentity(event.Artist, event.AlbumArtist, event.Album, event.AlbumSubtitle)
-		group := getGroup(key, event.Artist, event.AlbumArtist, event.Album, event.AlbumSubtitle)
+		effectiveAlbumArtist := resolveEffectiveAlbumArtist(event.Artist, event.AlbumArtist, event.Album, event.AlbumSubtitle)
+		key := normalizePendingAlbumIdentity(event.Artist, effectiveAlbumArtist, event.Album, event.AlbumSubtitle)
+		group := getGroup(key, event.Artist, effectiveAlbumArtist, event.Album, event.AlbumSubtitle)
 		if _, exists := favoriteEventIDSets[key][event.ID]; !exists {
 			favoriteEventIDSets[key][event.ID] = struct{}{}
 			group.FavoriteEventCount++

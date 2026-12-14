@@ -129,6 +129,8 @@ type TrackService interface {
 	GetTrackAlbumByTrackID(ctx context.Context, trackID int64) (*model.TrackAlbum, error)
 	// GetAlbumDetail 获取专辑详情及其曲目列表。
 	GetAlbumDetail(ctx context.Context, albumID int64) (*model.AlbumDetail, error)
+	// GetAlbumListeningStats 获取单张专辑的播放时间统计与分布分析。
+	GetAlbumListeningStats(ctx context.Context, albumID int64) (*model.AlbumListeningStats, error)
 	// DeleteTrackAlbumLink 删除人工修复指定的曲目专辑关联。
 	DeleteTrackAlbumLink(ctx context.Context, trackID, albumID int64) error
 	ProbeAndSyncTrackFavorite(ctx context.Context, input PlaybackEventInput) TrackFavoriteProbeResult
@@ -572,6 +574,11 @@ func (s *TrackServiceImpl) GetTrackAlbumByTrackID(ctx context.Context, trackID i
 // GetAlbumDetail 获取专辑详情及其曲目列表。
 func (s *TrackServiceImpl) GetAlbumDetail(ctx context.Context, albumID int64) (*model.AlbumDetail, error) {
 	return model.GetAlbumWithTracks(ctx, albumID)
+}
+
+// GetAlbumListeningStats 获取单张专辑的播放时间统计与分布分析。
+func (s *TrackServiceImpl) GetAlbumListeningStats(ctx context.Context, albumID int64) (*model.AlbumListeningStats, error) {
+	return model.GetAlbumListeningStats(ctx, albumID)
 }
 
 // DeleteTrackAlbumLink 删除指定的曲目专辑关联。

@@ -15,6 +15,7 @@ import ScriptingBridge
     @objc optional var album: AnyObject? { get }
     @objc optional var artist: AnyObject? { get }
     @objc optional var albumArtist: AnyObject? { get }
+    @objc optional var compilation: Bool { get }
     @objc optional var duration: Double { get }
     @objc optional var databaseID: Int { get }
     @objc optional var composer: AnyObject? { get }
@@ -301,11 +302,16 @@ final class AppleMusicWatcher {
             releaseDateString = ""
         }
 
+        let rawAlbumArtist = sanitizedString(track.albumArtist)
+        let resolvedAlbumArtist = rawAlbumArtist.isEmpty && (track.compilation ?? false)
+            ? "Various Artists"
+            : rawAlbumArtist
+
         return HelperTrack(
             name: name,
             album: sanitizedString(track.album),
             artist: sanitizedString(track.artist),
-            albumArtist: sanitizedString(track.albumArtist),
+            albumArtist: resolvedAlbumArtist,
             duration: sanitizedDouble(track.duration),
             playerPosition: sanitizedDouble(position),
             databaseID: databaseID,

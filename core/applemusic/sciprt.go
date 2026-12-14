@@ -795,6 +795,9 @@ func convertTmpToTrackBase(t *tmp) *TrackInfo {
 	result.AlbumDisliked = parseBool(t.AlbumDisliked)
 	result.AlbumFavorited = parseBool(t.AlbumFavorited)
 	result.Compilation = parseBool(t.Compilation)
+	if strings.TrimSpace(result.AlbumArtist) == "" && result.Compilation {
+		result.AlbumArtist = common.CompilationAlbumArtist
+	}
 	result.Disliked = parseBool(t.Disliked)
 	result.Enabled = parseBool(t.Enabled)
 	result.Gapless = parseBool(t.Gapless)

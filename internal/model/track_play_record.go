@@ -1395,3 +1395,129 @@ func GetLatestCoverArtPathByAlbumID(ctx context.Context, albumID int64) (string,
 	return strings.TrimSpace(coverArtPath), nil
 }
 
+// AlbumListeningMonthBucket 描述单张专辑在某个月份的聆听次数。
+type AlbumListeningMonthBucket struct {
+	Month string `json:"month"` // 格式 YYYY-MM
+	Count int    `json:"count"`
+}
+
+// AlbumListeningRecentPlay 描述单张专辑最近一次播放明细。
+type AlbumListeningRecentPlay struct {
+	ID       int64     `json:"id"`
+	Track    string    `json:"track"`
+	Artist   string    `json:"artist"`
+	Source   string    `json:"source"`
+	PlayTime time.Time `json:"play_time"`
+	Duration int64     `json:"duration"`
+}
+
+// AlbumListeningStats 汇总单张专辑的播放时间维度分析数据，直接由 track_play_records 实时聚合。
+type AlbumListeningStats struct {
+	AlbumID              int64                       `json:"album_id"`
+	TotalPlays           int                         `json:"total_plays"`
+	TotalDurationSeconds int64                       `json:"total_duration_seconds"`
+	FirstPlayedAt        *time.Time                  `json:"first_played_at,omitempty"`
+	LastPlayedAt         *time.Time                  `json:"last_played_at,omitempty"`
+	PeakMonth            string                      `json:"peak_month,omitempty"`
+	PeakMonthCount       int                         `json:"peak_month_count"`
+	MonthlyCounts        []AlbumListeningMonthBucket `json:"monthly_counts"`
+	HourlyCounts         [24]int                     `json:"hourly_counts"`
+	RecentPlays          []AlbumListeningRecentPlay  `json:"recent_plays"`
+}
+
+const (
+	albumListeningMonthlyWindow = 12
+	albumListeningRecentLimit   = 20
+)
+
+// GetAlbumListeningStats 查询并聚合指定专辑的播放时间分布（初次相遇、最近重温、近 12 个月轨迹与 24 小时生物钟）。
+func GetAlbumListeningStats(ctx context.Context, albumID int64) (*AlbumListeningStats, error) {
+	db := GetDB()
+	if albumID <= 0 || db == nil {
+		return buildAlbumListeningStats(albumID, nil, time.Now()), nil
+	}
+
+	var records []*TrackPlayRecord
+	err := db.WithContext(ctx).
+		Select("id, track, artist, source, play_time, duration").
+		Where("album_id = ?", albumID).
+		Order("play_time DESC, id DESC").
+		Find(&records).Error
+	if err != nil {
+		return nil, err
+	}
+	return buildAlbumListeningStats(albumID, records, time.Now()), nil
+}
+
+func buildAlbumListeningStats(albumID int64, records []*TrackPlayRecord, now time.Time) *AlbumListeningStats {
+	loc := now.Location()
+	currentMonthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, loc)
+	windowStart := currentMonthStart.AddDate(0, -(albumListeningMonthlyWindow - 1), 0)
+
+	monthlyBuckets := make([]AlbumListeningMonthBucket, albumListeningMonthlyWindow)
+	monthIndex := make(map[string]int, albumListeningMonthlyWindow)
+	for i := range albumListeningMonthlyWindow {
+		monthKey := windowStart.AddDate(0, i, 0).Format("2006-01")
+		monthlyBuckets[i] = AlbumListeningMonthBucket{Month: monthKey}
+		monthIndex[monthKey] = i
+	}
+
+	stats := &AlbumListeningStats{
+		AlbumID:       albumID,
+		MonthlyCounts: monthlyBuckets,
+		RecentPlays:   make([]AlbumListeningRecentPlay, 0, min(len(records), albumListeningRecentLimit)),
+	}
+
+	var earliest time.Time
+	var latest time.Time
+	for _, rec := range records {
+		if rec == nil || rec.PlayTime.IsZero() {
+			continue
+		}
+		stats.TotalPlays++
+		if rec.Duration > 0 {
+			stats.TotalDurationSeconds += rec.Duration
+		}
+
+		localTime := rec.PlayTime.In(loc)
+		if earliest.IsZero() || localTime.Before(earliest) {
+			earliest = localTime
+		}
+		if latest.IsZero() || localTime.After(latest) {
+			latest = localTime
+		}
+
+		stats.HourlyCounts[localTime.Hour()]++
+
+		if idx, ok := monthIndex[localTime.Format("2006-01")]; ok {
+			stats.MonthlyCounts[idx].Count++
+		}
+
+		if len(stats.RecentPlays) < albumListeningRecentLimit {
+			stats.RecentPlays = append(stats.RecentPlays, AlbumListeningRecentPlay{
+				ID:       rec.ID,
+				Track:    rec.Track,
+				Artist:   rec.Artist,
+				Source:   rec.Source,
+				PlayTime: rec.PlayTime,
+				Duration: rec.Duration,
+			})
+		}
+	}
+
+	if !earliest.IsZero() {
+		stats.FirstPlayedAt = &earliest
+	}
+	if !latest.IsZero() {
+		stats.LastPlayedAt = &latest
+	}
+	for _, bucket := range stats.MonthlyCounts {
+		if bucket.Count > stats.PeakMonthCount {
+			stats.PeakMonthCount = bucket.Count
+			stats.PeakMonth = bucket.Month
+		}
+	}
+
+	return stats
+}
+

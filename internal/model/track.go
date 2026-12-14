@@ -504,7 +504,65 @@ func resolveTrackIdentityWithOptions(
 		return identity, nil, err
 	}
 
+	if compilationTrack, compErr := findCompilationTrackByAlbumPositionTx(tx, identity, metadata.AlbumArtist); compErr == nil {
+		resolvedIdentity := mergeTrackIdentityWithMetadata(
+			TrackIdentity{
+				Artist:        compilationTrack.Artist,
+				Album:         compilationTrack.Album,
+				AlbumSubtitle: compilationTrack.AlbumSubtitle,
+				Track:         compilationTrack.Track,
+				TrackNumber:   compilationTrack.TrackNumber,
+				DiscNumber:    compilationTrack.DiscNumber,
+			}, metadata,
+		)
+		return resolvedIdentity, compilationTrack, nil
+	} else if !errors.Is(compErr, gorm.ErrRecordNotFound) {
+		return identity, nil, compErr
+	}
+
 	return identity, nil, nil
+}
+
+// findCompilationTrackByAlbumPositionTx 在合辑或专辑艺人（如 Various Artists）场景下，
+// 通过 (album.artist, album.name, album.name_subtitle, disc_number, track_number) 关联 track_album 唯一位置，
+// 并结合曲名归一化校验进行兜底归因，避免因单曲 artist 与合辑主艺人不一致导致漏归因。
+func findCompilationTrackByAlbumPositionTx(
+	tx *gorm.DB, identity TrackIdentity, albumArtist string,
+) (*Track, error) {
+	if identity.Album == "" || (identity.TrackNumber <= 0 && identity.DiscNumber <= 0) {
+		return nil, gorm.ErrRecordNotFound
+	}
+	normalizedAlbumArtist := common.NormalizeAlbumArtist(albumArtist)
+	if normalizedAlbumArtist == "" {
+		return nil, gorm.ErrRecordNotFound
+	}
+	if !common.IsCompilationAlbumArtist(normalizedAlbumArtist) && normalizedAlbumArtist == identity.Artist {
+		return nil, gorm.ErrRecordNotFound
+	}
+
+	query := tx.Table("track").
+		Select("track.*").
+		Joins("JOIN track_album ON track_album.track_id = track.id").
+		Joins("JOIN album ON album.id = track_album.album_id").
+		Where(
+			"album.artist = ? AND album.name = ? AND COALESCE(album.name_subtitle, '') = ? AND track_album.track_number = ?",
+			normalizedAlbumArtist, identity.Album, identity.AlbumSubtitle, identity.TrackNumber,
+		)
+	if identity.DiscNumber > 0 {
+		query = query.Where("track_album.disc_number = ?", identity.DiscNumber)
+	}
+
+	var candidates []Track
+	if err := query.Limit(2).Find(&candidates).Error; err != nil {
+		return nil, err
+	}
+	if len(candidates) != 1 {
+		return nil, gorm.ErrRecordNotFound
+	}
+	if common.NormalizeForIdentity(candidates[0].Track) != common.NormalizeForIdentity(identity.Track) {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return &candidates[0], nil
 }
 
 func metadataConfidence(metadata TrackMetadata) common.TrackMetadataConfidence {
@@ -527,8 +585,8 @@ func metadataAllowsTrackAlbumMutation(metadata TrackMetadata) bool {
 }
 
 func preferredPlaybackAlbumArtist(artist, albumArtist string) string {
-	if strings.TrimSpace(albumArtist) != "" {
-		return normalizeTrackStorageText(albumArtist)
+	if normalized := common.NormalizeAlbumArtist(albumArtist); normalized != "" {
+		return normalizeTrackStorageText(normalized)
 	}
 	return normalizeTrackStorageText(artist)
 }

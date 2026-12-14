@@ -567,3 +567,46 @@ func TestGetPendingAlbumGroupsPageWithOptions_SortAndPaginationNoDuplicates(t *t
 	}
 	require.Len(t, seenKeys, 4)
 }
+
+func TestGetPendingAlbumGroupsMergesCompilationFallbacksSafely(t *testing.T) {
+	db := newTrackResolutionTestDB(t, "pending_album_compilation_merge")
+	ctx := t.Context()
+	now := time.Date(2026, 12, 13, 22, 56, 0, 0, time.UTC)
+
+	// 合辑信号（资料库播放读到 群星）
+	require.NoError(t, db.Create(&TrackPlayRecord{
+		ID: 1, Artist: "Low Roar", AlbumArtist: "群星", Album: "Death Stranding (Songs from the Video Game)", Track: "Bones (feat. Jofridur)", PlayTime: now,
+	}).Error)
+	// 早期云播放缺失回退为各自单曲艺人
+	require.NoError(t, db.Create(&TrackPlayRecord{
+		ID: 2, Artist: "Low Roar", AlbumArtist: "Low Roar", Album: "Death Stranding (Songs from the Video Game)", Track: "I'm Leaving", PlayTime: now.Add(-2 * time.Hour),
+	}).Error)
+	require.NoError(t, db.Create(&TrackPlayRecord{
+		ID: 3, Artist: "SILENT POETS", AlbumArtist: "SILENT POETS", Album: "Death Stranding (Songs from the Video Game)", Track: "Asylums for the Feeling", PlayTime: now.Add(-3 * time.Hour),
+	}).Error)
+	// 收藏事件缺失 album_artist
+	require.NoError(t, db.Create(&TrackFavoriteEvent{
+		ID: 4, Artist: "SILENT POETS", AlbumArtist: "", Album: "Death Stranding (Songs from the Video Game)", Track: "Asylums for the Feeling", ResolutionStatus: TrackFavoriteEventResolutionPending, CreatedAt: now.Add(-3 * time.Hour),
+	}).Error)
+
+	// 无合辑信号的普通同名个人专辑不应被合并
+	require.NoError(t, db.Create(&TrackPlayRecord{
+		ID: 5, Artist: "Artist Alpha", AlbumArtist: "Artist Alpha", Album: "Self Titled", Track: "Intro", PlayTime: now.Add(-4 * time.Hour),
+	}).Error)
+	require.NoError(t, db.Create(&TrackPlayRecord{
+		ID: 6, Artist: "Artist Beta", AlbumArtist: "Artist Beta", Album: "Self Titled", Track: "Outro", PlayTime: now.Add(-5 * time.Hour),
+	}).Error)
+
+	groups, total, err := GetPendingAlbumGroupsPageWithOptions(ctx, PendingAlbumGroupQueryOptions{Sort: "latest_play"})
+	require.NoError(t, err)
+	require.Equal(t, int64(3), total)
+	require.Len(t, groups, 3)
+
+	compGroup := groups[0]
+	require.Equal(t, "Death Stranding (Songs from the Video Game)", compGroup.Album)
+	require.Equal(t, "Various Artists", compGroup.AlbumArtist)
+	require.Equal(t, 3, compGroup.PlayRecordCount)
+	require.Equal(t, 1, compGroup.FavoriteEventCount)
+	require.ElementsMatch(t, []int64{1, 2, 3}, compGroup.PlayRecordIDs)
+	require.ElementsMatch(t, []int64{4}, compGroup.FavoriteEventIDs)
+}

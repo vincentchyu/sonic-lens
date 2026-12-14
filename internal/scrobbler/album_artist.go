@@ -1,10 +1,11 @@
 package scrobbler
 
-import "strings"
+import (
+	"cmp"
+
+	"github.com/vincentchyu/sonic-lens/common"
+)
 
 func preferredAlbumArtist(albumArtist, artist string) string {
-	if strings.TrimSpace(albumArtist) != "" {
-		return albumArtist
-	}
-	return artist
+	return cmp.Or(common.NormalizeAlbumArtist(albumArtist), artist)
 }

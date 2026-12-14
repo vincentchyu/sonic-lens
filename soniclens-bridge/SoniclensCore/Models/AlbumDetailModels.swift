@@ -554,6 +554,155 @@ struct AlbumNeoDBMutationResponse: Codable {
     let data: AlbumNeoDBInfo?
 }
 
+struct AlbumListeningMonthBucket: Codable, Equatable, Identifiable {
+    let month: String
+    let count: Int
+
+    var id: String { month }
+
+    var shortMonthLabel: String {
+        let parts = month.split(separator: "-")
+        guard parts.count == 2 else { return month }
+        return "\(parts[1])月"
+    }
+}
+
+struct AlbumListeningRecentPlay: Codable, Equatable, Identifiable {
+    let id: Int64
+    let track: String
+    let artist: String
+    let source: String
+    let playTime: String
+    let duration: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case track
+        case artist
+        case source
+        case playTime = "play_time"
+        case duration
+    }
+}
+
+struct AlbumListeningClockSlot: Equatable, Identifiable {
+    let id: String
+    let title: String
+    let rangeText: String
+    let count: Int
+    let share: Double
+}
+
+struct AlbumListeningStats: Codable, Equatable {
+    let albumID: Int64
+    let totalPlays: Int
+    let totalDurationSeconds: Int64
+    let firstPlayedAt: String?
+    let lastPlayedAt: String?
+    let peakMonth: String?
+    let peakMonthCount: Int
+    let monthlyCounts: [AlbumListeningMonthBucket]
+    let hourlyCounts: [Int]
+    let recentPlays: [AlbumListeningRecentPlay]
+
+    enum CodingKeys: String, CodingKey {
+        case albumID = "album_id"
+        case totalPlays = "total_plays"
+        case totalDurationSeconds = "total_duration_seconds"
+        case firstPlayedAt = "first_played_at"
+        case lastPlayedAt = "last_played_at"
+        case peakMonth = "peak_month"
+        case peakMonthCount = "peak_month_count"
+        case monthlyCounts = "monthly_counts"
+        case hourlyCounts = "hourly_counts"
+        case recentPlays = "recent_plays"
+    }
+
+    var formattedTotalDuration: String? {
+        guard totalDurationSeconds > 0 else { return nil }
+        if totalDurationSeconds >= 3600 {
+            let hours = Double(totalDurationSeconds) / 3600.0
+            return String(format: "%.1f 小时", hours)
+        }
+        let minutes = max(1, Int((Double(totalDurationSeconds) / 60.0).rounded()))
+        return "\(minutes) 分钟"
+    }
+
+    var clockSlots: [AlbumListeningClockSlot] {
+        let defs: [(id: String, title: String, rangeText: String, hours: Range<Int>)] = [
+            ("night", "凌晨", "00-06", 0..<6),
+            ("morning", "上午", "06-12", 6..<12),
+            ("afternoon", "午后", "12-18", 12..<18),
+            ("evening", "深夜", "18-24", 18..<24)
+        ]
+        let slotCounts = defs.map { def in
+            def.hours.reduce(0) { partial, hour in
+                guard hourlyCounts.indices.contains(hour) else { return partial }
+                return partial + max(0, hourlyCounts[hour])
+            }
+        }
+        let total = max(slotCounts.reduce(0, +), 1)
+        return zip(defs, slotCounts).map { def, count in
+            AlbumListeningClockSlot(
+                id: def.id,
+                title: def.title,
+                rangeText: def.rangeText,
+                count: count,
+                share: Double(count) / Double(total)
+            )
+        }
+    }
+
+    static func parseServerDate(_ raw: String?) -> Date? {
+        guard let raw = raw?.trimmedNonEmpty else { return nil }
+        let isoWithFraction = ISO8601DateFormatter()
+        isoWithFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = isoWithFraction.date(from: raw) {
+            return date
+        }
+        let isoStandard = ISO8601DateFormatter()
+        isoStandard.formatOptions = [.withInternetDateTime]
+        if let date = isoStandard.date(from: raw) {
+            return date
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return formatter.date(from: raw)
+    }
+
+    static func formatDateShort(_ raw: String?) -> String? {
+        guard let date = parseServerDate(raw) else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "yyyy/MM/dd"
+        return formatter.string(from: date)
+    }
+
+    static func formatRelativePlayTime(_ raw: String?, now: Date = Date()) -> String {
+        guard let date = parseServerDate(raw) else { return "—" }
+        let elapsed = max(0, now.timeIntervalSince(date))
+        if elapsed < 60 {
+            return "刚刚"
+        }
+        if elapsed < 3600 {
+            return "\(Int(elapsed / 60)) 分钟前"
+        }
+        if elapsed < 86400 {
+            return "\(Int(elapsed / 3600)) 小时前"
+        }
+        if elapsed < 86400 * 7 {
+            return "\(Int(elapsed / 86400)) 天前"
+        }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = Calendar.current.component(.year, from: date) == Calendar.current.component(.year, from: now)
+            ? "MM/dd HH:mm"
+            : "yyyy/MM/dd"
+        return formatter.string(from: date)
+    }
+}
+
 private extension String {
     var trimmedNonEmpty: String? {
         let trimmed = trimmingCharacters(in: .whitespacesAndNewlines)

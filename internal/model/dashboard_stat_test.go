@@ -566,3 +566,93 @@ func TestDashboardAllDimensionsPeriodConsistency(t *testing.T) {
 		assert.Equal(t, int64(expected), artistSum, "artist sum mismatch for days=%d", days)
 	}
 }
+
+func TestBuildAlbumListeningStatsAndGetFromDB(t *testing.T) {
+	now := time.Date(2026, 12, 13, 15, 0, 0, 0, time.Local)
+
+	// 1. 纯聚合逻辑验证（含跨年 12 个月窗口、更早历史记录、峰值月、24 小时分桶、最近 20 条上限）
+	records := make([]*TrackPlayRecord, 0, 25)
+	for i := range 25 {
+		playTime := now.Add(time.Duration(-i) * time.Hour)
+		if i == 22 {
+			playTime = time.Date(2026, 10, 24, 22, 15, 0, 0, time.Local)
+		}
+		if i == 23 || i == 24 {
+			playTime = time.Date(2025, 6, 10, 8, 30, 0, 0, time.Local) // 超出近 12 个月但计入总次数与初次相遇
+		}
+		records = append(records, &TrackPlayRecord{
+			ID:       int64(100 - i),
+			Artist:   "万能青年旅店",
+			Track:    "大石碎胸口",
+			Source:   "Apple Music",
+			Duration: 420,
+			PlayTime: playTime,
+		})
+	}
+
+	stats := buildAlbumListeningStats(42, records, now)
+	require.Equal(t, int64(42), stats.AlbumID)
+	require.Equal(t, 25, stats.TotalPlays)
+	require.Equal(t, int64(25*420), stats.TotalDurationSeconds)
+	require.NotNil(t, stats.FirstPlayedAt)
+	require.NotNil(t, stats.LastPlayedAt)
+	require.Equal(t, "2025-06-10", stats.FirstPlayedAt.Format("2006-01-02"))
+	require.Equal(t, now.Format("2006-01-02"), stats.LastPlayedAt.Format("2006-01-02"))
+	require.Len(t, stats.MonthlyCounts, 12)
+	require.Equal(t, "2026-01", stats.MonthlyCounts[0].Month)
+	require.Equal(t, "2026-12", stats.MonthlyCounts[11].Month)
+	require.Equal(t, "2026-12", stats.PeakMonth)
+	require.Equal(t, 22, stats.PeakMonthCount)
+	require.Equal(t, 1, stats.MonthlyCounts[9].Count) // 2026-10
+	require.Equal(t, 3, stats.HourlyCounts[8])           // i=7(08:00) + i=23,24(08:30)
+	require.Len(t, stats.RecentPlays, 20)
+
+	// 2. DB 查库验证
+	db := newTrackResolutionTestDB(t, "album_listening_stats_db")
+	require.NoError(t, db.Exec(`
+		CREATE TABLE IF NOT EXISTS track_play_records (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			artist TEXT,
+			album_artist TEXT,
+			track TEXT,
+			album TEXT,
+			album_subtitle TEXT,
+			genre TEXT,
+			album_id INTEGER DEFAULT 0,
+			duration INTEGER DEFAULT 0,
+			play_time DATETIME,
+			scrobbled INTEGER DEFAULT 0,
+			music_brainz_id TEXT,
+			track_number INTEGER DEFAULT 0,
+			disc_number INTEGER DEFAULT 1,
+			source TEXT,
+			release_type TEXT,
+			cover_art_path TEXT,
+			trace_id TEXT,
+			root_span_id TEXT,
+			trace_sampled INTEGER DEFAULT 0,
+			resolved_track_id INTEGER DEFAULT 0,
+			resolution_status TEXT,
+			resolution_confidence INTEGER DEFAULT 0,
+			library_applied INTEGER DEFAULT 0,
+			created_at DATETIME,
+			updated_at DATETIME
+		)
+	`).Error)
+	require.NoError(t, db.Create(&TrackPlayRecord{
+		ID: 1, Artist: "A", Album: "Album1", Track: "T1", AlbumID: 7, Duration: 240, Source: "Apple Music", PlayTime: now.Add(-2 * time.Hour),
+	}).Error)
+	require.NoError(t, db.Create(&TrackPlayRecord{
+		ID: 2, Artist: "A", Album: "Album1", Track: "T2", AlbumID: 7, Duration: 180, Source: "Roon", PlayTime: now.Add(-1 * time.Hour),
+	}).Error)
+	require.NoError(t, db.Create(&TrackPlayRecord{
+		ID: 3, Artist: "B", Album: "Album2", Track: "T3", AlbumID: 8, Duration: 300, Source: "Roon", PlayTime: now,
+	}).Error)
+
+	dbStats, err := GetAlbumListeningStats(t.Context(), 7)
+	require.NoError(t, err)
+	require.Equal(t, 2, dbStats.TotalPlays)
+	require.Equal(t, int64(420), dbStats.TotalDurationSeconds)
+	require.Len(t, dbStats.RecentPlays, 2)
+	require.Equal(t, "T2", dbStats.RecentPlays[0].Track)
+}

@@ -1349,6 +1349,24 @@ func setupRouter(name string) *gin.Engine {
 			c.JSON(http.StatusOK, detail)
 		},
 	)
+	// 获取专辑播放时间维度统计分析
+	r.GET(
+		"/api/albums/:id/listening-stats", func(c *gin.Context) {
+			idStr := c.Param("id")
+			albumID, err := strconv.ParseInt(idStr, 10, 64)
+			if err != nil || albumID <= 0 {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "无效的专辑 ID"})
+				return
+			}
+
+			stats, err := trackService.GetAlbumListeningStats(c.Request.Context(), albumID)
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			c.JSON(http.StatusOK, stats)
+		},
+	)
 
 	// 解除 TrackAlbum 关联（人工修复用）
 	r.POST(
@@ -2218,6 +2236,7 @@ func setupRouter(name string) *gin.Engine {
 
 			var req struct {
 				Artist      string `json:"artist"`
+				AlbumArtist string `json:"album_artist"`
 				Album       string `json:"album"`
 				Track       string `json:"track"`
 				TrackNumber int8   `json:"track_number"`
@@ -2236,41 +2255,39 @@ func setupRouter(name string) *gin.Engine {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "artist, album, track, and source are required"})
 				return
 			}
-			var (
-				currentPlaying *websocket.WsInfo
-				ok             bool
-			)
-
-			if req.TrackNumber <= 0 || req.DiscNumber <= 0 {
-				if currentPlaying, ok = scrobbler.GetCurrentPlayingTrack(common.PlayerType(req.Source)); ok {
-					if currentPlaying.Data.Artist == req.Artist &&
-						currentPlaying.Data.Album == req.Album &&
-						currentPlaying.Data.Title == req.Track {
-						if req.TrackNumber <= 0 {
-							req.TrackNumber = currentPlaying.Data.TrackNumber
-						}
-						if req.DiscNumber <= 0 {
-							req.DiscNumber = currentPlaying.Data.DiscNumber
-						}
+			var matchedPlaying *websocket.WsInfo
+			if candidate, ok := scrobbler.GetCurrentPlayingTrack(common.PlayerType(req.Source)); ok && candidate != nil {
+				if candidate.Data.Artist == req.Artist &&
+					candidate.Data.Album == req.Album &&
+					candidate.Data.Title == req.Track {
+					matchedPlaying = candidate
+					if req.TrackNumber <= 0 {
+						req.TrackNumber = candidate.Data.TrackNumber
+					}
+					if req.DiscNumber <= 0 {
+						req.DiscNumber = candidate.Data.DiscNumber
 					}
 				}
 			}
 			var metadata model.TrackMetadata
 			metadata.TrackNumber = req.TrackNumber
 			metadata.DiscNumber = req.DiscNumber
-			if currentPlaying != nil && currentPlaying.Data.PlayerInfoHandler != nil {
-				metadata.AlbumArtist = currentPlaying.Data.PlayerInfoHandler.GetAlbumArtist()
-				metadata.Duration = currentPlaying.Data.PlayerInfoHandler.GetDuration()
-				metadata.Genre = currentPlaying.Data.PlayerInfoHandler.GetGenre()
-				metadata.Composer = currentPlaying.Data.PlayerInfoHandler.GetComposer()
-				metadata.ReleaseDate = currentPlaying.Data.PlayerInfoHandler.GetReleaseDate()
-				metadata.OriginalReleaseDate = currentPlaying.Data.PlayerInfoHandler.GetOriginalReleaseDate()
-				metadata.MusicBrainzID = currentPlaying.Data.PlayerInfoHandler.GetMusicBrainzID()
-				metadata.Source = currentPlaying.Data.PlayerInfoHandler.GetSource()
-				metadata.BundleID = currentPlaying.Data.PlayerInfoHandler.GetBundleID()
-				metadata.UniqueID = currentPlaying.Data.PlayerInfoHandler.GetUniqueID()
+			metadata.AlbumArtist = common.NormalizeAlbumArtist(req.AlbumArtist)
+			if matchedPlaying != nil && matchedPlaying.Data.PlayerInfoHandler != nil {
+				if metadata.AlbumArtist == "" {
+					metadata.AlbumArtist = matchedPlaying.Data.PlayerInfoHandler.GetAlbumArtist()
+				}
+				metadata.Duration = matchedPlaying.Data.PlayerInfoHandler.GetDuration()
+				metadata.Genre = matchedPlaying.Data.PlayerInfoHandler.GetGenre()
+				metadata.Composer = matchedPlaying.Data.PlayerInfoHandler.GetComposer()
+				metadata.ReleaseDate = matchedPlaying.Data.PlayerInfoHandler.GetReleaseDate()
+				metadata.OriginalReleaseDate = matchedPlaying.Data.PlayerInfoHandler.GetOriginalReleaseDate()
+				metadata.MusicBrainzID = matchedPlaying.Data.PlayerInfoHandler.GetMusicBrainzID()
+				metadata.Source = matchedPlaying.Data.PlayerInfoHandler.GetSource()
+				metadata.BundleID = matchedPlaying.Data.PlayerInfoHandler.GetBundleID()
+				metadata.UniqueID = matchedPlaying.Data.PlayerInfoHandler.GetUniqueID()
 				metadata.PlayerType = req.Source
-				metadata.Confidence = currentPlaying.Data.Confidence
+				metadata.Confidence = matchedPlaying.Data.Confidence
 			}
 			// 调用logic层方法处理收藏逻辑
 			favoriteProjection, err := trackService.SetTrackFavorite(

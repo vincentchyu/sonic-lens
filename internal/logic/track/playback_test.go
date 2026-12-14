@@ -1233,3 +1233,9 @@ func TestHandleTrackPlaybackThresholdRetriesInsertOnTransientError(t *testing.T)
 	require.True(t, batchUpdated)
 	require.True(t, result.Scrobbled)
 }
+
+func TestNormalizeAppleMusicAlbumArtistNormalizesCompilationAliases(t *testing.T) {
+	require.Equal(t, common.CompilationAlbumArtist, NormalizeAppleMusicAlbumArtist("群星", "Low Roar"))
+	require.Equal(t, common.CompilationAlbumArtist, NormalizeAppleMusicAlbumArtist("various artists", "SILENT POETS"))
+	require.Equal(t, "Low Roar", NormalizeAppleMusicAlbumArtist("", "Low Roar"))
+}
