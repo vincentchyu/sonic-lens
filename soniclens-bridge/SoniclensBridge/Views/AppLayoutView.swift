@@ -108,6 +108,9 @@ struct AppLayoutView: View {
                         }
                     }
                     .toolbar {
+                        ToolbarItem(placement: .navigation) {
+                            CoordinatorHistoryNavigationControl()
+                        }
                         ToolbarItemGroup(placement: .principal) {
                             ToolbarTitleMenu(
                                 selection: sidebarSelectionBinding,
@@ -118,7 +121,9 @@ struct AppLayoutView: View {
                             toolbarPageOperations
                         }
                     }
-                    .toolbarBackground(.hidden, for: .windowToolbar)
+            }
+            .environment(\.macAlbumTitleResolver) { albumID in
+                libraryViewModel.albums.first(where: { $0.id == albumID })?.name
             }
             .overlay(alignment: .bottomTrailing) {
                 if columnVisibility == .detailOnly {

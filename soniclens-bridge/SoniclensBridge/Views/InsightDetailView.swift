@@ -263,7 +263,11 @@ struct InsightDetailView: View {
                     workbenchBody
                         .padding(layoutMetrics.outerPadding)
                 }
+                #if os(macOS)
+                .macDetailAddressToolbar()
+                #else
                 .navigationTitle("音眸详情")
+                #endif
             } else {
                 workbenchBody
             }
@@ -816,7 +820,11 @@ struct AlbumInsightDetailView: View {
                     workbenchBody
                         .padding(layoutMetrics.outerPadding)
                 }
+                #if os(macOS)
+                .macDetailAddressToolbar()
+                #else
                 .navigationTitle("专辑音眸")
+                #endif
             } else {
                 workbenchBody
             }

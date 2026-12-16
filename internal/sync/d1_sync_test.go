@@ -346,3 +346,63 @@ func TestD1MaintainPruneAndDedupOnSQLite(t *testing.T) {
 	require.Contains(t, playIdx, "idx_play_records_play_time")
 	require.Contains(t, playIdx, "idx_play_records_unscrobbled")
 }
+
+func TestSliceIncrementalBatchByTime(t *testing.T) {
+	t0 := time.Date(2026, 12, 8, 12, 38, 28, 0, time.UTC)
+	t1 := t0.Add(time.Second)
+	t2 := t1.Add(time.Second)
+	syncStartedAt := time.Date(2026, 12, 15, 17, 0, 0, 0, time.UTC)
+
+	getUpdatedAt := func(tr *model.Track) time.Time { return tr.UpdatedAt }
+
+	t.Run("未超过上限时全部同步并推进到syncStartedAt", func(t *testing.T) {
+		items := []*model.Track{
+			{ID: 1, UpdatedAt: t0},
+			{ID: 2, UpdatedAt: t1},
+		}
+		batch, nextWM, hasMore := sliceIncrementalBatchByTime(items, 3, syncStartedAt, getUpdatedAt)
+		require.False(t, hasMore)
+		require.Len(t, batch, 2)
+		require.Equal(t, syncStartedAt, nextWM)
+	})
+
+	t.Run("跨秒超过上限时按安全秒边界截断且不拆散同秒记录", func(t *testing.T) {
+		items := []*model.Track{
+			{ID: 1, UpdatedAt: t0},
+			{ID: 2, UpdatedAt: t0},
+			{ID: 3, UpdatedAt: t1},
+			{ID: 4, UpdatedAt: t1}, // 第4条（下标3=limit）落在 t1
+		}
+		batch, nextWM, hasMore := sliceIncrementalBatchByTime(items, 3, syncStartedAt, getUpdatedAt)
+		require.True(t, hasMore)
+		require.Len(t, batch, 2)
+		require.Equal(t, int64(1), batch[0].ID)
+		require.Equal(t, int64(2), batch[1].ID)
+		require.Equal(t, t1, nextWM)
+	})
+
+	t.Run("恰好在秒边界截断时保留全部limit条", func(t *testing.T) {
+		items := []*model.Track{
+			{ID: 1, UpdatedAt: t0},
+			{ID: 2, UpdatedAt: t0},
+			{ID: 3, UpdatedAt: t1},
+			{ID: 4, UpdatedAt: t2}, // 下标3=limit 已经进入 t2
+		}
+		batch, nextWM, hasMore := sliceIncrementalBatchByTime(items, 3, syncStartedAt, getUpdatedAt)
+		require.True(t, hasMore)
+		require.Len(t, batch, 3)
+		require.Equal(t, t2, nextWM)
+	})
+
+	t.Run("单秒内条数超过上限时保留超限切片触发熔断保护", func(t *testing.T) {
+		items := []*model.Track{
+			{ID: 1, UpdatedAt: t0},
+			{ID: 2, UpdatedAt: t0},
+			{ID: 3, UpdatedAt: t0},
+			{ID: 4, UpdatedAt: t0},
+		}
+		batch, _, hasMore := sliceIncrementalBatchByTime(items, 3, syncStartedAt, getUpdatedAt)
+		require.True(t, hasMore)
+		require.Len(t, batch, 4)
+	})
+}

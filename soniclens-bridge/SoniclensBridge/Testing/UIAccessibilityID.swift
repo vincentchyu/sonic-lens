@@ -6,7 +6,14 @@ enum UIAccessibilityID {
         "sidebar.tab.\(rawValue)"
     }
 
+    static func editorialTab(_ scope: String, _ rawValue: String) -> String {
+        "editorialTab.\(scope).\(rawValue)"
+    }
+
     static let toolbarTitleMenu = "toolbar.titleMenu"
+    static let toolbarBackButton = "toolbar.backButton"
+    static let toolbarForwardButton = "toolbar.forwardButton"
+    static let toolbarAddressBar = "toolbar.addressBar"
     static let toolbarPerformanceMode = "toolbar.performanceMode"
     static let toolbarDisconnect = "toolbar.disconnect"
     static let toolbarSearchField = "toolbar.searchField"

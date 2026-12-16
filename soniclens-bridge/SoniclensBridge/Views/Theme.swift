@@ -712,13 +712,16 @@ extension View {
 /// - 将每帧实时 `viewportWidth` 注入内容层并锁定宽度，确保拉宽全屏利用空间、缩窄瞬间收敛不右偏。
 struct ViewportScrollView<Content: View>: View {
     private let alignment: Alignment
+    private let topFadeHeight: CGFloat
     private let content: (CGFloat) -> Content
 
     init(
         alignment: Alignment = .topLeading,
+        topFadeHeight: CGFloat = 12,
         @ViewBuilder content: @escaping (CGFloat) -> Content
     ) {
         self.alignment = alignment
+        self.topFadeHeight = topFadeHeight
         self.content = content
     }
 
@@ -730,6 +733,18 @@ struct ViewportScrollView<Content: View>: View {
                     .frame(width: viewportWidth, alignment: alignment)
             }
             .frame(width: viewportWidth, height: max(proxy.size.height, 0))
+            .clipped()
+            .overlay(alignment: .top) {
+                if topFadeHeight > 0 {
+                    LinearGradient(
+                        colors: [SonicTheme.background, SonicTheme.background.opacity(0)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: topFadeHeight)
+                    .allowsHitTesting(false)
+                }
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

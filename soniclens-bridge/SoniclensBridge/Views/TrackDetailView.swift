@@ -81,34 +81,38 @@ struct TrackDetailView: View {
                                 .padding(.bottom, 64)
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            .clipped()
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     }
                     .frame(maxWidth: 1080, maxHeight: .infinity, alignment: .topLeading)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .padding(.top, 24)
-                    .padding(.horizontal, 32)
+                    .padding(.horizontal, 24)
                 } else {
                     let contentMaxWidth: CGFloat? = isPhoneLayout ? nil : SonicTypography.desktopContentMaxWidth
-                    ScrollView {
+                    EditorialTabbedScrollView(
+                        tabs: TrackDetailTab.compactTabs,
+                        selectedTab: compactTabSelection,
+                        title: \.title,
+                        compact: isPhoneLayout,
+                        horizontalPadding: isPhoneLayout ? 16 : 24,
+                        topPadding: isPhoneLayout ? 16 : 24,
+                        headerSpacing: isPhoneLayout ? 16 : 20,
+                        contentSpacing: isPhoneLayout ? 20 : 24,
+                        contentMaxWidth: contentMaxWidth,
+                        accessibilityID: { UIAccessibilityID.editorialTab("trackDetail", $0.rawValue) }
+                    ) {
+                        TrackDetailHeader(
+                            track: track,
+                            playCount: effectivePlayCount,
+                            artworkURL: viewModel.resolvedArtworkURL,
+                            isFavorite: isCurrentTrackFavorite,
+                            layout: isPhoneLayout ? .phone : .regular,
+                            onToggleFavorite: toggleFavorite
+                        )
+                    } content: {
                         VStack(alignment: .leading, spacing: isPhoneLayout ? 20 : 28) {
-                            TrackDetailHeader(
-                                track: track,
-                                playCount: effectivePlayCount,
-                                artworkURL: viewModel.resolvedArtworkURL,
-                                isFavorite: isCurrentTrackFavorite,
-                                layout: isPhoneLayout ? .phone : .regular,
-                                onToggleFavorite: toggleFavorite
-                            )
-
-                            Picker("内容", selection: compactTabSelection) {
-                                Text("音眸").tag(TrackDetailTab.insights)
-                                Text("歌词").tag(TrackDetailTab.lyrics)
-                            }
-                            .pickerStyle(.segmented)
-                            .tint(SonicTheme.primary)
-                            .frame(maxWidth: isPhoneLayout ? .infinity : 260)
-
                             if selectedTab == .lyrics {
                                 lyricsSection(compactHeight: false, scrollable: false)
                             } else {
@@ -117,11 +121,6 @@ struct TrackDetailView: View {
 
                             trackArchiveFootnote
                         }
-                        .frame(maxWidth: contentMaxWidth, alignment: .leading)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.top, isPhoneLayout ? 16 : 32)
-                        .padding(.horizontal, isPhoneLayout ? 16 : 32)
-                        .padding(.bottom, 108)
                     }
                     .frame(width: viewportWidth, height: max(proxy.size.height, 0))
                 }
@@ -133,7 +132,11 @@ struct TrackDetailView: View {
             }
         }
         .background(SonicTheme.background)
+        #if os(macOS)
+        .macDetailAddressToolbar()
+        #else
         .navigationTitle("曲目详情")
+        #endif
         .toolbar {
             if isPhoneLayout {
                 shareMenu
@@ -591,6 +594,19 @@ enum TrackDetailTab: String, Hashable {
     case info
     case lyrics
     case insights
+
+    static let compactTabs: [TrackDetailTab] = [.insights, .lyrics]
+
+    var title: String {
+        switch self {
+        case .info:
+            return "信息"
+        case .lyrics:
+            return "歌词"
+        case .insights:
+            return "音眸"
+        }
+    }
 }
 
 struct LyricsPane: View {
@@ -787,7 +803,7 @@ struct TrackDetailHeader: View {
                             .font(SonicTypography.heroSubtitle(compact: false))
                             .foregroundStyle(SonicTheme.textSecondary)
 
-                        HStack(spacing: 10) {
+                        DetailMetaFlowLayout(horizontalSpacing: 10, verticalSpacing: 8) {
                             memoryPlayBadge
                             if let duration = track.duration {
                                 DetailMetaChip(title: "时长", value: formatDuration(duration))
@@ -824,7 +840,7 @@ struct TrackDetailHeader: View {
                             .foregroundStyle(SonicTheme.textSecondary)
                             .lineLimit(2)
 
-                        HStack(spacing: 8) {
+                        DetailMetaFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
                             memoryPlayBadge
                             if let duration = track.duration {
                                 DetailMetaChip(title: "时长", value: formatDuration(duration))
@@ -920,6 +936,59 @@ struct DetailMetaChip: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
         .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+/// 曲目信息胶囊自适应换行布局，窄窗下自动折行避免文字被省略号截断
+private struct DetailMetaFlowLayout: Layout {
+    var horizontalSpacing: CGFloat = 8
+    var verticalSpacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var currentX: CGFloat = 0
+        var currentY: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var usedWidth: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if currentX > 0 && currentX + size.width > maxWidth {
+                currentX = 0
+                currentY += rowHeight + verticalSpacing
+                rowHeight = 0
+            }
+            usedWidth = max(usedWidth, currentX + size.width)
+            currentX += size.width + horizontalSpacing
+            rowHeight = max(rowHeight, size.height)
+        }
+
+        return CGSize(
+            width: proposal.width ?? usedWidth,
+            height: currentY + rowHeight
+        )
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var currentX = bounds.minX
+        var currentY = bounds.minY
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if currentX > bounds.minX && currentX + size.width > bounds.maxX {
+                currentX = bounds.minX
+                currentY += rowHeight + verticalSpacing
+                rowHeight = 0
+            }
+            subview.place(
+                at: CGPoint(x: currentX, y: currentY),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(size)
+            )
+            currentX += size.width + horizontalSpacing
+            rowHeight = max(rowHeight, size.height)
+        }
     }
 }
 

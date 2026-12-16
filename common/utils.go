@@ -57,48 +57,81 @@ func NormalizeChineseGenre(genre string) string {
 	return genre
 }
 
+// trackCustomFitMap 精确曲目名称自定义适配映射表（以 Apple Music 主力流水与库内权威命名对齐为基准）。
+var trackCustomFitMap = map[string]string{
+	// The Wall
+	"Another Brick In the Wall, Pt. 1": "Another Brick in the Wall, Part 1",
+	"Another Brick In the Wall, Pt. 2": "Another Brick in the Wall, Part 2",
+	"Another Brick In the Wall, Pt. 3": "Another Brick in the Wall, Part 3",
+	// Amused to Death
+	"What God Wants, Pt. I":     "What God Wants, Part I",
+	"What God Wants, Pt. II":    "What God Wants, Part II",
+	"What God Wants, Pt. III":   "What God Wants, Part III",
+	"Late Home Tonight, Pt. I":  "Late Home Tonight, Part I",
+	"Late Home Tonight, Pt. II": "Late Home Tonight, Part II",
+	"Perfect Sense, Pt. I":      "Perfect Sense, Part I",
+	"Perfect Sense, Pt. II":     "Perfect Sense, Part II",
+	// Diwan of Beauty and Odd
+	"Al-Akhtal Rhapsody, Pt. I":   "Al-Akhtal Rhapsody, Part I",
+	"Al-Akhtal Rhapsody, Pt. II":  "Al-Akhtal Rhapsody, Part II",
+	"Al-Akhtal Rhapsody, Pt. III": "Al-Akhtal Rhapsody, Part III",
+	// 孤独的人是可耻的
+	"蚂蚁 蚂蚁": "蚂蚁蚂蚁",
+	// 90125
+	"Leave It (A Capella Version)": `Leave It ("a cappella" version)`,
+	"Leave It (Single Remix)":      "Leave It (single remix)",
+	// Wish You Were Here
+	"Shine On You Crazy Diamond, Parts I–V":   "Shine On You Crazy Diamond, Pts. 1-5",
+	"Shine On You Crazy Diamond, Parts VI–IX": "Shine On You Crazy Diamond, Pts. 6-9",
+}
+
+// genreCustomFitMap 流派自定义适配映射表。
+var genreCustomFitMap = map[string]string{
+	"Rock & Roll":        "Rock",
+	"韩国流行乐":              "韩语流行乐",
+	"中國搖滾":               "华语摇滚",
+	"Singer/Songwriter":  "Singer-Songwriter",
+	"R&B/Soul":           "R&B-Soul",
+	"Folk-Rock":          "Folk Rock",
+	"Rock Music":         "Rock",
+	"Rock Musical":       "Rock",
+	"R&B/骚灵乐":            "R&B-Soul",
+	"Prog-Rock/Art Rock": "Progressive Rock-Art Rock",
+	"迷幻":                 "迷幻音乐",
+}
+
+// artistCustomFitMap 艺术家自定义适配映射表。
+var artistCustomFitMap = map[string]string{
+	"Omnipotent Youth Society": "万能青年旅店",
+	"萬能青年旅店":                   "万能青年旅店",
+	"腰乐队":                      "腰",
+	"腰樂隊":                      "腰",
+	"诺拉·琼斯":                    "Norah Jones",
+	"諾拉·瓊斯":                    "Norah Jones",
+	"重塑雕像的权利":                  "Re-TROS",
+}
+
+// applyCustomFit 按给定映射表执行精确自定义适配，未命中时原样返回。
+func applyCustomFit(value string, mapping map[string]string) string {
+	if fitted, ok := mapping[value]; ok {
+		return fitted
+	}
+	return value
+}
+
 // GenreCustomFit 自定义适配
 func GenreCustomFit(genre string) string {
-	switch genre {
-	case "Rock & Roll":
-		return "Rock"
-	case "韩国流行乐":
-		return "韩语流行乐"
-	case "中國搖滾":
-		return "华语摇滚"
-	case "Singer/Songwriter":
-		return "Singer-Songwriter"
-	case "R&B/Soul":
-		return "R&B-Soul"
-	case "Folk-Rock":
-		return "Folk Rock"
-	case "Rock Music", "Rock Musical":
-		return "Rock"
-	case "R&B/骚灵乐":
-		return "R&B-Soul"
-	case "Prog-Rock/Art Rock":
-		return "Progressive Rock-Art Rock"
-	case "迷幻":
-		return "迷幻音乐"
-		// todo add
-	}
-	return genre
+	return applyCustomFit(genre, genreCustomFitMap)
 }
 
 // ArtistCustomFit 艺术家自定义适配
 func ArtistCustomFit(artist string) string {
-	switch artist {
-	case "Omnipotent Youth Society", "萬能青年旅店":
-		return "万能青年旅店"
-	case "腰乐队", "腰樂隊":
-		return "腰"
-	case "诺拉·琼斯", "諾拉·瓊斯":
-		return "Norah Jones"
-	case "重塑雕像的权利":
-		return "Re-TROS"
-		// todo add
-	}
-	return artist
+	return applyCustomFit(artist, artistCustomFitMap)
+}
+
+// TrackCustomFit 歌曲自定义适配，仅针对已确认存在跨源命名差异的曲目做精确映射。
+func TrackCustomFit(name string) string {
+	return applyCustomFit(name, trackCustomFitMap)
 }
 
 // CompilationAlbumArtist 是跨播放器与 MusicBrainz 对齐的标准合辑专辑艺术家标识。
@@ -127,33 +160,6 @@ func NormalizeAlbumArtist(value string) string {
 	return ConversionSimplifiedFx(ArtistCustomFit(trimmed))
 }
 
-// TrackCustomFit 歌曲自定义适配
-func TrackCustomFit(name string) string {
-	// strings.HasSuffix(name,"Pt. 1")
-	switch name {
-	case "Another Brick In the Wall, Pt. 1":
-		return "Another Brick in the Wall, Part 1"
-	case "Another Brick In the Wall, Pt. 2":
-		return "Another Brick in the Wall, Part 2"
-	case "Another Brick In the Wall, Pt. 3":
-		return "Another Brick in the Wall, Part 3"
-	case "蚂蚁蚂蚁":
-		return "蚂蚁 蚂蚁"
-	case "What God Wants, Pt. I":
-		return "What God Wants, Part I"
-	case "What God Wants, Pt. II":
-		return "What God Wants, Part II"
-	case "What God Wants, Pt. III":
-		return "What God Wants, Part III"
-	case "Leave It (A Capella Version)":
-		return "Leave It (\"a cappella\" version)"
-	case "Leave It (Single Remix)":
-		return "Leave It (single remix)"
-		// todo add
-	}
-	return name
-}
-
 func UnityFixAll(str string) string {
 	// 1  符号统一
 	str = UnityPunctuationMarksFix(str)
@@ -162,6 +168,17 @@ func UnityFixAll(str string) string {
 	return str
 }
 
+var punctuationReplacer = strings.NewReplacer(
+	"\\'", "'",
+	"’", "'",
+	"‘", "'",
+	"“", "\"",
+	"”", "\"",
+	"，", ",",
+	"（", "(",
+	"）", ")",
+)
+
 // UnityPunctuationMarksFix 替换字符串函数
 // ’ => '
 // ，=> ,
@@ -169,22 +186,7 @@ func UnityFixAll(str string) string {
 // ）=> )
 // 替换为英文引号
 func UnityPunctuationMarksFix(target string) string {
-	if strings.Contains(target, "\\'") {
-		target = strings.ReplaceAll(target, "\\'", "'")
-	}
-	if strings.ContainsAny(target, "’‘") {
-		target = strings.NewReplacer("’", "'", "‘", "'").Replace(target)
-	}
-	if strings.ContainsAny(target, "“”") {
-		target = strings.NewReplacer("“", "\"", "”", "\"").Replace(target)
-	}
-	if strings.ContainsAny(target, "，") {
-		target = strings.ReplaceAll(target, "，", ",")
-	}
-	if strings.ContainsAny(target, "（）") {
-		target = strings.NewReplacer("（", "(", "）", ")").Replace(target)
-	}
-	return target
+	return punctuationReplacer.Replace(target)
 }
 
 // NormalizeForIdentity 提供一种极其松散的归一化结果，用于在身份比对时忽略大小写、空格、引号及常见干扰符。

@@ -5,43 +5,49 @@ import (
 	"time"
 )
 
-// GetTracksUpdatedSince 获取自指定时间后更新的曲目
-func GetTracksUpdatedSince(ctx context.Context, since time.Time) ([]*Track, error) {
-	var tracks []*Track
-	err := GetDB().WithContext(ctx).
+// getUpdatedSince 通用的增量更新记录查询，limit > 0 时限制最大返回行数。
+func getUpdatedSince[T any](ctx context.Context, since time.Time, limit int) ([]*T, error) {
+	var rows []*T
+	db := GetDB().WithContext(ctx).
 		Where("updated_at >= ?", since).
-		Order("updated_at ASC").
-		Find(&tracks).Error
-	if err != nil {
+		Order("updated_at ASC, id ASC")
+	if limit > 0 {
+		db = db.Limit(limit)
+	}
+	if err := db.Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	return tracks, nil
+	return rows, nil
+}
+
+// GetTracksUpdatedSince 获取自指定时间后更新的曲目
+func GetTracksUpdatedSince(ctx context.Context, since time.Time) ([]*Track, error) {
+	return getUpdatedSince[Track](ctx, since, 0)
+}
+
+// GetTracksUpdatedSinceLimited 分批获取自指定时间后更新的曲目
+func GetTracksUpdatedSinceLimited(ctx context.Context, since time.Time, limit int) ([]*Track, error) {
+	return getUpdatedSince[Track](ctx, since, limit)
 }
 
 // GetPlayRecordsUpdatedSince 获取自指定时间后更新的播放记录
 func GetPlayRecordsUpdatedSince(ctx context.Context, since time.Time) ([]*TrackPlayRecord, error) {
-	var records []*TrackPlayRecord
-	err := GetDB().WithContext(ctx).
-		Where("updated_at >= ?", since).
-		Order("updated_at ASC").
-		Find(&records).Error
-	if err != nil {
-		return nil, err
-	}
-	return records, nil
+	return getUpdatedSince[TrackPlayRecord](ctx, since, 0)
+}
+
+// GetPlayRecordsUpdatedSinceLimited 分批获取自指定时间后更新的播放记录
+func GetPlayRecordsUpdatedSinceLimited(ctx context.Context, since time.Time, limit int) ([]*TrackPlayRecord, error) {
+	return getUpdatedSince[TrackPlayRecord](ctx, since, limit)
 }
 
 // GetGenresUpdatedSince 获取自指定时间后更新的流派
 func GetGenresUpdatedSince(ctx context.Context, since time.Time) ([]*Genre, error) {
-	var genres []*Genre
-	err := GetDB().WithContext(ctx).
-		Where("updated_at >= ?", since).
-		Order("updated_at ASC").
-		Find(&genres).Error
-	if err != nil {
-		return nil, err
-	}
-	return genres, nil
+	return getUpdatedSince[Genre](ctx, since, 0)
+}
+
+// GetGenresUpdatedSinceLimited 分批获取自指定时间后更新的流派
+func GetGenresUpdatedSinceLimited(ctx context.Context, since time.Time, limit int) ([]*Genre, error) {
+	return getUpdatedSince[Genre](ctx, since, limit)
 }
 
 // GetPlayRecordsAfterID 按主键升序分页拉取播放记录（供 D1 维护重建与断点续传使用）。

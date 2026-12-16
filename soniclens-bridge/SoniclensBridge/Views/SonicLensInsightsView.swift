@@ -7,20 +7,18 @@ struct SonicLensInsightsView: View {
     @State private var hasAppearedOnce = false
 
     var body: some View {
-        ViewportScrollView { _ in
-            VStack(alignment: .leading, spacing: 12) {
-                Picker("分析对象", selection: $selectedTargetType) {
-                    Text("曲目").tag(InsightTargetType.track)
-                    Text("专辑").tag(InsightTargetType.album)
-                }
-                .pickerStyle(.segmented)
-                .tint(SonicTheme.primary)
-                .frame(maxWidth: 360)
-
-                insightList
-            }
-            .padding(.horizontal, 32)
-            .padding(.vertical, 20)
+        EditorialTabbedScrollView(
+            tabs: [InsightTargetType.track, .album],
+            selectedTab: $selectedTargetType,
+            title: { $0 == .track ? "曲目" : "专辑" },
+            compact: false,
+            horizontalPadding: 24,
+            topPadding: 14,
+            bottomPadding: 80,
+            contentSpacing: 16,
+            accessibilityID: { UIAccessibilityID.editorialTab("insightsList", $0.rawValue) }
+        ) {
+            insightList
         }
         .task(id: insightTaskID) {
             guard let server = store.currentServer else { return }
@@ -213,6 +211,9 @@ struct InsightDetailLoaderView: View {
                     }
                     .padding(32)
                 }
+                #if os(macOS)
+                .macDetailAddressToolbar()
+                #endif
             }
         }
         .task(id: summary.id) {

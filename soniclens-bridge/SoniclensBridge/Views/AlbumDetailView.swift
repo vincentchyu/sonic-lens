@@ -8,6 +8,7 @@ func albumDetailDestination(albumID: Int64, selectedTab: AlbumDetailTab = .info)
 
 struct AlbumDetailView: View {
     @EnvironmentObject private var store: AppStore
+    @EnvironmentObject private var navigationCoordinator: NavigationCoordinator
     @Environment(FavoriteStore.self) private var favoriteStore
     @EnvironmentObject private var insightCoordinator: InsightAnalysisCoordinator
     @StateObject private var viewModel: AlbumDetailViewModel
@@ -81,7 +82,13 @@ struct AlbumDetailView: View {
                 .padding(32)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(SonicTheme.background)
+        #if os(macOS)
+        .macDetailAddressToolbar()
+        #else
         .navigationTitle("专辑详情")
+        #endif
         .toolbar {
             if isPhoneLayout {
                 shareMenu
@@ -89,9 +96,16 @@ struct AlbumDetailView: View {
                 exportMenu
             }
         }
+        .onChange(of: viewModel.detail?.displayName) { _, newTitle in
+            guard let newTitle else { return }
+            navigationCoordinator.registerTitle(newTitle, for: .albumDetail(albumID: albumID))
+        }
         .task(id: albumID) {
             if let server = store.currentServer {
                 await viewModel.load(using: server, albumID: albumID, favoriteKeys: favoriteStore.favoriteKeys)
+                if let displayName = viewModel.detail?.displayName {
+                    navigationCoordinator.registerTitle(displayName, for: .albumDetail(albumID: albumID))
+                }
                 await viewModel.syncInsightJob(insightCoordinator.activeJob, using: server, albumID: albumID, forceRefresh: true)
                 await insightCoordinator.reconcileIfNeeded(using: server)
             }
@@ -528,49 +542,54 @@ private struct RegularAlbumDetailView: View {
     @Binding var insightViewMode: InsightViewMode
 
     var body: some View {
-        ViewportScrollView { _ in
-            VStack(alignment: .leading, spacing: 20) {
-                AlbumHeroSection(
-                    detail: detail,
-                    resolvedArtworkURL: resolvedArtworkURL,
-                    layout: .regular,
-                    favoriteTrackCount: favoriteTrackIDs.count,
-                    trackCountOverride: trackPresentation.trackCount,
-                    totalDurationOverride: trackPresentation.totalDuration,
-                    neodbInfo: neodbContext?.album,
-                    isLoadingNeoDB: isLoadingNeoDB,
-                    showNeoDBUnmatchedHint: showNeoDBUnmatchedHint,
-                    onOpenNeoDBManage: onOpenNeoDBManage
-                )
-
-                AlbumDetailTabContainer(
-                    albumID: albumID,
-                    detail: detail,
-                    candidates: candidates,
-                    favoriteTrackIDs: favoriteTrackIDs,
-                    trackPresentation: trackPresentation,
-                    albumInsights: albumInsights,
-                    neodbContext: neodbContext,
-                    listeningStats: listeningStats,
-                    isLoadingNeoDB: isLoadingNeoDB,
-                    isLoadingNeoDBComments: isLoadingNeoDBComments,
-                    albumInsightGenerationState: albumInsightGenerationState,
-                    generationStatusMessage: generationStatusMessage,
-                    activeInsightJob: activeInsightJob,
-                    selectedTab: $selectedTab,
-                    isCurationExpanded: $isCurationExpanded,
-                    isSearchingCandidates: isSearchingCandidates,
-                    heroLayout: .regular,
-                    onSearch: onSearch,
-                    onConfirm: onConfirm,
-                    onGenerateInsight: onGenerateInsight,
-                    selectedInsightIndex: $selectedInsightIndex,
-                    insightViewMode: $insightViewMode
-                )
-            }
-            .padding(.top, 32)
-            .padding(.horizontal, 32)
-            .padding(.bottom, 108)
+        EditorialTabbedScrollView(
+            tabs: AlbumDetailTab.allCases,
+            selectedTab: $selectedTab,
+            title: \.title,
+            compact: false,
+            horizontalPadding: 24,
+            topPadding: 24,
+            headerSpacing: 20,
+            contentSpacing: 24,
+            accessibilityID: { UIAccessibilityID.editorialTab("albumDetail", $0.rawValue) }
+        ) {
+            AlbumHeroSection(
+                detail: detail,
+                resolvedArtworkURL: resolvedArtworkURL,
+                layout: .regular,
+                favoriteTrackCount: favoriteTrackIDs.count,
+                trackCountOverride: trackPresentation.trackCount,
+                totalDurationOverride: trackPresentation.totalDuration,
+                neodbInfo: neodbContext?.album,
+                isLoadingNeoDB: isLoadingNeoDB,
+                showNeoDBUnmatchedHint: showNeoDBUnmatchedHint,
+                onOpenNeoDBManage: onOpenNeoDBManage
+            )
+        } content: {
+            AlbumDetailTabContent(
+                albumID: albumID,
+                detail: detail,
+                candidates: candidates,
+                favoriteTrackIDs: favoriteTrackIDs,
+                trackPresentation: trackPresentation,
+                albumInsights: albumInsights,
+                neodbContext: neodbContext,
+                listeningStats: listeningStats,
+                isLoadingNeoDB: isLoadingNeoDB,
+                isLoadingNeoDBComments: isLoadingNeoDBComments,
+                albumInsightGenerationState: albumInsightGenerationState,
+                generationStatusMessage: generationStatusMessage,
+                activeInsightJob: activeInsightJob,
+                selectedTab: selectedTab,
+                isCurationExpanded: $isCurationExpanded,
+                isSearchingCandidates: isSearchingCandidates,
+                heroLayout: .regular,
+                onSearch: onSearch,
+                onConfirm: onConfirm,
+                onGenerateInsight: onGenerateInsight,
+                selectedInsightIndex: $selectedInsightIndex,
+                insightViewMode: $insightViewMode
+            )
         }
     }
 }
@@ -602,54 +621,59 @@ private struct PhoneAlbumDetailView: View {
     @Binding var insightViewMode: InsightViewMode
 
     var body: some View {
-        ViewportScrollView { _ in
-            VStack(alignment: .leading, spacing: 16) {
-                AlbumHeroSection(
-                    detail: detail,
-                    resolvedArtworkURL: resolvedArtworkURL,
-                    layout: .phone,
-                    favoriteTrackCount: favoriteTrackIDs.count,
-                    trackCountOverride: trackPresentation.trackCount,
-                    totalDurationOverride: trackPresentation.totalDuration,
-                    neodbInfo: neodbContext?.album,
-                    isLoadingNeoDB: isLoadingNeoDB,
-                    showNeoDBUnmatchedHint: showNeoDBUnmatchedHint,
-                    onOpenNeoDBManage: onOpenNeoDBManage
-                )
-
-                AlbumDetailTabContainer(
-                    albumID: albumID,
-                    detail: detail,
-                    candidates: candidates,
-                    favoriteTrackIDs: favoriteTrackIDs,
-                    trackPresentation: trackPresentation,
-                    albumInsights: albumInsights,
-                    neodbContext: neodbContext,
-                    listeningStats: listeningStats,
-                    isLoadingNeoDB: isLoadingNeoDB,
-                    isLoadingNeoDBComments: isLoadingNeoDBComments,
-                    albumInsightGenerationState: albumInsightGenerationState,
-                    generationStatusMessage: generationStatusMessage,
-                    activeInsightJob: activeInsightJob,
-                    selectedTab: $selectedTab,
-                    isCurationExpanded: $isCurationExpanded,
-                    isSearchingCandidates: isSearchingCandidates,
-                    heroLayout: .phone,
-                    onSearch: onSearch,
-                    onConfirm: onConfirm,
-                    onGenerateInsight: onGenerateInsight,
-                    selectedInsightIndex: $selectedInsightIndex,
-                    insightViewMode: $insightViewMode
-                )
-            }
-            .padding(.top, 20)
-            .padding(.horizontal, 16)
-            .padding(.bottom, 108)
+        EditorialTabbedScrollView(
+            tabs: AlbumDetailTab.allCases,
+            selectedTab: $selectedTab,
+            title: \.title,
+            compact: true,
+            horizontalPadding: 16,
+            topPadding: 16,
+            headerSpacing: 16,
+            contentSpacing: 20,
+            accessibilityID: { UIAccessibilityID.editorialTab("albumDetail", $0.rawValue) }
+        ) {
+            AlbumHeroSection(
+                detail: detail,
+                resolvedArtworkURL: resolvedArtworkURL,
+                layout: .phone,
+                favoriteTrackCount: favoriteTrackIDs.count,
+                trackCountOverride: trackPresentation.trackCount,
+                totalDurationOverride: trackPresentation.totalDuration,
+                neodbInfo: neodbContext?.album,
+                isLoadingNeoDB: isLoadingNeoDB,
+                showNeoDBUnmatchedHint: showNeoDBUnmatchedHint,
+                onOpenNeoDBManage: onOpenNeoDBManage
+            )
+        } content: {
+            AlbumDetailTabContent(
+                albumID: albumID,
+                detail: detail,
+                candidates: candidates,
+                favoriteTrackIDs: favoriteTrackIDs,
+                trackPresentation: trackPresentation,
+                albumInsights: albumInsights,
+                neodbContext: neodbContext,
+                listeningStats: listeningStats,
+                isLoadingNeoDB: isLoadingNeoDB,
+                isLoadingNeoDBComments: isLoadingNeoDBComments,
+                albumInsightGenerationState: albumInsightGenerationState,
+                generationStatusMessage: generationStatusMessage,
+                activeInsightJob: activeInsightJob,
+                selectedTab: selectedTab,
+                isCurationExpanded: $isCurationExpanded,
+                isSearchingCandidates: isSearchingCandidates,
+                heroLayout: .phone,
+                onSearch: onSearch,
+                onConfirm: onConfirm,
+                onGenerateInsight: onGenerateInsight,
+                selectedInsightIndex: $selectedInsightIndex,
+                insightViewMode: $insightViewMode
+            )
         }
     }
 }
 
-private struct AlbumDetailTabContainer: View {
+private struct AlbumDetailTabContent: View {
     let albumID: Int64
     let detail: AlbumDetail
     let candidates: [ReleaseCandidate]
@@ -663,7 +687,7 @@ private struct AlbumDetailTabContainer: View {
     let albumInsightGenerationState: InsightGenerationState
     let generationStatusMessage: String?
     var activeInsightJob: InsightAnalysisJob? = nil
-    @Binding var selectedTab: AlbumDetailTab
+    let selectedTab: AlbumDetailTab
     @Binding var isCurationExpanded: Bool
     let isSearchingCandidates: Bool
     let heroLayout: AlbumHeroLayout
@@ -674,12 +698,7 @@ private struct AlbumDetailTabContainer: View {
     @Binding var insightViewMode: InsightViewMode
 
     var body: some View {
-        VStack(alignment: .leading, spacing: heroLayout.sectionSpacing) {
-            AlbumDetailEditorialTabBar(
-                selectedTab: $selectedTab,
-                compact: heroLayout == .phone
-            )
-
+        Group {
             if selectedTab == .info {
                 AlbumDetailContentView(
                     albumID: albumID,
@@ -750,55 +769,6 @@ enum AlbumDetailTab: String, Hashable, CaseIterable {
     }
 }
 
-private struct AlbumDetailEditorialTabBar: View {
-    @Binding var selectedTab: AlbumDetailTab
-    let compact: Bool
-    @Namespace private var tabNamespace
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: compact ? 24 : 28) {
-                ForEach(AlbumDetailTab.allCases, id: \.self) { tab in
-                    let isSelected = selectedTab == tab
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            selectedTab = tab
-                        }
-                    } label: {
-                        VStack(spacing: compact ? 8 : 7) {
-                            Text(tab.title)
-                                .font(.system(size: compact ? 15 : 14.5, weight: isSelected ? .semibold : .medium))
-                                .foregroundStyle(isSelected ? SonicTheme.textPrimary : SonicTheme.textSecondary)
-
-                            ZStack {
-                                Color.clear
-                                    .frame(height: 2.5)
-
-                                if isSelected {
-                                    Capsule()
-                                        .fill(SonicTheme.primary)
-                                        .frame(height: 2.5)
-                                        .matchedGeometryEffect(id: "albumDetailTabIndicator", in: tabNamespace)
-                                }
-                            }
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.top, compact ? 6 : 4)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-                }
-
-                Spacer(minLength: 0)
-            }
-
-            Divider()
-                .opacity(0.28)
-        }
-    }
-}
-
 private struct AlbumDetailContentView: View {
     let albumID: Int64
     let detail: AlbumDetail
@@ -831,13 +801,6 @@ private struct AlbumDetailContentView: View {
                 albumArtist: detail.artist
             )
 
-            if let listeningStats, listeningStats.totalPlays > 0 {
-                AlbumListeningHistorySection(
-                    stats: listeningStats,
-                    compact: heroLayout == .phone
-                )
-            }
-
             if let neodbContext, neodbContext.bound, !neodbContext.comments.isEmpty {
                 AlbumNeoDBCommentsCard(
                     comments: neodbContext.comments,
@@ -847,6 +810,14 @@ private struct AlbumDetailContentView: View {
             } else if neodbContext?.bound == true && isLoadingNeoDBComments {
                 AlbumNeoDBCommentsLoadingCard(compact: heroLayout == .phone)
             }
+
+            if let listeningStats, listeningStats.totalPlays > 0 {
+                AlbumListeningHistorySection(
+                    stats: listeningStats,
+                    compact: heroLayout == .phone
+                )
+            }
+            
         }
         .animation(.easeInOut(duration: 0.24), value: neodbContext?.bound == true)
     }

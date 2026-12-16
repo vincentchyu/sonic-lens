@@ -1071,6 +1071,33 @@ func (c *D1Client) checkIncrementalLimit(ctx context.Context, tableName string, 
 	return nil
 }
 
+// sliceIncrementalBatchByTime 在增量拉取超出单批上限时按时间边界安全截断，确保同秒记录不被拆散且水位线可逐步推进。
+func sliceIncrementalBatchByTime[T any](
+	items []*T,
+	limit int,
+	syncStartedAt time.Time,
+	getUpdatedAt func(*T) time.Time,
+) (batch []*T, nextWatermark time.Time, hasMore bool) {
+	if limit <= 0 || len(items) <= limit {
+		return items, syncStartedAt, false
+	}
+
+	overflowTS := getUpdatedAt(items[limit])
+	cutLen := 0
+	for i := limit - 1; i >= 0; i-- {
+		if getUpdatedAt(items[i]).Before(overflowTS) {
+			cutLen = i + 1
+			break
+		}
+	}
+	// 单秒内更新条数已超过单批上限，保留超限切片交由 checkIncrementalLimit 触发熔断保护。
+	if cutLen == 0 {
+		return items, syncStartedAt, true
+	}
+
+	return items[:cutLen], getUpdatedAt(items[cutLen]), true
+}
+
 // SyncTracks 同步曲目数据到 D1
 func (c *D1Client) SyncTracks(ctx context.Context, incremental bool) error {
 	log.Info(ctx, "Starting D1 tracks sync", zap.Bool("incremental", incremental))
@@ -1081,7 +1108,7 @@ func (c *D1Client) SyncTracks(ctx context.Context, incremental bool) error {
 		return err
 	}
 
-	// 从本地数据库获取曲目数据
+	// 从本地数据库获取曲目数据（增量模式多拉 1 条用于判断是否需要按时间边界分批推进）
 	tracks, err := c.getTracksFromLocal(ctx, incremental, lastSyncTime)
 	if err != nil {
 		return fmt.Errorf("failed to get tracks from local db: %w", err)
@@ -1091,26 +1118,38 @@ func (c *D1Client) SyncTracks(ctx context.Context, incremental bool) error {
 		log.Info(ctx, "No tracks to sync")
 		return nil
 	}
+	nextWatermark := syncStartedAt
+	hasMore := false
+	if incremental {
+		tracks, nextWatermark, hasMore = sliceIncrementalBatchByTime(
+			tracks, c.incrementalRowLimit(), syncStartedAt, func(t *model.Track) time.Time { return t.UpdatedAt },
+		)
+	}
 	if err := c.checkIncrementalLimit(ctx, "tracks", incremental, len(tracks)); err != nil {
 		return err
 	}
 
-	log.Info(ctx, "Got tracks from local db", zap.Int("count", len(tracks)))
+	log.Info(ctx, "Got tracks from local db", zap.Int("count", len(tracks)), zap.Bool("has_more", hasMore))
 
 	// 批量同步到 D1
 	if err := c.batchUpsertTracks(ctx, tracks); err != nil {
 		return fmt.Errorf("failed to batch upsert tracks: %w", err)
 	}
 
-	// 更新同步元数据水位为本轮拉取开始时间，避免同步期间新增记录漏同步
-	if err := c.updateSyncMetadataAt(ctx, "tracks", len(tracks), syncStartedAt); err != nil {
+	// 更新同步元数据水位为本批推进水位（全部追平则为本轮开始时间，截断则停在下一批首条时间戳）
+	if err := c.updateSyncMetadataAt(ctx, "tracks", len(tracks), nextWatermark); err != nil {
 		log.Warn(ctx, "Failed to update sync metadata", zap.Error(err))
 		if isD1DailyLimitError(err) {
 			return err
 		}
 	}
 
-	log.Info(ctx, "D1 tracks sync completed", zap.Int("synced_count", len(tracks)))
+	log.Info(
+		ctx, "D1 tracks sync completed",
+		zap.Int("synced_count", len(tracks)),
+		zap.Bool("has_more", hasMore),
+		zap.Time("next_watermark", nextWatermark),
+	)
 	return nil
 }
 
@@ -1119,9 +1158,9 @@ func (c *D1Client) getTracksFromLocal(ctx context.Context, incremental bool, las
 	[]*model.Track, error,
 ) {
 	if incremental {
-		// 增量同步:仅获取自上次同步后更新的记录
+		// 增量同步:仅获取自上次同步后更新的记录（多取 1 条判断是否有后续批次）
 		log.Info(ctx, "Performing incremental sync", zap.Time("last_sync_time", lastSyncTime))
-		return model.GetTracksUpdatedSince(ctx, lastSyncTime)
+		return model.GetTracksUpdatedSinceLimited(ctx, lastSyncTime, c.incrementalRowLimit()+1)
 	}
 
 	// 全量同步:获取所有记录
@@ -1238,24 +1277,36 @@ func (c *D1Client) SyncPlayRecords(ctx context.Context, incremental bool) error 
 		log.Info(ctx, "No play records to sync")
 		return nil
 	}
+	nextWatermark := syncStartedAt
+	hasMore := false
+	if incremental {
+		records, nextWatermark, hasMore = sliceIncrementalBatchByTime(
+			records, c.incrementalRowLimit(), syncStartedAt, func(r *model.TrackPlayRecord) time.Time { return r.UpdatedAt },
+		)
+	}
 	if err := c.checkIncrementalLimit(ctx, "track_play_records", incremental, len(records)); err != nil {
 		return err
 	}
 
-	log.Info(ctx, "Got play records from local db", zap.Int("count", len(records)))
+	log.Info(ctx, "Got play records from local db", zap.Int("count", len(records)), zap.Bool("has_more", hasMore))
 
 	if err := c.batchUpsertPlayRecords(ctx, records); err != nil {
 		return fmt.Errorf("failed to batch upsert play records: %w", err)
 	}
 
-	if err := c.updateSyncMetadataAt(ctx, "track_play_records", len(records), syncStartedAt); err != nil {
+	if err := c.updateSyncMetadataAt(ctx, "track_play_records", len(records), nextWatermark); err != nil {
 		log.Warn(ctx, "Failed to update sync metadata", zap.Error(err))
 		if isD1DailyLimitError(err) {
 			return err
 		}
 	}
 
-	log.Info(ctx, "D1 play records sync completed", zap.Int("synced_count", len(records)))
+	log.Info(
+		ctx, "D1 play records sync completed",
+		zap.Int("synced_count", len(records)),
+		zap.Bool("has_more", hasMore),
+		zap.Time("next_watermark", nextWatermark),
+	)
 	return nil
 }
 
@@ -1264,7 +1315,7 @@ func (c *D1Client) getPlayRecordsFromLocal(ctx context.Context, incremental bool
 ) {
 	if incremental {
 		log.Info(ctx, "Performing incremental sync for play records", zap.Time("last_sync_time", lastSyncTime))
-		return model.GetPlayRecordsUpdatedSince(ctx, lastSyncTime)
+		return model.GetPlayRecordsUpdatedSinceLimited(ctx, lastSyncTime, c.incrementalRowLimit()+1)
 	}
 	log.Info(ctx, "Performing full sync for play records")
 	return model.GetPlayRecordsUpdatedSince(ctx, time.Time{})
@@ -1403,24 +1454,36 @@ func (c *D1Client) SyncGenres(ctx context.Context, incremental bool) error {
 		log.Info(ctx, "No genres to sync")
 		return nil
 	}
+	nextWatermark := syncStartedAt
+	hasMore := false
+	if incremental {
+		genres, nextWatermark, hasMore = sliceIncrementalBatchByTime(
+			genres, c.incrementalRowLimit(), syncStartedAt, func(g *model.Genre) time.Time { return g.UpdatedAt },
+		)
+	}
 	if err := c.checkIncrementalLimit(ctx, "genres", incremental, len(genres)); err != nil {
 		return err
 	}
 
-	log.Info(ctx, "Got genres from local db", zap.Int("count", len(genres)))
+	log.Info(ctx, "Got genres from local db", zap.Int("count", len(genres)), zap.Bool("has_more", hasMore))
 
 	if err := c.batchUpsertGenres(ctx, genres); err != nil {
 		return fmt.Errorf("failed to batch upsert genres: %w", err)
 	}
 
-	if err := c.updateSyncMetadataAt(ctx, "genres", len(genres), syncStartedAt); err != nil {
+	if err := c.updateSyncMetadataAt(ctx, "genres", len(genres), nextWatermark); err != nil {
 		log.Warn(ctx, "Failed to update sync metadata", zap.Error(err))
 		if isD1DailyLimitError(err) {
 			return err
 		}
 	}
 
-	log.Info(ctx, "D1 genres sync completed", zap.Int("synced_count", len(genres)))
+	log.Info(
+		ctx, "D1 genres sync completed",
+		zap.Int("synced_count", len(genres)),
+		zap.Bool("has_more", hasMore),
+		zap.Time("next_watermark", nextWatermark),
+	)
 	return nil
 }
 
@@ -1822,7 +1885,7 @@ func (c *D1Client) getGenresFromLocal(ctx context.Context, incremental bool, las
 ) {
 	if incremental {
 		log.Info(ctx, "Performing incremental sync for genres", zap.Time("last_sync_time", lastSyncTime))
-		return model.GetGenresUpdatedSince(ctx, lastSyncTime)
+		return model.GetGenresUpdatedSinceLimited(ctx, lastSyncTime, c.incrementalRowLimit()+1)
 	}
 	log.Info(ctx, "Performing full sync for genres")
 	return model.GetGenresUpdatedSince(ctx, time.Time{})
