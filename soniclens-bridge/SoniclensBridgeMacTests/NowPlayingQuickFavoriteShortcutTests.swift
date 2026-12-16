@@ -35,6 +35,40 @@ final class NowPlayingQuickFavoriteShortcutTests: XCTestCase {
                 hasActiveNowPlaying: true
             )
         )
+
+        XCTAssertTrue(
+            MacNowPlayingQuickFavoriteShortcut.shouldTrigger(
+                keyCode: MacNowPlayingQuickFavoriteShortcut.periodKeyCode,
+                charactersIgnoringModifiers: "。",
+                modifierFlags: [],
+                isRepeat: false,
+                isAppActive: true,
+                isSameWindow: true,
+                isKeyWindow: true,
+                hasAttachedSheet: false,
+                hasModalWindow: false,
+                isTextInputFocused: false,
+                hasMarkedText: false,
+                hasActiveNowPlaying: true
+            )
+        )
+
+        XCTAssertTrue(
+            MacNowPlayingQuickFavoriteShortcut.shouldTrigger(
+                keyCode: MacNowPlayingQuickFavoriteShortcut.keypadDecimalKeyCode,
+                charactersIgnoringModifiers: nil,
+                modifierFlags: [.numericPad],
+                isRepeat: false,
+                isAppActive: true,
+                isSameWindow: true,
+                isKeyWindow: true,
+                hasAttachedSheet: false,
+                hasModalWindow: false,
+                isTextInputFocused: false,
+                hasMarkedText: false,
+                hasActiveNowPlaying: true
+            )
+        )
     }
 
     func testShouldIgnoreWhenInactiveOrTypingOrModifiedOrModal() {

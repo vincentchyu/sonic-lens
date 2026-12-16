@@ -293,9 +293,15 @@ private struct PadNowPlayingTopBar: View {
             ZStack(alignment: .center) {
                 HStack(spacing: 12) {
                     HStack(spacing: 10) {
-                        Text("正在播放")
-                            .font(.system(size: 28, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white)
+                        HStack(spacing: 7) {
+                            Circle()
+                                .fill(SonicTheme.amberAccent)
+                                .frame(width: 6, height: 6)
+                            Text("NOW PLAYING")
+                                .font(.system(size: 12, weight: .semibold))
+                                .tracking(1.2)
+                                .foregroundStyle(.white.opacity(0.68))
+                        }
 
                         if let statusBannerText {
                             PlaybackStatusBanner(text: statusBannerText)
@@ -316,13 +322,13 @@ private struct PadNowPlayingTopBar: View {
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 9)
                                 .background(
-                                    (lyricsFollowMode ? SonicTheme.amberAccent.opacity(0.18) : Color.white.opacity(0.10)),
+                                    Color.white.opacity(0.10),
                                     in: Capsule()
                                 )
                                 .overlay(
                                     Capsule()
                                         .stroke(
-                                            lyricsFollowMode ? SonicTheme.amberAccent.opacity(0.35) : Color.white.opacity(0.14),
+                                            Color.white.opacity(0.14),
                                             lineWidth: 0.8
                                         )
                                 )
@@ -424,7 +430,7 @@ private struct PadNowPlayingArtworkColumn: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 Text(nowPlaying.track)
-                    .font(.system(size: 32, weight: .bold, design: .rounded))
+                    .font(.system(size: 32, weight: .bold, design: .serif))
                     .foregroundStyle(.white)
                     .lineLimit(3)
 

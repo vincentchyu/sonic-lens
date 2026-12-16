@@ -1163,11 +1163,11 @@
 				};
 			};
 			buildConfigurationList = 6BD8AEB5B6C4295A3A170874 /* Build configuration list for PBXProject "SoniclensBridge" */;
-			developmentRegion = en;
+			developmentRegion = "zh-Hans";
 			hasScannedForEncodings = 0;
 			knownRegions = (
 				Base,
-				en,
+				"zh-Hans",
 			);
 			mainGroup = B76B6B017C3B17CF4CDE7420;
 			minimizedProjectReferenceProxies = 1;

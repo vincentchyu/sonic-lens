@@ -583,6 +583,26 @@ final class NowPlayingLyricsSnapshotTests: XCTestCase {
             onGenerateInsight: {}
         )
         assertValidPNG(at: compact900InsightsURL)
+
+        let compact900InsightsEmptyURL = try renderFluidStageSnapshot(
+            named: "now_playing_macos_compact_900x700_insights_empty.png",
+            size: CGSize(width: 900, height: 700),
+            isWindowFullscreen: false,
+            nowPlaying: sampleTrack,
+            lines: lines,
+            highlightedIndex: 2,
+            insights: [],
+            selectedTab: .insights,
+            isInsightPaneExpanded: false,
+            insightActionState: MacNowPlayingInsightActionState(
+                generationState: .idle,
+                statusMessage: nil,
+                activeModelLabel: nil,
+                isEnabled: true
+            ),
+            onGenerateInsight: {}
+        )
+        assertValidPNG(at: compact900InsightsEmptyURL)
     }
 
     private func renderFluidStageSnapshot(

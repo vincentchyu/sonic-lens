@@ -1286,7 +1286,11 @@ struct ToolbarTitleMenu: View {
 }
 
 enum MacNowPlayingQuickFavoriteShortcut {
+    static let periodKeyCode: UInt16 = 47
+    static let keypadDecimalKeyCode: UInt16 = 65
+
     static func shouldTrigger(
+        keyCode: UInt16? = nil,
         charactersIgnoringModifiers: String?,
         modifierFlags: NSEvent.ModifierFlags,
         isRepeat: Bool,
@@ -1316,7 +1320,10 @@ enum MacNowPlayingQuickFavoriteShortcut {
             return false
         }
 
-        return charactersIgnoringModifiers == "."
+        return keyCode == periodKeyCode
+            || keyCode == keypadDecimalKeyCode
+            || charactersIgnoringModifiers == "."
+            || charactersIgnoringModifiers == "。"
     }
 }
 
@@ -1444,6 +1451,7 @@ private final class MacNowPlayingShortcutMonitor {
         let hasModalWindow = NSApp.modalWindow != nil
 
         if MacNowPlayingQuickFavoriteShortcut.shouldTrigger(
+            keyCode: keyCode,
             charactersIgnoringModifiers: charactersIgnoringModifiers,
             modifierFlags: modifierFlags,
             isRepeat: isRepeat,

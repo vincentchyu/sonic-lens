@@ -1,6 +1,7 @@
 name: SoniclensBridge
 options:
   bundleIdPrefix: com.vincentchyu
+  developmentLanguage: zh-Hans
   deploymentTarget:
     macOS: "14.0"
     iOS: "17.0"
@@ -91,6 +92,7 @@ targets:
       path: SoniclensBridge/Info-macOS.plist
       properties:
         CFBundleName: "Soniclens Bridge"
+        CFBundleLocalizations: ["zh-Hans"]
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSLocalNetworkUsageDescription: "用于发现并连接 SonicLens 服务端"
@@ -128,6 +130,7 @@ targets:
       path: SoniclensBridge/Info-Pad.plist
       properties:
         CFBundleName: "Soniclens Bridge Pad"
+        CFBundleLocalizations: ["zh-Hans"]
         NSLocalNetworkUsageDescription: "用于发现并连接 SonicLens 服务端"
         NSAppleMusicUsageDescription: "用于读取本机 Apple Music 播放记录，将户外或离线听歌流水同步至 SonicLens 服务端"
         NSPhotoLibraryAddUsageDescription: "用于将分享图片保存到系统照片"
@@ -174,6 +177,7 @@ targets:
       path: SoniclensBridge/Info.plist
       properties:
         CFBundleName: "Soniclens Bridge Phone"
+        CFBundleLocalizations: ["zh-Hans"]
         NSLocalNetworkUsageDescription: "用于发现并连接 SonicLens 服务端"
         NSAppleMusicUsageDescription: "用于读取本机 Apple Music 播放记录，将户外或离线听歌流水同步至 SonicLens 服务端"
         NSPhotoLibraryAddUsageDescription: "用于将分享图片保存到系统照片"

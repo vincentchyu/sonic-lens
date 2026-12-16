@@ -1089,9 +1089,15 @@ struct NowPlayingTopBar: View {
             HStack(alignment: .center, spacing: columnSpacing) {
                 HStack(spacing: 10) {
                     if !hidesLeadingTitle {
-                        Text("正在播放")
-                            .font(.system(size: 26, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white)
+                        HStack(spacing: 7) {
+                            Circle()
+                                .fill(SonicTheme.amberAccent)
+                                .frame(width: 6, height: 6)
+                            Text("NOW PLAYING")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .tracking(1.2)
+                                .foregroundStyle(.white.opacity(0.68))
+                        }
                     }
 
                     if let statusBannerText {
@@ -1108,103 +1114,90 @@ struct NowPlayingTopBar: View {
 
                     Spacer(minLength: stageMode == .compactDual ? 8 : 12)
 
-                    HStack(spacing: stageMode == .compactDual ? 8 : 10) {
-                        if stageMode != .compactDual {
-                            Button {
-                                isInsightPaneExpanded.toggle()
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: isInsightPaneExpanded ? "sparkles" : "sparkles")
-                                        .font(.system(size: 11, weight: .semibold))
-                                    Text("音眸")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .lineLimit(1)
-                                    if !hasInsights && isGeneratingInsight {
-                                        ProgressView()
-                                            .controlSize(.mini)
-                                            .tint(.white.opacity(0.75))
-                                        Text("· 生成中")
-                                            .font(.system(size: 10, weight: .medium))
-                                            .foregroundStyle(.white.opacity(0.72))
+                    HStack(spacing: 6) {
+                        HStack(spacing: 2) {
+                            if stageMode != .compactDual {
+                                NowPlayingTopBarTextButton(
+                                    isActive: isInsightPaneExpanded,
+                                    accessibilityID: UIAccessibilityID.nowPlayingInsightToggle,
+                                    helpText: "展开或收起音眸伴读（⌘I）",
+                                    action: { isInsightPaneExpanded.toggle() }
+                                ) {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "sparkles")
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                        Text("音眸")
+                                            .font(.system(size: 11, weight: .semibold))
                                             .lineLimit(1)
-                                    } else if !hasInsights && !isInsightPaneExpanded {
-                                        Text("· 暂无")
-                                            .font(.system(size: 10, weight: .medium))
-                                            .foregroundStyle(.white.opacity(0.6))
+                                        if !hasInsights && isGeneratingInsight {
+                                            ProgressView()
+                                                .controlSize(.mini)
+                                                .tint(.white.opacity(0.75))
+                                            Text("· 生成中")
+                                                .font(.system(size: 10, weight: .medium))
+                                                .foregroundStyle(.white.opacity(0.72))
+                                                .lineLimit(1)
+                                        } else if !hasInsights && !isInsightPaneExpanded {
+                                            Text("· 暂无")
+                                                .font(.system(size: 10, weight: .medium))
+                                                .foregroundStyle(.white.opacity(0.56))
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                }
+                            }
+
+                            if hasLyrics {
+                                if stageMode != .compactDual {
+                                    NowPlayingTopBarDivider()
+                                }
+                                NowPlayingTopBarTextButton(
+                                    isActive: lyricsFollowMode,
+                                    accessibilityID: UIAccessibilityID.nowPlayingFollowButton,
+                                    helpText: lyricsFollowMode ? "切换为自由浏览歌词" : "恢复跟随播放滚动",
+                                    action: {
+                                        withAnimation(.easeInOut(duration: 0.16)) {
+                                            lyricsFollowMode.toggle()
+                                        }
+                                    }
+                                ) {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: lyricsFollowMode ? "dot.radiowaves.left.and.right" : "hand.draw")
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                        Text(lyricsFollowMode ? "跟随播放" : "自由浏览")
+                                            .font(.system(size: 11, weight: .semibold))
                                             .lineLimit(1)
                                     }
                                 }
-                                .fixedSize(horizontal: true, vertical: false)
-                                .foregroundStyle(.white.opacity(isInsightPaneExpanded ? 0.98 : 0.86))
-                                .padding(.horizontal, 13)
-                                .frame(height: 34)
-                                .sonicLiquidGlassCapsule(
-                                    tint: isInsightPaneExpanded ? SonicTheme.amberAccent : nil,
-                                    isActive: isInsightPaneExpanded,
-                                    performanceModeEnabled: performanceModeEnabled
-                                )
-                                .contentShape(Capsule())
                             }
-                            .buttonStyle(.plain)
-                            .contentShape(Capsule())
-                            .accessibilityIdentifier(UIAccessibilityID.nowPlayingInsightToggle)
-                            .help("展开或收起音眸伴读（⌘I）")
-                        }
 
-                        if hasLyrics {
-                            Button(action: {
-                                withAnimation(.easeInOut(duration: 0.16)) {
-                                    lyricsFollowMode.toggle()
+                            if let onTogglePlayPause {
+                                if stageMode != .compactDual || hasLyrics {
+                                    NowPlayingTopBarDivider()
                                 }
-                            }) {
-                                HStack(spacing: 6) {
-                                    Image(systemName: lyricsFollowMode ? "dot.radiowaves.left.and.right" : "hand.draw")
-                                        .font(.system(size: 11, weight: .semibold))
-                                    Text(lyricsFollowMode ? "跟随播放" : "自由浏览")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .lineLimit(1)
-                                }
-                                .fixedSize(horizontal: true, vertical: false)
-                                .foregroundStyle(.white.opacity(0.96))
-                                .padding(.horizontal, 13)
-                                .frame(height: 34)
-                                .sonicLiquidGlassCapsule(
-                                    tint: lyricsFollowMode ? SonicTheme.amberAccent : nil,
-                                    isActive: lyricsFollowMode,
-                                    performanceModeEnabled: performanceModeEnabled
+                                NowPlayingPlayPauseButton(
+                                    isPaused: isPaused,
+                                    isLoading: isPlaybackControlLoading,
+                                    compactToolbarStyle: true,
+                                    action: onTogglePlayPause
                                 )
-                                .contentShape(Capsule())
                             }
-                            .buttonStyle(.plain)
-                            .contentShape(Capsule())
-                            .accessibilityIdentifier(UIAccessibilityID.nowPlayingFollowButton)
-                        }
 
-                        if let onTogglePlayPause {
-                            NowPlayingPlayPauseButton(
-                                isPaused: isPaused,
-                                isLoading: isPlaybackControlLoading,
-                                action: onTogglePlayPause
+                            if stageMode != .compactDual || hasLyrics || onTogglePlayPause != nil {
+                                NowPlayingTopBarDivider()
+                            }
+                            NowPlayingFavoriteButton(
+                                status: favoriteStatus,
+                                isLoading: favoriteActionLoading,
+                                compactToolbarStyle: true,
+                                action: onFavorite
                             )
                         }
+                        .padding(3)
+                        .frame(height: 28)
+                        .modifier(NowPlayingTopBarSurfaceModifier())
 
-                        NowPlayingFavoriteButton(
-                            status: favoriteStatus,
-                            isLoading: favoriteActionLoading,
-                            action: onFavorite
-                        )
-                        Button(action: onClose) {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 13, weight: .bold))
-                                .foregroundStyle(.white.opacity(0.92))
-                                .frame(width: 34, height: 34)
-                                .sonicLiquidGlassCapsule(performanceModeEnabled: performanceModeEnabled)
-                                .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                        .contentShape(Capsule())
-                        .keyboardShortcut("j", modifiers: .command)
-                        .accessibilityIdentifier(UIAccessibilityID.nowPlayingCloseButton)
+                        NowPlayingTopBarCloseButton(action: onClose)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -1243,25 +1236,110 @@ struct NowPlayingTopBar: View {
                     selectedTab = tab
                 } label: {
                     Text(tab.rawValue)
-                        .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                        .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
-                        .foregroundStyle(.white.opacity(isSelected ? 0.98 : 0.68))
-                        .padding(.horizontal, 18)
-                        .frame(height: 30)
+                        .foregroundStyle(.white.opacity(isSelected ? 0.96 : 0.64))
+                        .padding(.horizontal, 14)
+                        .frame(height: 22)
                         .background(
-                            Capsule()
-                                .fill(isSelected ? Color.white.opacity(0.20) : Color.clear)
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(isSelected ? Color.white.opacity(0.14) : Color.clear)
                         )
-                        .contentShape(Capsule())
+                        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .contentShape(Capsule())
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
         }
         .padding(3)
-        .frame(height: 36)
-        .sonicLiquidGlassCapsule(performanceModeEnabled: performanceModeEnabled)
+        .frame(height: 28)
+        .modifier(NowPlayingTopBarSurfaceModifier())
+    }
+}
+
+private struct NowPlayingTopBarSurfaceModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.white.opacity(0.06))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(Color.white.opacity(0.10), lineWidth: 0.75)
+            )
+    }
+}
+
+private struct NowPlayingTopBarDivider: View {
+    var body: some View {
+        Rectangle()
+            .fill(Color.white.opacity(0.12))
+            .frame(width: 1, height: 13)
+    }
+}
+
+private struct NowPlayingTopBarTextButton<LabelContent: View>: View {
+    let isActive: Bool
+    let accessibilityID: String
+    let helpText: String
+    let action: () -> Void
+    @ViewBuilder let label: () -> LabelContent
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            label()
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(isActive ? SonicTheme.amberAccent : .white.opacity(isHovered ? 0.96 : 0.76))
+                .padding(.horizontal, 9)
+                .frame(height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isHovered ? Color.white.opacity(0.10) : Color.clear)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .onHover { hovering in
+            withAnimation(.easeInOut(duration: 0.12)) {
+                isHovered = hovering
+            }
+        }
+        .accessibilityIdentifier(accessibilityID)
+        .help(helpText)
+    }
+}
+
+private struct NowPlayingTopBarCloseButton: View {
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(.white.opacity(isHovered ? 0.96 : 0.66))
+                .frame(width: 28, height: 28)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(isHovered ? Color.white.opacity(0.10) : Color.clear)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .onHover { hovering in
+            withAnimation(.easeInOut(duration: 0.12)) {
+                isHovered = hovering
+            }
+        }
+        .keyboardShortcut("j", modifiers: .command)
+        .accessibilityIdentifier(UIAccessibilityID.nowPlayingCloseButton)
+        .help("收起正在播放（⌘J）")
     }
 }
 
@@ -1741,13 +1819,13 @@ private struct MacNowPlayingInsightEmptyActionView: View {
                             .tint(.white.opacity(0.9))
 
                         Text("音眸生成中")
-                            .font(.system(size: compact ? 11.5 : 12.5, weight: .semibold, design: .rounded))
+                            .font(.system(size: compact ? 11.5 : 12.5, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.72))
                     }
 
                     VStack(alignment: .leading, spacing: 8) {
                         Text(actionState.activeModelLabel ?? "正在构建曲目洞察")
-                            .font(.system(size: compact ? 17 : 22, weight: .semibold, design: .rounded))
+                            .font(.system(size: compact ? 18 : 23, weight: .bold, design: .serif))
                             .foregroundStyle(.white.opacity(0.96))
                             .fixedSize(horizontal: false, vertical: true)
 
@@ -1760,16 +1838,18 @@ private struct MacNowPlayingInsightEmptyActionView: View {
                 }
             } else {
                 HStack(spacing: 6) {
-                    Image(systemName: "sparkles")
+                    Circle()
+                        .fill(SonicTheme.amberAccent)
+                        .frame(width: 6, height: 6)
+                    Text("SONIC INSIGHT")
                         .font(.system(size: 11, weight: .semibold))
-                    Text("音眸")
-                        .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                        .tracking(1.1)
                 }
-                .foregroundStyle(.white.opacity(0.56))
+                .foregroundStyle(.white.opacity(0.62))
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text("暂无音眸")
-                        .font(.system(size: compact ? 18 : 24, weight: .bold, design: .rounded))
+                        .font(.system(size: compact ? 20 : 26, weight: .bold, design: .serif))
                         .foregroundStyle(.white.opacity(0.96))
 
                     Text("基于歌词与曲目语境，生成创作背景、段落赏析与双语对照。")
@@ -1807,13 +1887,13 @@ private struct MacNowPlayingInsightEmptyActionView: View {
                             }
 
                             Text(buttonTitle)
-                                .font(.system(size: compact ? 12.5 : 13.5, weight: .semibold, design: .rounded))
+                                .font(.system(size: compact ? 12.5 : 13.5, weight: .semibold))
                         }
                         .foregroundStyle(.white.opacity(0.96))
                         .padding(.horizontal, compact ? 16 : 20)
                         .frame(height: compact ? 34 : 38)
                         .sonicLiquidGlassCapsule(
-                            tint: .indigo,
+                            tint: SonicTheme.amberAccent,
                             isActive: true,
                             performanceModeEnabled: performanceModeEnabled
                         )
@@ -1899,7 +1979,7 @@ struct NowPlayingLeftPanel: View {
 
                 VStack(alignment: .leading, spacing: 6) {
                     Text(nowPlaying.track)
-                        .font(.system(size: titleFontSize, weight: .bold, design: .rounded))
+                        .font(.system(size: titleFontSize, weight: .bold, design: .serif))
                         .foregroundStyle(.white)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1968,8 +2048,9 @@ private struct NowPlayingEditorialInsightNote: View {
                 HStack(spacing: 5) {
                     Image(systemName: "sparkles")
                         .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(SonicTheme.amberAccent.opacity(isHovered ? 0.95 : 0.72))
                     Text("音眸导读")
-                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .font(.system(size: 11, weight: .semibold))
                 }
                 .foregroundStyle(.white.opacity(isHovered ? 0.78 : 0.44))
 
@@ -2054,7 +2135,7 @@ struct NowPlayingMetadataStrip: View {
                     .foregroundStyle(tint)
             }
             Text(text)
-                .font(.system(size: 11, weight: .semibold, design: isMonospaced ? .monospaced : .rounded))
+                .font(.system(size: 11, weight: .semibold, design: isMonospaced ? .monospaced : .default))
                 .foregroundStyle(.white.opacity(0.86))
                 .lineLimit(1)
         }
@@ -2062,11 +2143,7 @@ struct NowPlayingMetadataStrip: View {
         .padding(.vertical, 4)
         .background(
             Capsule(style: .continuous)
-                .fill(.white.opacity(0.09))
-        )
-        .overlay(
-            Capsule(style: .continuous)
-                .stroke(.white.opacity(0.13), lineWidth: 0.75)
+                .fill(.white.opacity(0.10))
         )
     }
 }
@@ -2105,7 +2182,7 @@ struct NowPlayingStageProgressTrack: View {
                     Capsule(style: .continuous)
                         .fill(Color.white.opacity(0.18))
                     Capsule(style: .continuous)
-                        .fill(Color.white.opacity(isHovered ? 0.96 : 0.84))
+                        .fill(SonicTheme.amberAccent.opacity(isHovered ? 1.0 : 0.88))
                         .frame(width: max(progress > 0 ? 4 : 0, fillWidth))
                 }
             }
@@ -2321,10 +2398,41 @@ struct CapsuleBadge: View {
     }
 }
 
+private struct NowPlayingCompactOrCapsuleModifier: ViewModifier {
+    let compactToolbarStyle: Bool
+    let isHovered: Bool
+    let glassTint: Color?
+    let isGlassActive: Bool
+    let performanceModeEnabled: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if compactToolbarStyle {
+            content
+                .frame(width: 26, height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isHovered ? Color.white.opacity(0.10) : Color.clear)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        } else {
+            content
+                .frame(width: 34, height: 34)
+                .sonicLiquidGlassCapsule(
+                    tint: glassTint,
+                    isActive: isGlassActive,
+                    performanceModeEnabled: performanceModeEnabled
+                )
+                .contentShape(Capsule())
+        }
+    }
+}
+
 struct NowPlayingPlayPauseButton: View {
     @Environment(\.sonicPerformanceModeEnabled) private var performanceModeEnabled
     let isPaused: Bool
     let isLoading: Bool
+    var compactToolbarStyle: Bool = false
     let action: () -> Void
     @State private var isHovered = false
 
@@ -2337,22 +2445,32 @@ struct NowPlayingPlayPauseButton: View {
                         .tint(.white.opacity(0.92))
                 } else {
                     Image(systemName: isPaused ? "play.fill" : "pause.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.94))
+                        .font(.system(size: compactToolbarStyle ? 11 : 13, weight: .semibold))
+                        .foregroundStyle(
+                            compactToolbarStyle
+                                ? (isPaused ? SonicTheme.amberAccent : .white.opacity(isHovered ? 0.96 : 0.80))
+                                : .white.opacity(0.94)
+                        )
                         .offset(x: isPaused ? 1 : 0)
                 }
             }
-            .frame(width: 34, height: 34)
-            .sonicLiquidGlassCapsule(
-                tint: isPaused ? .blue : nil,
-                isActive: isPaused || isHovered,
-                performanceModeEnabled: performanceModeEnabled
+            .modifier(
+                NowPlayingCompactOrCapsuleModifier(
+                    compactToolbarStyle: compactToolbarStyle,
+                    isHovered: isHovered,
+                    glassTint: isPaused ? SonicTheme.amberAccent : nil,
+                    isGlassActive: isPaused || isHovered,
+                    performanceModeEnabled: performanceModeEnabled
+                )
             )
-            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .buttonStyle(PressableButtonStyle())
-        .contentShape(Capsule())
+        .contentShape(
+            compactToolbarStyle
+                ? AnyShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                : AnyShape(Capsule())
+        )
         .disabled(isLoading)
         .onHover { hovering in
             withAnimation(.easeInOut(duration: 0.12)) {
@@ -2369,6 +2487,7 @@ struct NowPlayingFavoriteButton: View {
     @Environment(\.sonicPerformanceModeEnabled) private var performanceModeEnabled
     let status: NowPlayingFavoriteStatus
     let isLoading: Bool
+    var compactToolbarStyle: Bool = false
     let action: () -> Void
     @State private var isHovered = false
 
@@ -2378,24 +2497,30 @@ struct NowPlayingFavoriteButton: View {
                 if isLoading {
                     ProgressView()
                         .controlSize(.small)
-                        .tint(iconColor)
+                        .tint(resolvedIconColor)
                 } else {
                     Image(systemName: iconName)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(iconColor)
+                        .font(.system(size: compactToolbarStyle ? 11.5 : 13, weight: .semibold))
+                        .foregroundStyle(resolvedIconColor)
                 }
             }
-            .frame(width: 34, height: 34)
-            .sonicLiquidGlassCapsule(
-                tint: glassTint,
-                isActive: status != .none || isHovered,
-                performanceModeEnabled: performanceModeEnabled
+            .modifier(
+                NowPlayingCompactOrCapsuleModifier(
+                    compactToolbarStyle: compactToolbarStyle,
+                    isHovered: isHovered,
+                    glassTint: glassTint,
+                    isGlassActive: status != .none || isHovered,
+                    performanceModeEnabled: performanceModeEnabled
+                )
             )
-            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .buttonStyle(PressableButtonStyle())
-        .contentShape(Capsule())
+        .contentShape(
+            compactToolbarStyle
+                ? AnyShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                : AnyShape(Capsule())
+        )
         .disabled(!status.allowsFavoriteAction || isLoading)
         .onHover { hovering in
             withAnimation(.easeInOut(duration: 0.12)) {
@@ -2403,6 +2528,21 @@ struct NowPlayingFavoriteButton: View {
             }
         }
         .help(helpText)
+    }
+
+    private var resolvedIconColor: Color {
+        guard compactToolbarStyle else { return iconColor }
+        if isLoading {
+            return SonicTheme.amberAccent
+        }
+        switch status {
+        case .none:
+            return Color.white.opacity(isHovered ? 0.96 : 0.78)
+        case .pending, .partial, .full:
+            return SonicTheme.amberAccent
+        case .unfavoritePending:
+            return Color.white.opacity(0.90)
+        }
     }
 
     private var glassTint: Color? {
@@ -2656,7 +2796,7 @@ struct NowPlayingCornerTag: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 11, weight: .bold, design: .rounded))
+            .font(.system(size: 11, weight: .bold))
             .foregroundStyle(.white.opacity(0.96))
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
