@@ -39,8 +39,9 @@ type (
 )
 
 var (
-	tellFn     = applesciprt.Tell
-	runningApp atomic.Pointer[string]
+	tellFn           = applesciprt.Tell
+	findRunningAppFn = exec.FindRunningAppProcess
+	runningApp       atomic.Pointer[string]
 )
 
 // SupportedApps 列出支持的 Audirvana 应用名称（按探测优先级排序：Studio 优先，其次 Origin）。
@@ -49,30 +50,16 @@ var SupportedApps = []string{
 	common.AppAudirvanaOrigin,
 }
 
-// ResolveRunningApp 探测并返回当前正在运行的 Audirvana 应用名称（"Audirvana Studio" 或 "Audirvana Origin"）。
-// 如果两者均未运行，返回空字符串。
-func ResolveRunningApp(ctx context.Context) string {
-	script := fmt.Sprintf(
-		`set listApplicationProcessNames to name of every application process
-		if listApplicationProcessNames contains "%s" then
-			set AUDIRVANA_APP to "%s"
-		else if listApplicationProcessNames contains "%s" then
-			set AUDIRVANA_APP to "%s"
-		else
-			set AUDIRVANA_APP to ""
-		end if
-		return AUDIRVANA_APP`,
-		common.AppAudirvanaStudio, common.AppAudirvanaStudio,
-		common.AppAudirvanaOrigin, common.AppAudirvanaOrigin,
-	)
-
-	tell, err := tellFn(ctx, common.AppSystemEvents, script)
-	if err != nil {
+// ResolveRunningApp 通过原生系统进程表探测当前正在运行的 Audirvana 应用名称（"Audirvana Studio" 或 "Audirvana Origin"）。
+// 仅在进程存活时返回对应应用名并更新缓存，避免周期性拉起 osascript / System Events。
+func ResolveRunningApp(_ context.Context) string {
+	app, ok := findRunningAppFn(SupportedApps)
+	if !ok {
 		runningApp.Store(nil)
 		return ""
 	}
 
-	app := strings.TrimSpace(tell)
+	app = strings.TrimSpace(app)
 	if slices.Contains(SupportedApps, app) {
 		runningApp.Store(&app)
 		return app
@@ -117,6 +104,47 @@ func GetState(ctx context.Context) (playerState common.PlayerState, err error) {
 	return common.PlayerState(strings.TrimSpace(result)), nil
 }
 
+// GetSnapshot 单次探测并获取 Audirvana 的运行状态、播放态与曲目信息，将播放态轮询收敛为单次脚本。
+func GetSnapshot(ctx context.Context) (bool, common.PlayerState, *TrackInfo, error) {
+	app := ResolveRunningApp(ctx)
+	if app == "" {
+		return false, common.PlayerStateStopped, nil, nil
+	}
+
+	script := `set audirvanaState to (get player state) as string
+if audirvanaState is "Playing" then
+	set playingTrack to playing track title
+	set playingAlbum to playing track album
+	set playingArtist to playing track artist
+	set playingDuration to (playing track duration) as string
+	set playingPosition to (player position) as string
+	set playingUrl to playing track url
+	return audirvanaState & "|" & playingTrack & "|" & playingAlbum & "|" & playingArtist & "|" & playingDuration & "|" & playingPosition & "|" & playingUrl
+end if
+return audirvanaState`
+
+	tell, err := tellFn(ctx, app, script)
+	if err != nil {
+		ClearRunningAppCache()
+		alog.Warn(ctx, "获取 Audirvana 播放快照失败", zap.String("app", app), zap.Error(err))
+		return true, "", nil, err
+	}
+
+	trimmed := strings.TrimSpace(tell)
+	if trimmed == "" {
+		return true, common.PlayerStateStopped, nil, nil
+	}
+
+	stateRaw, rest, hasTrack := strings.Cut(trimmed, "|")
+	playerState := common.PlayerState(strings.TrimSpace(stateRaw))
+	if playerState != common.PlayerStatePlaying || !hasTrack {
+		return true, playerState, nil, nil
+	}
+
+	info := parseTrackInfoFields(ctx, app, strings.Split(rest, "|"))
+	return true, playerState, info, nil
+}
+
 // GetNowPlayingTrackInfo 使用 AppleScript 从正在运行的 Audirvana 应用获取当前正在播放的曲目信息。
 // 它返回一个指向 TrackInfo 结构体的指针，包含曲目的标题、专辑、艺术家、时长、播放位置、URL 以及应用标识。
 // 如果在执行 AppleScript 或解析数据时发生错误，函数会记录警告并返回 nil。
@@ -144,7 +172,10 @@ func GetNowPlayingTrackInfo(ctx context.Context) *TrackInfo {
 		alog.Warn(ctx, "获取 Audirvana 播放曲目失败", zap.String("app", app), zap.Error(err))
 		return nil
 	}
-	split := strings.Split(tell, "|")
+	return parseTrackInfoFields(ctx, app, strings.Split(tell, "|"))
+}
+
+func parseTrackInfoFields(ctx context.Context, app string, split []string) *TrackInfo {
 	info := &TrackInfo{
 		TrackBase: TrackBase{
 			AppName: app,

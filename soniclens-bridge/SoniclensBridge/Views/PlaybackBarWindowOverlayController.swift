@@ -443,7 +443,8 @@ final class NowPlayingWindowOverlayController {
         playbackStore: PlaybackStore,
         performanceModeEnabled: Bool,
         isVisible: Bool,
-        onClose: @escaping () -> Void
+        onClose: @escaping () -> Void,
+        onOpenAlbum: ((Int64) -> Void)? = nil
     ) {
         isOverlayVisible = isVisible
         let state = NowPlayingWindowOverlayRenderState(
@@ -453,7 +454,7 @@ final class NowPlayingWindowOverlayController {
         )
 
         if lastRenderState == state {
-            overlayView?.updateInteraction(onClose: onClose)
+            overlayView?.updateInteraction(onClose: onClose, onOpenAlbum: onOpenAlbum)
             if isVisible {
                 bringOverlayToFrontAndSyncChrome()
             } else {
@@ -470,7 +471,8 @@ final class NowPlayingWindowOverlayController {
             playbackStore: playbackStore,
             performanceModeEnabled: performanceModeEnabled,
             isVisible: isVisible,
-            onClose: onClose
+            onClose: onClose,
+            onOpenAlbum: onOpenAlbum
         )
 
         if isVisible {
@@ -568,6 +570,7 @@ struct NowPlayingWindowOverlayBridge: NSViewRepresentable {
     let performanceModeEnabled: Bool
     let isVisible: Bool
     let onClose: () -> Void
+    var onOpenAlbum: ((Int64) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(controller: controller)
@@ -589,7 +592,8 @@ struct NowPlayingWindowOverlayBridge: NSViewRepresentable {
             playbackStore: playbackStore,
             performanceModeEnabled: performanceModeEnabled,
             isVisible: isVisible,
-            onClose: onClose
+            onClose: onClose,
+            onOpenAlbum: onOpenAlbum
         )
     }
 
@@ -636,9 +640,11 @@ private final class NowPlayingWindowOverlayView: NSView {
         playbackStore: PlaybackStore,
         performanceModeEnabled: Bool,
         isVisible: Bool,
-        onClose: @escaping () -> Void
+        onClose: @escaping () -> Void,
+        onOpenAlbum: ((Int64) -> Void)? = nil
     ) {
         closeRelay.onClose = onClose
+        closeRelay.onOpenAlbum = onOpenAlbum
         if overlayEnvironment.performanceModeEnabled != performanceModeEnabled {
             overlayEnvironment.performanceModeEnabled = performanceModeEnabled
         }
@@ -664,8 +670,9 @@ private final class NowPlayingWindowOverlayView: NSView {
         setVisible(true)
     }
 
-    func updateInteraction(onClose: @escaping () -> Void) {
+    func updateInteraction(onClose: @escaping () -> Void, onOpenAlbum: ((Int64) -> Void)? = nil) {
         closeRelay.onClose = onClose
+        closeRelay.onOpenAlbum = onOpenAlbum
     }
 
     private func commonInit() {
@@ -723,9 +730,14 @@ private struct NowPlayingWindowOverlayRenderState: Equatable {
 
 private final class NowPlayingOverlayCloseRelay {
     var onClose: (() -> Void)?
+    var onOpenAlbum: ((Int64) -> Void)?
 
     func close() {
         onClose?()
+    }
+
+    func openAlbum(_ albumID: Int64) {
+        onOpenAlbum?(albumID)
     }
 }
 
@@ -735,9 +747,15 @@ private struct NowPlayingWindowOverlayRootView: View {
     let overlayEnvironment: NowPlayingOverlayEnvironment
 
     var body: some View {
-        NowPlayingView(nowPlaying: nowPlaying) {
-            closeRelay.close()
-        }
+        NowPlayingView(
+            nowPlaying: nowPlaying,
+            onClose: {
+                closeRelay.close()
+            },
+            onOpenAlbum: { albumID in
+                closeRelay.openAlbum(albumID)
+            }
+        )
         .environment(\.sonicPerformanceModeEnabled, overlayEnvironment.performanceModeEnabled)
         .ignoresSafeArea()
     }

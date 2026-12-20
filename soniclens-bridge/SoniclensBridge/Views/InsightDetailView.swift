@@ -1315,32 +1315,16 @@ struct InsightWorkbenchHeaderBar: View {
                 Spacer(minLength: 6)
 
                 if let regenerateTitle, let onRegenerate {
-                    Button(action: onRegenerate) {
-                        HStack(spacing: 4) {
-                            if isRegenerating {
-                                ProgressView()
-                                    .controlSize(.mini)
-                            } else {
-                                Image(systemName: "arrow.clockwise")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                            }
-                            Text(regenerateTitle)
-                                .font(SonicTypography.metaValue(compact: isCompact))
-                        }
-                        .foregroundStyle(
-                            isRegenerateDisabled
-                                ? (isImmersiveDark ? Color.white.opacity(0.35) : SonicTheme.textSecondary.opacity(0.45))
-                                : SonicTheme.amberAccent
-                        )
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(
-                            isImmersiveDark ? Color.white.opacity(0.08) : Color.primary.opacity(0.045),
-                            in: Capsule()
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(isRegenerateDisabled)
+                    InsightActionButton(
+                        title: regenerateTitle,
+                        systemImage: "arrow.clockwise",
+                        role: .compactToolbar,
+                        surface: isImmersiveDark ? .immersiveDark : .editorial,
+                        isLoading: isRegenerating,
+                        isDisabled: isRegenerateDisabled,
+                        compact: isCompact,
+                        action: onRegenerate
+                    )
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1383,9 +1367,13 @@ struct InsightDetailHeader: View {
                 .font(SonicTypography.editorialTitle())
                 .foregroundStyle(SonicTheme.textPrimary)
 
-            Text("\(insight.artist) · \(insight.album)")
-                .font(SonicTypography.heroSubtitle())
-                .foregroundStyle(SonicTheme.textSecondary)
+            ClickableArtistAlbumLine(
+                artist: insight.artist,
+                album: insight.album,
+                albumID: insight.albumID,
+                font: SonicTypography.heroSubtitle(),
+                artistColor: SonicTheme.textSecondary
+            )
 
             Divider()
                 .opacity(0.45)

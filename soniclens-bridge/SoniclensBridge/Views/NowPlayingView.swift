@@ -77,10 +77,16 @@ struct NowPlayingView: View {
 
     let nowPlaying: NowPlaying
     let onClose: () -> Void
+    var onOpenAlbum: ((Int64) -> Void)? = nil
 
-    init(nowPlaying: NowPlaying, onClose: @escaping () -> Void) {
+    init(
+        nowPlaying: NowPlaying,
+        onClose: @escaping () -> Void,
+        onOpenAlbum: ((Int64) -> Void)? = nil
+    ) {
         self.nowPlaying = nowPlaying
         self.onClose = onClose
+        self.onOpenAlbum = onOpenAlbum
         _displayNowPlaying = State(initialValue: nowPlaying)
     }
 
@@ -628,7 +634,8 @@ struct NowPlayingView: View {
                                     }
                                 },
                                 availableHeight: stageHeight,
-                                verticallyCentered: false
+                                verticallyCentered: false,
+                                onOpenAlbum: onOpenAlbum
                             )
                             .opacity(showsArtworkColumn ? 1 : 0)
                             .allowsHitTesting(showsArtworkColumn)
@@ -793,6 +800,7 @@ private struct NowPlayingLiveProgressBar: View {
 struct NowPlayingDisplaySnapshot: Equatable {
     let artist: String
     let album: String?
+    let albumID: Int64?
     let albumSubtitle: String?
     let track: String
     let duration: Int?
@@ -807,6 +815,7 @@ struct NowPlayingDisplaySnapshot: Equatable {
     init(nowPlaying: NowPlaying) {
         self.artist = nowPlaying.artist
         self.album = nowPlaying.album
+        self.albumID = nowPlaying.albumID
         self.albumSubtitle = nowPlaying.albumSubtitle
         self.track = nowPlaying.track
         self.duration = nowPlaying.duration
@@ -1875,33 +1884,16 @@ private struct MacNowPlayingInsightEmptyActionView: View {
                 }
 
                 if let onGenerate {
-                    Button(action: onGenerate) {
-                        HStack(spacing: 8) {
-                            if actionState.generationState == .loadingModels {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .tint(.white.opacity(0.94))
-                            } else {
-                                Image(systemName: "sparkles")
-                                    .font(.system(size: compact ? 12 : 13, weight: .semibold))
-                            }
-
-                            Text(buttonTitle)
-                                .font(.system(size: compact ? 12.5 : 13.5, weight: .semibold))
-                        }
-                        .foregroundStyle(.white.opacity(0.96))
-                        .padding(.horizontal, compact ? 16 : 20)
-                        .frame(height: compact ? 34 : 38)
-                        .sonicLiquidGlassCapsule(
-                            tint: SonicTheme.amberAccent,
-                            isActive: true,
-                            performanceModeEnabled: performanceModeEnabled
-                        )
-                        .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!actionState.isEnabled || actionState.isBusy)
-                    .opacity(actionState.isEnabled ? 1 : 0.45)
+                    InsightActionButton(
+                        title: buttonTitle,
+                        systemImage: "sparkles",
+                        role: .primary,
+                        surface: .immersiveDark,
+                        isLoading: actionState.generationState == .loadingModels,
+                        isDisabled: !actionState.isEnabled || actionState.isBusy,
+                        compact: compact,
+                        action: onGenerate
+                    )
                     .accessibilityIdentifier(UIAccessibilityID.nowPlayingInsightGenerateButton)
                 }
             }
@@ -1933,6 +1925,7 @@ struct NowPlayingLeftPanel: View {
     var onTapInsightHint: (() -> Void)? = nil
     var availableHeight: CGFloat? = nil
     var verticallyCentered: Bool = false
+    var onOpenAlbum: ((Int64) -> Void)? = nil
 
     private var resolvedInsightHint: String? {
         let raw = compactInsightHint ?? insightSummary
@@ -1984,10 +1977,16 @@ struct NowPlayingLeftPanel: View {
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    Text([nowPlaying.artist, nowPlaying.displayAlbumTitle].compactMap { $0 }.joined(separator: " · "))
-                        .font(.system(size: subtitleFontSize, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.76))
-                        .lineLimit(2)
+                    ClickableArtistAlbumLine(
+                        artist: nowPlaying.artist,
+                        album: nowPlaying.displayAlbumTitle,
+                        albumID: nowPlaying.albumID,
+                        font: .system(size: subtitleFontSize, weight: .medium),
+                        artistColor: Color.white.opacity(0.76),
+                        albumLinkColor: SonicTheme.primary,
+                        lineLimit: 2,
+                        onOpenAlbum: onOpenAlbum
+                    )
                 }
                 .textSelection(.enabled)
 

@@ -156,4 +156,75 @@ final class EditorialTabBarSnapshotTests: XCTestCase {
             .padding(20)
         }
     }
+
+    func testInsightActionButtonMatrixSnapshots() throws {
+        let lightURL = try SnapshotRenderer.render(
+            makeInsightActionButtonMatrixCanvas(isDark: false),
+            named: "insight_action_button_light.png",
+            size: CGSize(width: 680, height: 340),
+            appearance: .light
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: lightURL.path))
+
+        let darkURL = try SnapshotRenderer.render(
+            makeInsightActionButtonMatrixCanvas(isDark: true),
+            named: "insight_action_button_dark.png",
+            size: CGSize(width: 680, height: 340),
+            appearance: .dark
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: darkURL.path))
+    }
+
+    private func makeInsightActionButtonMatrixCanvas(isDark: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 14) {
+                EditorialTabBar(
+                    tabs: AlbumDetailTab.allCases,
+                    selectedTab: .constant(.insights),
+                    title: \.title,
+                    compact: false
+                )
+
+                HStack(spacing: 12) {
+                    InsightActionButton(title: "生成专辑音眸", role: .primary, surface: .editorial) {}
+                    InsightActionButton(title: "重新生成", role: .secondary, surface: .editorial) {}
+                    InsightActionButton(title: "读取模型中…", role: .primary, surface: .editorial, isLoading: true) {}
+                    InsightActionButton(title: "生成曲目音眸", role: .primary, surface: .editorial, isDisabled: true) {}
+                }
+
+                HStack(spacing: 12) {
+                    InsightActionButton(
+                        title: "重新生成",
+                        systemImage: "arrow.clockwise",
+                        role: .compactToolbar,
+                        surface: .editorial
+                    ) {}
+                    InsightActionButton(
+                        title: "生成中",
+                        systemImage: "arrow.clockwise",
+                        role: .compactToolbar,
+                        surface: .editorial,
+                        isLoading: true
+                    ) {}
+                }
+            }
+            .padding(20)
+            .background(SonicTheme.background)
+
+            HStack(spacing: 12) {
+                InsightActionButton(title: "生成音眸", role: .primary, surface: .immersiveDark) {}
+                InsightActionButton(title: "重新生成", role: .secondary, surface: .immersiveDark) {}
+                InsightActionButton(
+                    title: "重新生成",
+                    systemImage: "arrow.clockwise",
+                    role: .compactToolbar,
+                    surface: .immersiveDark
+                ) {}
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(red: 0.08, green: 0.09, blue: 0.12))
+        }
+        .background(isDark ? Color.black : SonicTheme.background)
+    }
 }

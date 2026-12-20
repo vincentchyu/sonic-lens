@@ -21,7 +21,7 @@ final class GenreAlbumsViewModel: ObservableObject {
 
     init(
         item: HomeHotGenrePresentationItem,
-        indexStore: LibraryIndexStore = LibraryIndexStore()
+        indexStore: LibraryIndexStore = .shared
     ) {
         self.rawGenreName = item.rawGenreName
         self.genreTitle = item.title
@@ -37,7 +37,7 @@ final class GenreAlbumsViewModel: ObservableObject {
         rank: Int? = nil,
         playCount: Int? = nil,
         accentKey: HomeHotAccentKey = .tide,
-        indexStore: LibraryIndexStore = LibraryIndexStore()
+        indexStore: LibraryIndexStore = .shared
     ) {
         self.rawGenreName = rawGenreName
         self.genreTitle = genreTitle

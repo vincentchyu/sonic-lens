@@ -52,4 +52,44 @@ final class AlbumInsightModelTests: XCTestCase {
         XCTAssertTrue(insight.orderedSections.isEmpty)
         XCTAssertNil(insight.metadata)
     }
+
+    func testNowPlayingPayloadStoreEnforcesLRUCacheLimit() async {
+        let store = NowPlayingPayloadStore.shared
+        await store.reset()
+
+        let server = ServerConfig(name: "Local", host: "127.0.0.1", port: 8082)
+        let emptyInsight = TrackInsightResponse(insights: [], recommendedInsightID: nil)
+
+        for idx in 1...60 {
+            let trackName = "Track-\(idx)"
+            let payload = TrackLyricsUpdatePayload(
+                artist: "Artist",
+                album: "Album",
+                track: trackName,
+                status: .ready,
+                lyrics: "[00:01.00] Line \(idx)",
+                hasLRC: true
+            )
+            await store.applyLyricsUpdate(payload, for: server)
+
+            let request = NowPlayingPayloadRequest(
+                serverBaseURL: server.baseURL.absoluteString,
+                artist: "Artist",
+                album: "Album",
+                track: trackName,
+                trackNumber: idx,
+                discNumber: 1
+            )
+            await store.updateCachedInsights(for: request, response: emptyInsight)
+        }
+
+        let count = await store.cachedSnapshotCount
+        let keys = await store.cachedSnapshotOrderKeys
+        XCTAssertEqual(count, 48)
+        XCTAssertEqual(keys.count, 48)
+        XCTAssertFalse(keys.contains { $0.contains("•Track-1•") })
+        XCTAssertTrue(keys.contains { $0.contains("•Track-60•") })
+
+        await store.reset()
+    }
 }

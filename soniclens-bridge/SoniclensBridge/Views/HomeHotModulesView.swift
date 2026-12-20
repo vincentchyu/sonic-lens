@@ -2216,6 +2216,13 @@ struct SonicJournalAlbumStage: View, Equatable {
 
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
+    /// 根据可用宽度动态推算可完整容纳的副唱片数量，不写死固定张数
+    static func recommendedMaxCompanions(forAvailableWidth availableWidth: CGFloat) -> Int {
+        // 主封面 208 + 间距 20 = 228；每张副封面 88 + 间距 12 = 100
+        let companionBudget = max(availableWidth - 228, 0)
+        return max(1, Int((companionBudget + 12) / 100))
+    }
+
     private var stageTitle: String {
         if compact {
             if periodDays <= 7 { return "本周常听唱片" }

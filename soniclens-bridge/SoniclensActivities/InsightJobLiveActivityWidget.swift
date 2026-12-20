@@ -522,31 +522,31 @@ private struct InsightPulsePalette {
         switch phase {
         case .queued:
             return InsightPulsePalette(
-                accent: Color(red: 0.46, green: 0.83, blue: 0.96),
-                center: Color(red: 0.20, green: 0.49, blue: 0.72),
-                fill: Color(red: 0.10, green: 0.18, blue: 0.32),
-                soft: Color(red: 0.60, green: 0.88, blue: 0.96)
+                accent: Color(red: 0.88, green: 0.72, blue: 0.42),
+                center: Color(red: 0.68, green: 0.50, blue: 0.20),
+                fill: Color(red: 0.20, green: 0.15, blue: 0.07),
+                soft: Color(red: 0.94, green: 0.82, blue: 0.56)
             )
         case .running:
             return InsightPulsePalette(
-                accent: Color(red: 0.22, green: 0.79, blue: 1.0),
-                center: Color(red: 0.10, green: 0.52, blue: 0.98),
-                fill: Color(red: 0.05, green: 0.12, blue: 0.36),
-                soft: Color(red: 0.56, green: 0.88, blue: 1.0)
+                accent: Color(red: 0.90, green: 0.66, blue: 0.26),
+                center: Color(red: 0.78, green: 0.52, blue: 0.14),
+                fill: Color(red: 0.24, green: 0.16, blue: 0.05),
+                soft: Color(red: 0.96, green: 0.80, blue: 0.46)
             )
         case .completed:
             return InsightPulsePalette(
-                accent: Color(red: 0.36, green: 0.92, blue: 0.55),
-                center: Color(red: 0.13, green: 0.70, blue: 0.33),
-                fill: Color(red: 0.05, green: 0.23, blue: 0.12),
-                soft: Color(red: 0.70, green: 0.97, blue: 0.77)
+                accent: Color(red: 0.36, green: 0.80, blue: 0.58),
+                center: Color(red: 0.18, green: 0.56, blue: 0.36),
+                fill: Color(red: 0.06, green: 0.20, blue: 0.12),
+                soft: Color(red: 0.68, green: 0.92, blue: 0.78)
             )
         case .failed, .canceled:
             return InsightPulsePalette(
-                accent: Color(red: 1.0, green: 0.45, blue: 0.45),
-                center: Color(red: 0.86, green: 0.18, blue: 0.18),
-                fill: Color(red: 0.28, green: 0.05, blue: 0.08),
-                soft: Color(red: 1.0, green: 0.76, blue: 0.76)
+                accent: Color(red: 0.96, green: 0.46, blue: 0.42),
+                center: Color(red: 0.78, green: 0.24, blue: 0.22),
+                fill: Color(red: 0.26, green: 0.07, blue: 0.08),
+                soft: Color(red: 0.98, green: 0.74, blue: 0.72)
             )
         }
     }

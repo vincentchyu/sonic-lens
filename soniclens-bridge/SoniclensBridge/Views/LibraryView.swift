@@ -437,6 +437,7 @@ struct TrackListView: View {
     @State private var committedQuery: String
     @State private var selectedTrack: Track?
     @State private var searchCommitTask: Task<Void, Never>?
+    @State private var lastExecutedQuery: String = ""
     @State private var measuredWidth: CGFloat = 0
 
     init(
@@ -631,6 +632,12 @@ struct TrackListView: View {
         }
         .accessibilityIdentifier(UIAccessibilityID.tracksScrollView)
         .task(id: "\(selectedSort.rawValue)|\(selectedFilter.rawValue)|\(committedQuery)") {
+            let trimmed = committedQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !showsInlineControls && committedQuery != lastExecutedQuery && !trimmed.isEmpty {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                guard !Task.isCancelled else { return }
+            }
+            lastExecutedQuery = committedQuery
             await viewModel.reloadTracks(sort: selectedSort, filter: selectedFilter, query: committedQuery)
         }
         .onChange(of: externalSort) { _, value in

@@ -196,6 +196,7 @@ type libraryUpdateBatcher struct {
 type WsTrackData struct {
 	Title           string                    `json:"title"`
 	Album           string                    `json:"album"`
+	AlbumID         int64                     `json:"album_id,omitzero"`
 	AlbumSubtitle   string                    `json:"album_subtitle"`
 	Artist          string                    `json:"artist"`
 	AppleMusic      bool                      `json:"apple_music"`

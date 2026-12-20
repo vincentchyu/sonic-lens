@@ -228,9 +228,25 @@ func (s *serviceImpl) GetInsightOnly(
 		return nil, err
 	}
 
+	var albumID int64
+	trackID := int64(0)
+	if trackObj != nil && trackObj.ID > 0 {
+		trackID = trackObj.ID
+	} else if len(insights) > 0 && insights[0].TrackID > 0 {
+		trackID = insights[0].TrackID
+	}
+	if trackID > 0 {
+		if ta, taErr := model.GetTrackAlbumByTrackID(ctx, trackID); taErr == nil && ta != nil && ta.AlbumID > 0 {
+			albumID = ta.AlbumID
+		}
+	}
+
 	ids := make([]int64, len(insights))
 	for i, ins := range insights {
 		ids[i] = ins.ID
+		if albumID > 0 {
+			ins.AlbumID = albumID
+		}
 	}
 
 	scoreMap, err := model.GetInsightsTotalScores(ctx, ids)
@@ -1084,7 +1100,16 @@ func (s *serviceImpl) RecordAlbumFeedback(
 }
 
 func getInsightByID(ctx context.Context, id int64) (*model.TrackInsight, error) {
-	return model.GetTrackInsightByID(ctx, id)
+	insight, err := model.GetTrackInsightByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if insight != nil && insight.TrackID > 0 {
+		if ta, taErr := model.GetTrackAlbumByTrackID(ctx, insight.TrackID); taErr == nil && ta != nil && ta.AlbumID > 0 {
+			insight.AlbumID = ta.AlbumID
+		}
+	}
+	return insight, nil
 }
 
 // getOrFetchLyrics 优先从数据库获取歌词，如果没有则调用 provider 获取并入库

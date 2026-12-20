@@ -17,14 +17,17 @@ dashboard:
 
 telemetry:
   name: "sonic-lens"                            # OpenTelemetry service.name
-  endpoint: "http://127.0.0.1:4317"             # SigNoz OTLP gRPC Collector 地址
+  disabled: true                                # 默认关闭，排障时可改 false 或设置 TELEMETRY_DISABLED=false
+  endpoint: "http://127.0.0.1:4317"             # OTLP gRPC Collector 地址；留空则保持 noop（不会回退 stdout）
   insecure: true                                # 本地 / 内网 collector 常见是明文 gRPC
-  sampler: 1.0                                  # 生产可按需降到 0.1 / 0.2
-  metricIntervalSeconds: 15                     # 指标导出周期
-  runtimeMetricsEnabled: true                   # 采集 Go runtime 指标
-  dbStatsMetricsEnabled: true                   # 采集 database/sql 连接池指标
+  sampler: 0.1                                  # 采样率 0~1；0 表示不采样，开发排障可设为 1.0
+  metricIntervalSeconds: 15                     # 指标导出周期（预留，当前未启用 meterProvider）
+  runtimeMetricsEnabled: false                  # 采集 Go runtime 指标（预留）
+  dbStatsMetricsEnabled: false                  # 采集 database/sql 连接池指标（预留）
   environment: "dev"                            # deployment.environment
-  # 当前应用代码只直连 trace + metrics；日志建议继续写本地文件，
+  # 仅显式配置 batcher: "stdout" 时才会输出 span 到标准输出；
+  # 也支持通过环境变量 TELEMETRY_DISABLED / TELEMETRY_ENDPOINT / TELEMETRY_SAMPLER 临时覆盖。
+  # 当前应用代码只直连 trace；日志建议继续写本地文件，
   # 再用 config/otelcol/filelog_signoz.yaml.example 的 filelog Collector 采集。
   # SigNoz 的日志 retention 请在管理端单独设置，例如 1 天；它与本地文件保留天数解耦。
 

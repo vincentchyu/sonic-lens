@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help init backend start stop restart reload status logs sonic-applemusic-helper macos dmg install-macos client-install ios ipad test test-go test-bridge ui-snapshots ui-verify-ios release-local release clean
+.PHONY: help init backend start stop restart reload status logs sonic-applemusic-helper sonic-audirvana-helper macos dmg install-macos client-install ios ipad test test-go test-bridge ui-snapshots ui-verify-ios release-local release clean
 
 # 自动探测 Go 编译器（优先 PATH，其次 asdf 活跃版本）
 GO_BIN := $(shell command -v go 2>/dev/null)
@@ -78,6 +78,12 @@ sonic-applemusic-helper:
 	@swiftc -O -framework Foundation -framework AppKit -framework ScriptingBridge ./tools/sonic-applemusic-helper/main.swift -o ./shell/bin/sonic-applemusic-helper
 	@chmod +x ./shell/bin/sonic-applemusic-helper
 	@echo "✅ 编译完成: ./shell/bin/sonic-applemusic-helper"
+
+sonic-audirvana-helper:
+	@mkdir -p ./shell/bin
+	@swiftc -O -framework Foundation -framework AppKit ./tools/sonic-audirvana-helper/main.swift -o ./shell/bin/sonic-audirvana-helper
+	@chmod +x ./shell/bin/sonic-audirvana-helper
+	@echo "✅ 编译完成: ./shell/bin/sonic-audirvana-helper"
 
 # ==============================================================================
 # macOS 客户端构建与打包（代理调度 package_macos.sh / sonic-lens-run.sh）

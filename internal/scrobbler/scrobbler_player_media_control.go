@@ -10,9 +10,10 @@ import (
 )
 
 var (
-	getMediaControlNowPlayingFn    = exec.GetMediaControlNowPlaying
-	getMediaControlNowPlayingImgFn = exec.GetMediaControlNowPlayingImg
-	controlMediaControlFn          = exec.ControlMediaControl
+	getMediaControlNowPlayingFn      = exec.GetMediaControlNowPlaying
+	getMediaControlNowPlayingFreshFn = exec.GetMediaControlNowPlayingFresh
+	getMediaControlNowPlayingImgFn   = exec.GetMediaControlNowPlayingImg
+	controlMediaControlFn            = exec.ControlMediaControl
 )
 
 // MediaControlTrackInfoWrapper 包装 media-control 返回结果以实现 PlayerInfoHandler。
@@ -130,6 +131,32 @@ type MediaControlPlayerController struct {
 	bundleID string
 }
 
+// Snapshot 单次拉取 MediaRemote 播放快照并推导运行态、播放态与曲目信息，避免单周期重复拉起 media-control。
+func (m *MediaControlPlayerController) Snapshot(ctx context.Context) (bool, string, common.PlayerInfoHandler, error) {
+	spanCtx, span := startPlayerControllerSpan(ctx, m.source, "snapshot")
+	defer span.End()
+
+	playing, err := getMediaControlNowPlayingFn(spanCtx)
+	if err != nil {
+		markPlayerSpanError(span, err)
+		return false, common.PlayerStateStopped, nil, err
+	}
+	if playing == nil || playing.BundleIdentifier != m.bundleID {
+		return false, common.PlayerStateStopped, nil, nil
+	}
+	if playing.Playing {
+		return true, common.PlayerStatePlaying, &MediaControlTrackInfoWrapper{
+			MediaControlNowPlayingInfo: playing,
+			baseWrapper:                BaseWrapper{},
+			source:                     m.source,
+		}, nil
+	}
+	if strings.TrimSpace(playing.Title) != "" {
+		return true, common.PlayerStatePaused, nil, nil
+	}
+	return true, common.PlayerStateStopped, nil, nil
+}
+
 func (m *MediaControlPlayerController) IsRunning(ctx context.Context) bool {
 	spanCtx, span := startPlayerControllerSpan(ctx, m.source, "is_running")
 	defer span.End()
@@ -206,7 +233,7 @@ func (m *MediaControlPlayerController) controlWithFocusGuard(ctx context.Context
 	spanCtx, span := startPlayerControllerSpan(ctx, m.source, "control_"+command)
 	defer span.End()
 
-	playing, err := getMediaControlNowPlayingFn(spanCtx)
+	playing, err := getMediaControlNowPlayingFreshFn(spanCtx)
 	if err != nil {
 		markPlayerSpanError(span, err)
 		return err

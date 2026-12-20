@@ -89,11 +89,21 @@ actor NowPlayingPayloadStore {
     static let shared = NowPlayingPayloadStore()
 
     private static let maxPushedLyricsCacheCount = 64
+    private static let maxSnapshotCacheCount = 48
 
     private var cache: [String: CachedSnapshotEntry] = [:]
+    private var snapshotCacheOrder: [String] = []
     private var inFlight: [String: Task<NowPlayingPayloadSnapshot?, Never>] = [:]
     private var pushedLyricsCache: [String: PushedLyricsEntry] = [:]
     private var pushedLyricsOrder: [String] = []
+
+    var cachedSnapshotCount: Int {
+        cache.count
+    }
+
+    var cachedSnapshotOrderKeys: [String] {
+        snapshotCacheOrder
+    }
 
     func snapshot(
         using server: ServerConfig,
@@ -101,6 +111,7 @@ actor NowPlayingPayloadStore {
     ) async -> NowPlayingPayloadSnapshot? {
         let key = request.requestKey
         if let cached = cache[key] {
+            touchCachedSnapshotKey(key)
             return cached.snapshot
         }
         if let running = inFlight[key] {
@@ -125,7 +136,7 @@ actor NowPlayingPayloadStore {
                 )
             }
             if resolved.isComplete {
-                cache[key] = CachedSnapshotEntry(request: request, snapshot: resolved)
+                storeCachedSnapshot(CachedSnapshotEntry(request: request, snapshot: resolved), forKey: key)
             }
         }
         return resolved
@@ -214,7 +225,7 @@ actor NowPlayingPayloadStore {
                 lyricLines: entry.snapshot.lyricLines,
                 insightResponse: response
             )
-            cache[key] = CachedSnapshotEntry(request: entry.request, snapshot: updatedSnapshot)
+            storeCachedSnapshot(CachedSnapshotEntry(request: entry.request, snapshot: updatedSnapshot), forKey: key)
             didUpdateExisting = true
         }
 
@@ -224,7 +235,7 @@ actor NowPlayingPayloadStore {
                 lyricLines: pushedLyrics.lines,
                 insightResponse: response
             )
-            cache[request.requestKey] = CachedSnapshotEntry(request: request, snapshot: updatedSnapshot)
+            storeCachedSnapshot(CachedSnapshotEntry(request: request, snapshot: updatedSnapshot), forKey: request.requestKey)
         }
     }
 
@@ -268,6 +279,7 @@ actor NowPlayingPayloadStore {
         }
         inFlight = [:]
         cache = [:]
+        snapshotCacheOrder = []
         pushedLyricsCache = [:]
         pushedLyricsOrder = []
     }
@@ -287,6 +299,22 @@ actor NowPlayingPayloadStore {
             return pushedLyricsCache[emptyAlbumKey]
         }
         return nil
+    }
+
+    private func touchCachedSnapshotKey(_ key: String) {
+        if let existingIndex = snapshotCacheOrder.firstIndex(of: key) {
+            snapshotCacheOrder.remove(at: existingIndex)
+        }
+        snapshotCacheOrder.append(key)
+    }
+
+    private func storeCachedSnapshot(_ entry: CachedSnapshotEntry, forKey key: String) {
+        cache[key] = entry
+        touchCachedSnapshotKey(key)
+        while snapshotCacheOrder.count > Self.maxSnapshotCacheCount {
+            let oldest = snapshotCacheOrder.removeFirst()
+            cache.removeValue(forKey: oldest)
+        }
     }
 
     private func storePushedLyrics(response: TrackLyricsResponse, lines: [LyricLine], key: String) {
@@ -347,7 +375,7 @@ actor NowPlayingPayloadStore {
                 lyricLines: lines,
                 insightResponse: entry.snapshot.insightResponse
             )
-            cache[key] = CachedSnapshotEntry(request: entry.request, snapshot: updatedSnapshot)
+            storeCachedSnapshot(CachedSnapshotEntry(request: entry.request, snapshot: updatedSnapshot), forKey: key)
         }
     }
 

@@ -58,7 +58,7 @@ func Init(
 
 			// 初始化播放器检查器
 			audirvanaChecker = NewBasePlayerChecker(
-				&AudirvanaPlayerController{},
+				NewAudirvanaPlayerController(),
 				common.PlayerAudirvana,
 				&pushCount,
 				&atomicPlaying,

@@ -59,6 +59,7 @@ struct TrackDetailView: View {
                             artworkURL: viewModel.resolvedArtworkURL,
                             isFavorite: isCurrentTrackFavorite,
                             layout: .regular,
+                            albumID: viewModel.resolvedAlbumID,
                             onToggleFavorite: toggleFavorite
                         )
 
@@ -109,6 +110,7 @@ struct TrackDetailView: View {
                             artworkURL: viewModel.resolvedArtworkURL,
                             isFavorite: isCurrentTrackFavorite,
                             layout: isPhoneLayout ? .phone : .regular,
+                            albumID: viewModel.resolvedAlbumID,
                             onToggleFavorite: toggleFavorite
                         )
                     } content: {
@@ -384,11 +386,19 @@ struct TrackDetailView: View {
                         Text(pair.0)
                             .font(SonicTypography.metaLabel(compact: isPhoneLayout))
                             .foregroundStyle(SonicTheme.textSecondary)
-                        Text(pair.1)
-                            .font(SonicTypography.listPrimary(compact: isPhoneLayout))
-                            .foregroundStyle(SonicTheme.textPrimary)
-                            .monospacedDigit()
-                            .lineLimit(2)
+                        if pair.0 == "专辑" {
+                            ClickableAlbumValueView(
+                                album: pair.1,
+                                albumID: viewModel.resolvedAlbumID,
+                                font: SonicTypography.listPrimary(compact: isPhoneLayout)
+                            )
+                        } else {
+                            Text(pair.1)
+                                .font(SonicTypography.listPrimary(compact: isPhoneLayout))
+                                .foregroundStyle(SonicTheme.textPrimary)
+                                .monospacedDigit()
+                                .lineLimit(2)
+                        }
                     }
                 }
             }
@@ -425,13 +435,13 @@ struct TrackDetailView: View {
                 if let message = viewModel.generationStatusMessage {
                     Text(message)
                         .font(SonicTypography.metaValue(compact: isPhoneLayout))
-                        .foregroundStyle(viewModel.insightGenerationState == .error ? Color.red : SonicTheme.textSecondary)
+                        .foregroundStyle(viewModel.insightGenerationState == .error ? Color(red: 0.78, green: 0.24, blue: 0.22) : SonicTheme.textSecondary)
                 }
 
                 if let inFlightHint = insightInFlightHint {
                     Text(inFlightHint)
                         .font(SonicTypography.metaValue(compact: isPhoneLayout))
-                        .foregroundStyle(Color.orange)
+                        .foregroundStyle(SonicTheme.amberAccent)
                 }
             }
 
@@ -459,26 +469,18 @@ struct TrackDetailView: View {
     }
 
     private var insightActionRow: some View {
-        HStack(spacing: 10) {
-            if viewModel.insights.isEmpty {
-                Button(action: startInsightGeneration) {
-                    Label("生成音眸解析", systemImage: "sparkles")
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(isInsightActionDisabled)
-            } else {
-                Button(action: startInsightGeneration) {
-                    Label("重新生成", systemImage: "sparkles")
-                }
-                .buttonStyle(.bordered)
-                .disabled(isInsightActionDisabled)
-            }
-
-            if viewModel.insightGenerationState == .loadingModels || viewModel.insightGenerationState == .generating {
-                ProgressView()
-                    .controlSize(.small)
-            }
-        }
+        let isLoading = viewModel.insightGenerationState == .loadingModels || viewModel.insightGenerationState == .generating
+        return InsightActionButton(
+            title: viewModel.insights.isEmpty
+                ? (viewModel.insightGenerationState == .loadingModels ? "读取模型中…" : "生成曲目音眸")
+                : (viewModel.insightGenerationState == .loadingModels ? "读取模型中…" : "重新生成"),
+            role: viewModel.insights.isEmpty ? .primary : .secondary,
+            surface: .editorial,
+            isLoading: isLoading,
+            isDisabled: isInsightActionDisabled,
+            compact: isPhoneLayout,
+            action: startInsightGeneration
+        )
     }
 
     private var isInsightActionDisabled: Bool {
@@ -767,6 +769,7 @@ struct TrackDetailHeader: View {
     let artworkURL: String?
     let isFavorite: Bool
     let layout: TrackDetailHeaderLayout
+    var albumID: Int64? = nil
     var onToggleFavorite: (() -> Void)? = nil
 
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -799,9 +802,13 @@ struct TrackDetailHeader: View {
                             .font(SonicTypography.editorialTitle(compact: false))
                             .foregroundStyle(SonicTheme.textPrimary)
 
-                        Text("\(track.artist) · \(track.album)")
-                            .font(SonicTypography.heroSubtitle(compact: false))
-                            .foregroundStyle(SonicTheme.textSecondary)
+                        ClickableArtistAlbumLine(
+                            artist: track.artist,
+                            album: track.album,
+                            albumID: albumID,
+                            font: SonicTypography.heroSubtitle(compact: false),
+                            artistColor: SonicTheme.textSecondary
+                        )
 
                         DetailMetaFlowLayout(horizontalSpacing: 10, verticalSpacing: 8) {
                             memoryPlayBadge
@@ -835,10 +842,14 @@ struct TrackDetailHeader: View {
                             .font(SonicTypography.editorialTitle(compact: true))
                             .foregroundStyle(SonicTheme.textPrimary)
 
-                        Text("\(track.artist) · \(track.album)")
-                            .font(SonicTypography.heroSubtitle(compact: true))
-                            .foregroundStyle(SonicTheme.textSecondary)
-                            .lineLimit(2)
+                        ClickableArtistAlbumLine(
+                            artist: track.artist,
+                            album: track.album,
+                            albumID: albumID,
+                            font: SonicTypography.heroSubtitle(compact: true),
+                            artistColor: SonicTheme.textSecondary,
+                            lineLimit: 2
+                        )
 
                         DetailMetaFlowLayout(horizontalSpacing: 8, verticalSpacing: 8) {
                             memoryPlayBadge

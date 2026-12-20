@@ -23,10 +23,16 @@ struct PadNowPlayingView: View {
 
     let nowPlaying: NowPlaying
     let onClose: () -> Void
+    var onOpenAlbum: ((Int64) -> Void)? = nil
 
-    init(nowPlaying: NowPlaying, onClose: @escaping () -> Void) {
+    init(
+        nowPlaying: NowPlaying,
+        onClose: @escaping () -> Void,
+        onOpenAlbum: ((Int64) -> Void)? = nil
+    ) {
         self.nowPlaying = nowPlaying
         self.onClose = onClose
+        self.onOpenAlbum = onOpenAlbum
         _displayNowPlaying = State(initialValue: nowPlaying)
     }
 
@@ -63,7 +69,8 @@ struct PadNowPlayingView: View {
                                 nowPlaying: current,
                                 insightTeaser: viewModel.insights.primaryInsight?.teaserText,
                                 favoriteStatusTagText: favoriteStatusTagText,
-                                favoriteStatusTagTone: favoriteStatusTagTone
+                                favoriteStatusTagTone: favoriteStatusTagTone,
+                                onOpenAlbum: onOpenAlbum
                             )
                             .frame(maxWidth: 420)
 
@@ -90,7 +97,8 @@ struct PadNowPlayingView: View {
                                     nowPlaying: current,
                                     insightTeaser: viewModel.insights.primaryInsight?.teaserText,
                                     favoriteStatusTagText: favoriteStatusTagText,
-                                    favoriteStatusTagTone: favoriteStatusTagTone
+                                    favoriteStatusTagTone: favoriteStatusTagTone,
+                                    onOpenAlbum: onOpenAlbum
                                 )
                                 PadNowPlayingContentColumn(
                                     viewModel: viewModel,
@@ -415,6 +423,7 @@ private struct PadNowPlayingArtworkColumn: View {
     let insightTeaser: String?
     let favoriteStatusTagText: String?
     let favoriteStatusTagTone: NowPlayingArtworkStatusTagTone?
+    var onOpenAlbum: ((Int64) -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -434,10 +443,16 @@ private struct PadNowPlayingArtworkColumn: View {
                     .foregroundStyle(.white)
                     .lineLimit(3)
 
-                Text([nowPlaying.artist, nowPlaying.displayAlbumTitle].compactMap { $0 }.joined(separator: " · "))
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.78))
-                    .lineLimit(2)
+                ClickableArtistAlbumLine(
+                    artist: nowPlaying.artist,
+                    album: nowPlaying.displayAlbumTitle,
+                    albumID: nowPlaying.albumID,
+                    font: .system(size: 17, weight: .medium),
+                    artistColor: .white.opacity(0.78),
+                    albumLinkColor: SonicTheme.primary,
+                    lineLimit: 2,
+                    onOpenAlbum: onOpenAlbum
+                )
 
                 DiscTrackBadgeRow(discNumber: nowPlaying.discNumber, trackNumber: nowPlaying.trackNumber)
             }

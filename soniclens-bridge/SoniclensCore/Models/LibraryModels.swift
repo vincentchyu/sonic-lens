@@ -234,10 +234,19 @@ struct LibrarySyncResponse: Codable {
     }
 }
 
+struct TrackIdentityDetailResponse: Decodable {
+    let albumID: Int64?
+
+    enum CodingKeys: String, CodingKey {
+        case albumID = "album_id"
+    }
+}
+
 struct Insight: Codable, Identifiable, Hashable {
     let id: Int64
     let artist: String
     let album: String
+    let albumID: Int64?
     let track: String
     let analysisSummary: String?
     let lyricsTranslation: String?
@@ -253,6 +262,7 @@ struct Insight: Codable, Identifiable, Hashable {
         case id
         case artist
         case album
+        case albumID = "album_id"
         case track
         case analysisSummary = "analysis_summary"
         case lyricsTranslation = "lyrics_translation"
@@ -270,6 +280,7 @@ struct Insight: Codable, Identifiable, Hashable {
         id = try container.decode(Int64.self, forKey: .id)
         artist = try container.decode(String.self, forKey: .artist)
         album = try container.decode(String.self, forKey: .album)
+        albumID = try container.decodeIfPresent(Int64.self, forKey: .albumID)
         track = try container.decode(String.self, forKey: .track)
         analysisSummary = try container.decodeIfPresent(String.self, forKey: .analysisSummary)
         lyricsTranslation = try container.decodeIfPresent(String.self, forKey: .lyricsTranslation)

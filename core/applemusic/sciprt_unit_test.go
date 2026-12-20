@@ -81,27 +81,30 @@ func TestTrackInfoFields(t *testing.T) {
 }
 
 func TestAppleMusicIsRunning(t *testing.T) {
-	orig := runAppleScriptFn
-	defer func() { runAppleScriptFn = orig }()
+	origRun := runAppleScriptFn
+	origIsRunning := isAppRunningFn
+	t.Cleanup(func() {
+		runAppleScriptFn = origRun
+		isAppRunningFn = origIsRunning
+	})
+
+	runAppleScriptFn = func(ctx context.Context, command string) (string, error) {
+		t.Fatal("IsRunning 应使用原生进程探测，不应触发 osascript")
+		return "", nil
+	}
 
 	t.Run("运行中返回true", func(t *testing.T) {
-		runAppleScriptFn = func(ctx context.Context, command string) (string, error) {
-			assert.Contains(t, command, `application "Music" is running`)
-			return "true", nil
+		isAppRunningFn = func(appName string) bool {
+			assert.Equal(t, "Music", appName)
+			return true
 		}
 		assert.True(t, IsRunning(t.Context()))
 	})
 
 	t.Run("未运行返回false", func(t *testing.T) {
-		runAppleScriptFn = func(ctx context.Context, command string) (string, error) {
-			return "false", nil
-		}
-		assert.False(t, IsRunning(t.Context()))
-	})
-
-	t.Run("执行出错返回false", func(t *testing.T) {
-		runAppleScriptFn = func(ctx context.Context, command string) (string, error) {
-			return "", errors.New("osascript timeout")
+		isAppRunningFn = func(appName string) bool {
+			assert.Equal(t, "Music", appName)
+			return false
 		}
 		assert.False(t, IsRunning(t.Context()))
 	})

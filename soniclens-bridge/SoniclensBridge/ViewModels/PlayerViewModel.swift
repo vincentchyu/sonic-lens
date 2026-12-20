@@ -49,8 +49,8 @@ final class PlayerViewModel: ObservableObject {
         let discNumber: Int?
     }
 
-    private var timer: Timer?
-    private var nextLyricTimer: Timer?
+    nonisolated(unsafe) private var timer: Timer?
+    nonisolated(unsafe) private var nextLyricTimer: Timer?
     private var progressAnchorDate: Date?
     private var progressAnchorTime: TimeInterval = 0
     private var lastSyncDate: Date?
@@ -88,6 +88,8 @@ final class PlayerViewModel: ObservableObject {
     }
 
     deinit {
+        timer?.invalidate()
+        nextLyricTimer?.invalidate()
         pendingLyricsReconcileTask?.cancel()
         lyricsParseTask?.cancel()
         insightJobReconcileTask?.cancel()
@@ -578,7 +580,8 @@ final class PlayerViewModel: ObservableObject {
             scheduleNextLyricTransition(from: startTime)
         }
 
-        // 0.5s 仅用于推动整秒进度条与静默超时判定，歌词切行改由 nextLyricTimer 精确预约
+        // 0.5s 仅用于推动整秒进度条与静默超时判定，歌词切行改由 nextLyricTimer 精确预约；暂停态不启动定时避免空转
+        guard nextState != .paused else { return }
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
@@ -611,6 +614,14 @@ final class PlayerViewModel: ObservableObject {
     func syncProgress(position: Int?, positionMs: Int?, receivedAt: Date = Date(), isPaused: Bool = false) {
         let incoming = resolvedTime(position: position, positionMs: positionMs)
         lastSyncDate = receivedAt
+        if playbackState == .paused && isPaused {
+            let now = Date()
+            progressAnchorTime = incoming
+            progressAnchorDate = now
+            updateTimelineAnchor(time: incoming, at: now, state: .paused)
+            applyPlaybackState(time: incoming, forceTimeUpdate: false, allowBackwardLineJump: true)
+            return
+        }
         if timer == nil || playbackState.isInactive {
             startProgress(position: position, positionMs: positionMs, receivedAt: receivedAt, isPaused: isPaused)
             return
@@ -620,6 +631,8 @@ final class PlayerViewModel: ObservableObject {
         setPlaybackState(nextState)
         let now = Date()
         if nextState == .paused {
+            timer?.invalidate()
+            timer = nil
             nextLyricTimer?.invalidate()
             nextLyricTimer = nil
             progressAnchorTime = incoming

@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
 	"go.opentelemetry.io/otel/trace"
+	"go.opentelemetry.io/otel/trace/noop"
 	"go.uber.org/zap"
 
 	"github.com/vincentchyu/sonic-lens/config"
@@ -65,7 +67,11 @@ func Init(telemetryConfig config.TelemetryConfig) error {
 // initTelemetry initializes the OpenTelemetry components
 func initTelemetry(cfg config.TelemetryConfig) error {
 	if cfg.Disabled {
-		zap.L().Info("Telemetry 已禁用")
+		tracerProvider = nil
+		meterProvider = nil
+		otel.SetTracerProvider(noop.NewTracerProvider())
+		otelLogger = zap.L()
+		zap.L().Info("Telemetry 已禁用", zap.String("trace_exporter", "noop"), zap.String("metric_exporter", "disabled"))
 		return nil
 	}
 
@@ -83,39 +89,23 @@ func initTelemetry(cfg config.TelemetryConfig) error {
 		return fmt.Errorf("failed to create resource: %w", err)
 	}
 
-	traceExporter, metricExporter, err := buildExporters(cfg)
+	traceExporter, _, err := buildExporters(cfg)
 	if err != nil {
 		return err
 	}
 
-	traceProviderOptions := []sdktrace.TracerProviderOption{
-		sdktrace.WithResource(res),
-		sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(resolveSampler(cfg.Sampler)))),
+	if traceExporter == nil {
+		tracerProvider = nil
+		otel.SetTracerProvider(noop.NewTracerProvider())
+	} else {
+		traceProviderOptions := []sdktrace.TracerProviderOption{
+			sdktrace.WithResource(res),
+			sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(resolveSampler(cfg.Sampler)))),
+			sdktrace.WithBatcher(traceExporter),
+		}
+		tracerProvider = sdktrace.NewTracerProvider(traceProviderOptions...)
+		otel.SetTracerProvider(tracerProvider)
 	}
-	if traceExporter != nil {
-		traceProviderOptions = append(traceProviderOptions, sdktrace.WithBatcher(traceExporter))
-	}
-	tracerProvider = sdktrace.NewTracerProvider(traceProviderOptions...)
-
-	meterProviderOptions := []sdkmetric.Option{
-		sdkmetric.WithResource(res),
-	}
-	if metricExporter != nil {
-		meterProviderOptions = append(
-			meterProviderOptions,
-			sdkmetric.WithReader(
-				sdkmetric.NewPeriodicReader(
-					metricExporter,
-					sdkmetric.WithInterval(resolveMetricInterval(cfg.MetricIntervalSeconds)),
-				),
-			),
-		)
-	}
-	// meterProvider = sdkmetric.NewMeterProvider(meterProviderOptions...)
-
-	// Set the global providers.
-	otel.SetTracerProvider(tracerProvider)
-	// otel.SetMeterProvider(meterProvider)
 
 	// Set the global propagator for trace context
 	otel.SetTextMapPropagator(
@@ -176,24 +166,18 @@ func buildExporters(
 	}
 
 	if !shouldUseOTLPExporter(cfg) {
-		traceExporter, err := stdouttrace.New(stdouttrace.WithoutTimestamps())
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to create stdout trace exporter: %w", err)
-		}
-		return traceExporter, nil, nil
+		// 未配置 OTLP endpoint 且未显式指定 stdout 时，保持 noop，避免静默把 span 写入日志文件
+		return nil, nil, nil
 	}
 
-	traceOptions, metricOptions := buildOTLPOptions(cfg)
+	traceOptions, _ := buildOTLPOptions(cfg)
 	traceExporter, err := otlptracegrpc.New(context.Background(), traceOptions...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to create otlp trace exporter: %w", err)
 	}
-	metricExporter, err := otlpmetricgrpc.New(context.Background(), metricOptions...)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to create otlp metric exporter: %w", err)
-	}
 
-	return traceExporter, metricExporter, nil
+	// 当前 meterProvider 尚未启用，不创建无消费方的 otlpmetricgrpc exporter，避免死连接与资源泄漏
+	return traceExporter, nil, nil
 }
 
 func buildOTLPOptions(cfg config.TelemetryConfig) ([]otlptracegrpc.Option, []otlpmetricgrpc.Option) {
@@ -226,13 +210,11 @@ func buildOTLPOptions(cfg config.TelemetryConfig) ([]otlptracegrpc.Option, []otl
 }
 
 func resolveServiceName(configured string) string {
-	if value := strings.TrimSpace(configured); value != "" {
-		return value
-	}
-	if value := strings.TrimSpace(os.Getenv("OTEL_SERVICE_NAME")); value != "" {
-		return value
-	}
-	return TracerName
+	return cmp.Or(
+		strings.TrimSpace(configured),
+		strings.TrimSpace(os.Getenv("OTEL_SERVICE_NAME")),
+		TracerName,
+	)
 }
 
 func resolveServiceVersion() string {
@@ -248,11 +230,9 @@ func resolveServiceVersion() string {
 
 func resolveSampler(value float64) float64 {
 	switch {
-	case value < 0:
+	case value <= 0:
 		return 0
 	case value > 1:
-		return 1
-	case value == 0:
 		return 1
 	default:
 		return value
@@ -293,13 +273,10 @@ func resolveTraceExporterKind(cfg config.TelemetryConfig) string {
 	if shouldUseOTLPExporter(cfg) {
 		return "otlp-grpc"
 	}
-	return "stdout-fallback"
+	return "noop"
 }
 
-func resolveMetricExporterKind(cfg config.TelemetryConfig) string {
-	if shouldUseOTLPExporter(cfg) {
-		return "otlp-grpc"
-	}
+func resolveMetricExporterKind(_ config.TelemetryConfig) string {
 	return "disabled"
 }
 

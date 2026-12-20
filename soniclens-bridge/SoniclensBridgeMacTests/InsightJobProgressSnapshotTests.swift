@@ -146,6 +146,66 @@ final class InsightJobProgressSnapshotTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
     }
 
+    func testDetailStandardLightRunningState() throws {
+        let job = Self.makeTrackMultiStepJob()
+        let canvas = ZStack {
+            SonicTheme.background
+            InsightJobProgressCardView(job: job, style: .standard, compact: false)
+                .padding(20)
+        }
+
+        let url = try SnapshotRenderer.render(
+            canvas,
+            named: "insight_progress_detail_running_light.png",
+            size: CGSize(width: 520, height: 390),
+            appearance: .light
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testInsightModelPickerLightAndDarkSnapshots() throws {
+        let platforms = [
+            AIPlatformOption(id: "gemini", displayName: "Gemini", defaultModel: "gemini-2.5-pro"),
+            AIPlatformOption(id: "omlx", displayName: "OMLX Local", defaultModel: "qwen3-next"),
+            AIPlatformOption(id: "openai", displayName: "OpenAI", defaultModel: "gpt-4o")
+        ]
+        let models = [
+            AIModelOption(id: "gemini-2.5-pro", displayName: "Gemini 2.5 Pro", isDefault: true),
+            AIModelOption(id: "gemini-2.5-flash", displayName: "Gemini 2.5 Flash", isDefault: false)
+        ]
+
+        let canvas = ZStack {
+            SonicTheme.contentSurface
+            InsightModelPickerContent(
+                subjectLabel: "专辑",
+                selectedAIPlatform: .constant("gemini"),
+                selectedAIModel: .constant("gemini-2.5-pro"),
+                availableAIPlatforms: platforms,
+                availableAIModels: models,
+                isConfirmDisabled: false,
+                onCancel: {},
+                onConfirm: {}
+            )
+            .padding(24)
+        }
+
+        let lightURL = try SnapshotRenderer.render(
+            canvas,
+            named: "insight_model_picker_light.png",
+            size: CGSize(width: 460, height: 320),
+            appearance: .light
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: lightURL.path))
+
+        let darkURL = try SnapshotRenderer.render(
+            canvas,
+            named: "insight_model_picker_dark.png",
+            size: CGSize(width: 460, height: 320),
+            appearance: .dark
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: darkURL.path))
+    }
+
     private static func makeTrackMultiStepJob() -> InsightAnalysisJob {
         InsightAnalysisJob(
             id: "job-snap-track",

@@ -13,6 +13,7 @@ struct AlbumGridView: View {
     #endif
     @State private var selectedAlbum: Album?
     @State private var measuredWidth: CGFloat = 0
+    @State private var lastExecutedQuery: String = ""
 
     init(
         viewModel: LibraryViewModel,
@@ -86,6 +87,12 @@ struct AlbumGridView: View {
         }
         .accessibilityIdentifier(UIAccessibilityID.albumsScrollView)
         .task(id: "\(sort.rawValue)|\(query)") {
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if query != lastExecutedQuery && !trimmed.isEmpty {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                guard !Task.isCancelled else { return }
+            }
+            lastExecutedQuery = query
             await viewModel.reloadAlbums(sort: sort, query: query)
         }
         #if !os(macOS)

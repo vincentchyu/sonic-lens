@@ -49,6 +49,7 @@ SonicLens 核心架构蓝图、领域规则、开发规范与防坑记忆。AI A
 - **可观测性红线**：链路追踪与指标全量收口至 `core/telemetry`（SigNoz OTLP gRPC）。HTTP 走 `otelgin`，Redis 走 `redisotel`，DB 走 GORM tracing 插件与 `otelsql` 连接池指标；禁止业务代码手写重复 span。
 - **错误处理**：禁止忽略错误，统一使用 `%w` 进行错误包装以保留调用链。
 - **测试边界规范**：默认 `go test -count=1 ./...` 必须 100% 独立、无实体库、无外部网络、秒级稳定运行；依赖真实外部资源/GUI 的测试用 `//go:build integration` 隔离；DAO/Service 单测统一使用 `internal/testutil` 内存库（SQLite 内存库/sqlmock），参考技能 `.agents/skills/soniclens-unit-test/`。
+- **macOS `osascript` 与短命 CLI 红线**：日常在终端调试或极少数低频控制/降级兜底时可放心使用 `osascript`，但**严禁将 `/usr/bin/osascript` 等无 App Bundle 身份的短命 CLI 放入高频 `cron` / `launchd` / 循环轮询热路径**（会持续触发 `lsd -10811` 导致硬盘过度写入，详见 [macos_osascript_lsd_disk_write_incident_report.md](./docs/macos_osascript_lsd_disk_write_incident_report.md)）；进程探测统一走 `core/exec` 原生 `sysctl`，高频 AppleEvent 交互统一收敛至常驻 Swift Helper（`RunLoop.main`）。
 
 ### 2.2 数据库设计与 DAO 规范 (GORM / MySQL)
 - **DAO 边界与事务**：所有 CRUD 必须在 `internal/model/`；跨表事务使用 `model.InTx(ctx, func(tx *gorm.DB) error)`，DAO 内部传递 `tx`。
@@ -113,6 +114,7 @@ SonicLens 核心架构蓝图、领域规则、开发规范与防坑记忆。AI A
 - **AI 抽象 (`core/ai/`)**：平台工厂 + `LLMProvider` 架构，统一对齐 OMLX 规范。`MultiStepAnalyzeTrack` 按翻译 (Step 1) -> 解读 (Step 2) -> 深度总结 (Step 3) 流式多步推进，支持纯音乐自动跳过与单步指数退避重试；上下文透传 `ContextKeyJobID` 便于全链路排障。
 - **播放热路径与 WS 解耦 (`internal/scrobbler/` & `core/websocket/`)**：`BasePlayerChecker` 热路径仅使用本地缓存立即推送 `now_playing`（零外部网络/AppleScript 阻塞），严格分离 `Paused`（移入 `pausedPlayingCache` 并单次推 `paused`）与 `Stopped` 状态，支持 `TriggerImmediateCheck()` 唤醒慢轮询及 `ControlPlayback` 多源裁决控制（`media-control` 内置 `bundleIdentifier` 焦点守卫）；封面、收藏、Last.fm `UpdateNowPlaying`（Latest-Wins）与达标 Scrobble（FIFO 队列先写本地流水再推 Last.fm 回写）分 4 通道异步执行并以 `sessionSeq` 防陈旧补推；`core/websocket` 采用 Per-Client Write Pump、首帧快照单播与慢客户端自动剔除。
 - **Apple Music 事件驱动采集 (`tools/sonic-applemusic-helper/` & `core/applemusic/`)**：优先通过 Swift 原生常驻 Helper（`NSDistributedNotificationCenter` + `ScriptingBridge` + NDJSON，编译至 `./shell/bin/sonic-applemusic-helper`）毫秒级唤醒 `BasePlayerChecker` 并零阻塞读取内存快照与收藏态，未就绪或异常时透明降级至 3 秒超时的轻量 AppleScript 采集；`/health` 通过 `collector` 暴露实时运行模式（`helper` / `fallback`）。
+- **Audirvana 常驻采集 (`tools/sonic-audirvana-helper/` & `core/audirvana/`)**：通过常驻 Swift Helper 在主线程 `RunLoop.main` 内执行预编译 `NSAppleScript` 采集快照并输出 NDJSON（编译至 `./shell/bin/sonic-audirvana-helper`），未运行时零脚本仅心跳保活，异常时降级至单次聚合脚本 `GetSnapshot`；严禁在 Go CLI 后台线程通过 CGO 直接调用 `NSAppleScript`（无 Cocoa 主 RunLoop 会导致 `AESendMessage` 死锁）。
 - **Last.fm 协议客户端 (`core/lastfm/`)**：自研可控超时 Last.fm v2.0 HTTP 客户端（Dial 3s / TLS 3s / Header 5s / 读 5s / 写 8s），全程透传 `ctx` 取消、接入 `telemetry.WrapHTTPClient`、支持瞬时错误单次重试与 50 条批量 Scrobble，已完全移除 `shkh/lastfm-go`。
 - **可观测性 (`core/telemetry/`)**：全局 SigNoz OTLP gRPC 接入；Scrobbler 坚持单曲长根 span + 阶段 event；HTTP Client 出站统一使用 `WrapHTTPClient` 注入追踪。
 - **D1 增量同步 (`internal/sync/d1_sync.go`)**：基于运行锁与时间戳增量同步；直连 `database/sql` 必须挂载 `otelsql` 指标。

@@ -51,6 +51,9 @@ type TrackInsight struct {
 
 	// 管理字段：是否禁用（禁用后 Dashboard 默认不可见）
 	IsDisabled bool `gorm:"column:is_disabled;type:tinyint(1);not null;default:0;index" json:"is_disabled"`
+
+	// AlbumID 为非持久化派生字段，用于向客户端透传关联专辑 ID。
+	AlbumID int64 `gorm:"-" json:"album_id,omitzero"`
 }
 
 // TrackInsightListItem 音眸列表摘要项，仅承载列表展示所需字段。

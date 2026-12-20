@@ -24,6 +24,7 @@ final class TrackDetailViewModel: ObservableObject {
     @Published var generationStatusMessage: String?
     @Published private(set) var activeInsightJob: InsightAnalysisJob?
     @Published var localLibraryTrack: Track?
+    @Published private(set) var resolvedAlbumID: Int64?
 
     private struct ActiveLyricsContext {
         let server: ServerConfig
@@ -34,7 +35,7 @@ final class TrackDetailViewModel: ObservableObject {
         let discNumber: Int?
     }
 
-    private let indexStore = LibraryIndexStore()
+    private let indexStore = LibraryIndexStore.shared
     private let artworkResolveService = ArtworkResolveService.shared
     private var artworkRequestKey: String = ""
     private var lyricsLoadSequence: UInt64 = 0
@@ -101,6 +102,7 @@ final class TrackDetailViewModel: ObservableObject {
         errorMessage = nil
         lyricsLoadFailed = false
         insightsLoadFailed = false
+        resolvedAlbumID = nil
         let client = APIClient(baseURL: server.baseURL)
         let requestKey = [artist, album ?? "", track, String(trackNumber ?? 0), String(discNumber ?? 0)].joined(separator: "•")
         artworkRequestKey = requestKey
@@ -150,9 +152,25 @@ final class TrackDetailViewModel: ObservableObject {
             }
         }()
 
+        async let albumIDTask: Int64? = fetchTrackAlbumID(
+            using: client,
+            artist: artist,
+            album: album,
+            track: track,
+            trackNumber: trackNumber,
+            discNumber: discNumber
+        )
+
         let (fetchedLyrics, fetchedLines, lyricsFailed) = await lyricsTask
         let (fetchedInsightResponse, insightsFailed) = await insightsTask
+        let fetchedAlbumID = await albumIDTask
         guard !Task.isCancelled, requestToken == lyricsLoadSequence else { return }
+
+        if let fetchedAlbumID, fetchedAlbumID > 0 {
+            resolvedAlbumID = fetchedAlbumID
+        } else if let insightAlbumID = fetchedInsightResponse?.insights.first(where: { ($0.albumID ?? 0) > 0 })?.albumID {
+            resolvedAlbumID = insightAlbumID
+        }
 
         insightsLoadFailed = insightsFailed
 
@@ -679,6 +697,41 @@ final class TrackDetailViewModel: ObservableObject {
                 URLQueryItem(name: "discNumber", value: discNumber.map(String.init))
             ]
         )
+    }
+
+    private func fetchTrackAlbumID(
+        using client: APIClient,
+        artist: String,
+        album: String?,
+        track: String,
+        trackNumber: Int?,
+        discNumber: Int?
+    ) async -> Int64? {
+        let trimmedAlbum = album?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !trimmedAlbum.isEmpty,
+              !track.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+
+        do {
+            let response: TrackIdentityDetailResponse = try await client.getJSON(
+                path: APIPath.track,
+                queryItems: [
+                    URLQueryItem(name: "artist", value: artist),
+                    URLQueryItem(name: "album", value: trimmedAlbum),
+                    URLQueryItem(name: "trackName", value: track),
+                    URLQueryItem(name: "trackNumber", value: trackNumber.map(String.init)),
+                    URLQueryItem(name: "discNumber", value: discNumber.map(String.init))
+                ]
+            )
+            if let albumID = response.albumID, albumID > 0 {
+                return albumID
+            }
+            return nil
+        } catch {
+            return nil
+        }
     }
 
     private static func recommendedInsightIndex(in insights: [Insight], recommendedInsightID: Int64?) -> Int {

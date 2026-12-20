@@ -30,10 +30,16 @@ struct PhoneNowPlayingView: View {
 
     let nowPlaying: NowPlaying
     let onClose: () -> Void
+    var onOpenAlbum: ((Int64) -> Void)? = nil
 
-    init(nowPlaying: NowPlaying, onClose: @escaping () -> Void) {
+    init(
+        nowPlaying: NowPlaying,
+        onClose: @escaping () -> Void,
+        onOpenAlbum: ((Int64) -> Void)? = nil
+    ) {
         self.nowPlaying = nowPlaying
         self.onClose = onClose
+        self.onOpenAlbum = onOpenAlbum
         _displayNowPlaying = State(initialValue: nowPlaying)
     }
 
@@ -294,10 +300,17 @@ struct PhoneNowPlayingView: View {
                 )
             }
 
-            Text([current.artist, current.album].compactMap { $0 }.joined(separator: " · "))
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(Color.white.opacity(0.74))
-                .multilineTextAlignment(.center)
+            ClickableArtistAlbumLine(
+                artist: current.artist,
+                album: current.displayAlbumTitle ?? current.album,
+                albumID: current.albumID,
+                font: .subheadline.weight(.medium),
+                artistColor: Color.white.opacity(0.74),
+                albumLinkColor: SonicTheme.primary,
+                lineLimit: 2,
+                centered: true,
+                onOpenAlbum: onOpenAlbum
+            )
 
             DiscTrackBadgeRow(discNumber: current.discNumber, trackNumber: current.trackNumber)
 

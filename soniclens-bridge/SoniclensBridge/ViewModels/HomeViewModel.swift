@@ -33,6 +33,7 @@ final class HomeViewModel: ObservableObject {
     private let cache = SnapshotCache()
     private let defaultTrendRange: Int
     private var loadRevision: Int = 0
+    private var periodRevision: Int = 0
     private var activeLoadRevision: Int = 0
     private var activeLoadServer: ServerConfig?
     private var queuedLoadServer: ServerConfig?
@@ -95,10 +96,14 @@ final class HomeViewModel: ObservableObject {
 
         guard let server else { return }
         if trendPoints.count < days || hourlyData.count < days {
-            async let refreshTask: Void = updateTopAlbums(using: server, days: days)
+            periodRevision &+= 1
+            let revision = periodRevision
+            async let refreshTask: Void = updateTopAlbums(using: server, days: days, revision: revision)
             async let trendTask = fetchTrendSnapshot(using: server, rangeDays: max(days, selectedTrendRange))
             await refreshTask
+            guard periodRevision == revision else { return }
             if let fetchedTrend = await trendTask {
+                guard periodRevision == revision else { return }
                 self.trendPoints = fetchedTrend.points
                 self.hourlyData = fetchedTrend.hourlyData
                 self.selectedTrendRange = fetchedTrend.rangeDays
@@ -111,17 +116,26 @@ final class HomeViewModel: ObservableObject {
     }
 
     // 独立拉取函数，方便局部刷新当前周期内的全维度榜单
-    func updateTopAlbums(using server: ServerConfig, days: Int) async {
+    func updateTopAlbums(using server: ServerConfig, days: Int, revision explicitRevision: Int? = nil) async {
+        let revision: Int
+        if let explicitRevision {
+            revision = explicitRevision
+        } else {
+            periodRevision &+= 1
+            revision = periodRevision
+        }
         self.topAlbumsDays = days
         do {
             async let albumsReq = fetchTopAlbums(server: server)
             async let tracksReq = fetchRanking(server: server)
             async let genresReq = fetchTopGenres(server: server)
             async let sourcesReq = fetchPlaySourceCounts(server: server)
-            self.topAlbums = try await albumsReq
-            self.topTracks = try await tracksReq
-            self.topGenres = try await genresReq
-            self.playSourceCounts = try await sourcesReq
+            let (albums, tracks, genres, sources) = try await (albumsReq, tracksReq, genresReq, sourcesReq)
+            guard periodRevision == revision else { return }
+            self.topAlbums = albums
+            self.topTracks = tracks
+            self.topGenres = genres
+            self.playSourceCounts = sources
             refreshDerivedState()
             saveCache()
         } catch {

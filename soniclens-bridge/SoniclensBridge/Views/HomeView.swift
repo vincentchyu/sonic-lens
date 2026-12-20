@@ -81,8 +81,7 @@ struct HomeContentView: View {
                     if activeLayoutModes.wideInsights {
                         let columnSpacing: CGFloat = 28
                         let halfColumnWidth = max((contentWidth - columnSpacing * 2 - 1) * 0.5, 320)
-                        let companionBudget = max(halfColumnWidth - 228, 0)
-                        let maxCompanions = max(2, min(6, Int((companionBudget + 12) / 100)))
+                        let maxCompanions = SonicJournalAlbumStage.recommendedMaxCompanions(forAvailableWidth: halfColumnWidth)
 
                         HStack(alignment: .top, spacing: columnSpacing) {
                             SonicJournalAlbumStage(
@@ -123,12 +122,14 @@ struct HomeContentView: View {
                             .frame(maxWidth: .infinity, alignment: .topLeading)
                         }
                     } else {
+                        let maxCompanions = SonicJournalAlbumStage.recommendedMaxCompanions(forAvailableWidth: contentWidth)
+
                         SonicJournalAlbumStage(
-                            items: Array(hotPresentation.albums.prefix(4)),
+                            items: Array(hotPresentation.albums.prefix(1 + maxCompanions)),
                             artworkBaseURL: currentServer?.artworkBaseURL,
                             totalAlbumsCount: hotPresentation.totalAlbumsCount,
                             periodDays: viewModel.topAlbumsDays,
-                            maxCompanions: 3,
+                            maxCompanions: maxCompanions,
                             compact: false,
                             onAlbumTap: onSelectAlbum
                         )
@@ -143,7 +144,7 @@ struct HomeContentView: View {
                             hourlyData: pulseSnapshot.hourlyData,
                             genres: hotPresentation.genres,
                             sources: hotPresentation.sources,
-                            availableWidth: min(contentWidth, 560),
+                            availableWidth: contentWidth,
                             onSelectGenre: { item in
                                 selectedGenreItem = item
                             },
@@ -3508,16 +3509,29 @@ struct SonicJournalPulsePanel: View, Equatable {
         lhs.previewHoveredCell == rhs.previewHoveredCell
     }
 
+    private static let maxPreferredCellSize: CGFloat = 13.5
+    private static let minPreferredCellSize: CGFloat = 11
+    private static let cellSpacing: CGFloat = 4
+    private static let yAxisWidth: CGFloat = 20
+    private static let yAxisLeadingTotal: CGFloat = 24 // yAxisWidth + cellSpacing
+
     private var columnsCount: Int {
-        let gridBudget = max(availableWidth - 28, 200)
-        let maxColsByWidth = max(7, min(30, Int((gridBudget + 4) / 19)))
+        let gridBudget = max(availableWidth - Self.yAxisLeadingTotal, 180)
+        let maxColsByWidth = max(7, Int((gridBudget + Self.cellSpacing) / (Self.minPreferredCellSize + Self.cellSpacing)))
         if rangeDays <= 7 {
             return 7
         }
         if rangeDays <= 31 {
             return min(rangeDays, maxColsByWidth)
         }
-        return min(max(18, maxColsByWidth), 30)
+        return min(max(18, maxColsByWidth), min(rangeDays, 48))
+    }
+
+    private func preferredMatrixWidth(for columns: Int) -> CGFloat {
+        let rawWidth = Self.yAxisLeadingTotal
+            + CGFloat(columns) * Self.maxPreferredCellSize
+            + CGFloat(max(columns - 1, 0)) * Self.cellSpacing
+        return min(availableWidth, rawWidth)
     }
 
     private let rowsCount = 4
@@ -3539,26 +3553,67 @@ struct SonicJournalPulsePanel: View, Equatable {
         }
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            pulseMatrixSection
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier(UIAccessibilityID.homeTrendSection)
+    private enum RingDockPlacement {
+        case sideBySideHorizontal
+        case sideBySideStacked
+        case below
+    }
 
-            genreRingSection
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier(UIAccessibilityID.homeProfileCard)
+    private func resolvedRingPlacement(matrixWidth: CGFloat) -> RingDockPlacement {
+        let remaining = availableWidth - matrixWidth - 24
+        if remaining >= 420 && !sources.isEmpty {
+            return .sideBySideHorizontal
+        }
+        if remaining >= 180 {
+            return .sideBySideStacked
+        }
+        return .below
+    }
+
+    var body: some View {
+        let cols = columnsCount
+        let matrixWidth = preferredMatrixWidth(for: cols)
+        let placement = resolvedRingPlacement(matrixWidth: matrixWidth)
+
+        Group {
+            switch placement {
+            case .sideBySideHorizontal, .sideBySideStacked:
+                HStack(alignment: .top, spacing: 24) {
+                    pulseMatrixSection(cols: cols, matrixWidth: matrixWidth)
+                        .frame(width: matrixWidth, alignment: .topLeading)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier(UIAccessibilityID.homeTrendSection)
+
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.08))
+                        .frame(width: 1)
+                        .padding(.vertical, 4)
+
+                    genreRingSection(
+                        layout: placement == .sideBySideHorizontal ? .horizontalDual : .stackedCompact
+                    )
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier(UIAccessibilityID.homeProfileCard)
+                }
+            case .below:
+                VStack(alignment: .leading, spacing: 20) {
+                    pulseMatrixSection(cols: cols, matrixWidth: matrixWidth)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier(UIAccessibilityID.homeTrendSection)
+
+                    genreRingSection(layout: .autoByAvailableWidth)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier(UIAccessibilityID.homeProfileCard)
+                }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
-    private var pulseMatrixSection: some View {
-        let cols = columnsCount
+    private func pulseMatrixSection(cols: Int, matrixWidth: CGFloat) -> some View {
         let buckets = aggregatedBuckets(columnsCount: cols)
         let activeHover = previewHoveredCell ?? hoveredCell
-        let maxGridWidth: CGFloat = rangeDays <= 7
-            ? 196
-            : min(max(availableWidth, 340), 580)
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 8) {
@@ -3583,55 +3638,47 @@ struct SonicJournalPulsePanel: View, Equatable {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .center, spacing: 8) {
-                    // Y 轴：4 个 6 小时时段密度标签
-                    VStack(spacing: 4) {
-                        ForEach(0..<rowsCount, id: \.self) { row in
-                            let isRowHighlighted = activeHover?.row == row
+                // Y 轴标签与密度矩阵共处同一 Grid，确保行高与垂直居中完全一致
+                Grid(alignment: .leading, horizontalSpacing: Self.cellSpacing, verticalSpacing: Self.cellSpacing) {
+                    ForEach(0..<rowsCount, id: \.self) { row in
+                        let isRowHighlighted = activeHover?.row == row
+                        GridRow {
                             Text(Self.rowStartLabels[row])
                                 .font(.system(size: 10, weight: isRowHighlighted ? .semibold : .regular, design: .monospaced))
                                 .foregroundStyle(isRowHighlighted ? SonicTheme.amberAccent : SonicTheme.textSecondary.opacity(0.75))
-                                .frame(width: 18, alignment: .leading)
-                                .frame(maxHeight: .infinity)
-                        }
-                    }
+                                .frame(width: Self.yAxisWidth, alignment: .leading)
 
-                    // 密度矩阵网格
-                    Grid(horizontalSpacing: 4, verticalSpacing: 4) {
-                        ForEach(0..<rowsCount, id: \.self) { row in
-                            GridRow {
-                                ForEach(0..<cols, id: \.self) { col in
-                                    let bucket = buckets[col]
-                                    let level = bucket.levels[row]
-                                    let coord = PulseCellCoordinate(row: row, col: col)
-                                    let isHovered = activeHover == coord
-                                    let isAxisMatch = activeHover != nil && (activeHover?.row == row || activeHover?.col == col)
+                            ForEach(0..<cols, id: \.self) { col in
+                                let bucket = buckets[col]
+                                let level = bucket.levels[row]
+                                let coord = PulseCellCoordinate(row: row, col: col)
+                                let isHovered = activeHover == coord
+                                let isAxisMatch = activeHover != nil && (activeHover?.row == row || activeHover?.col == col)
 
-                                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
-                                        .fill(Self.cellColor(level: level))
-                                        .aspectRatio(1, contentMode: .fit)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 3.5, style: .continuous)
-                                                .fill(isAxisMatch && !isHovered ? SonicTheme.amberAccent.opacity(0.10) : Color.clear)
-                                        )
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 3.5, style: .continuous)
-                                                .stroke(isHovered ? Self.hoverBorderColor : Color.clear, lineWidth: 1.5)
-                                        )
-                                        .contentShape(Rectangle())
-                                        .onHover { hovering in
-                                            if hovering {
-                                                hoveredCell = coord
-                                            } else if hoveredCell == coord {
-                                                hoveredCell = nil
-                                            }
+                                RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                                    .fill(Self.cellColor(level: level))
+                                    .aspectRatio(1, contentMode: .fit)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                                            .fill(isAxisMatch && !isHovered ? SonicTheme.amberAccent.opacity(0.10) : Color.clear)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                                            .stroke(isHovered ? Self.hoverBorderColor : Color.clear, lineWidth: 1.5)
+                                    )
+                                    .contentShape(Rectangle())
+                                    .onHover { hovering in
+                                        if hovering {
+                                            hoveredCell = coord
+                                        } else if hoveredCell == coord {
+                                            hoveredCell = nil
                                         }
-                                }
+                                    }
                             }
                         }
                     }
-                    .frame(maxWidth: .infinity)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .overlay(alignment: .top) {
                     if let activeHover,
                        (0..<rowsCount).contains(activeHover.row),
@@ -3655,11 +3702,11 @@ struct SonicJournalPulsePanel: View, Equatable {
                     }
                 }
 
-                // X 轴：真实日期跨度刻度
+                // X 轴：真实日期跨度刻度（20pt 标签宽 + 4pt 间距 = 24pt 左缩进）
                 HStack {
                     Text(buckets.first?.startDateLabel ?? "--")
                     Spacer()
-                    if buckets.count >= 5 {
+                    if buckets.count >= 10 {
                         Text(buckets[buckets.count / 2].startDateLabel)
                         Spacer()
                     }
@@ -3667,46 +3714,75 @@ struct SonicJournalPulsePanel: View, Equatable {
                 }
                 .font(.system(size: 10, weight: .regular, design: .monospaced))
                 .foregroundStyle(SonicTheme.textSecondary.opacity(0.75))
-                .padding(.leading, 26)
+                .padding(.leading, Self.yAxisLeadingTotal)
             }
-            .frame(maxWidth: maxGridWidth, alignment: .leading)
+            .frame(maxWidth: matrixWidth, alignment: .leading)
         }
     }
 
-    private var genreRingSection: some View {
+    private enum RingSectionLayout {
+        case autoByAvailableWidth
+        case horizontalDual
+        case stackedCompact
+    }
+
+    private func genreRingSection(layout: RingSectionLayout) -> some View {
         let topGenres = Array(genres.prefix(4))
         let topSources = Array(sources.prefix(4))
-        let showsDualRings = availableWidth >= 420 && !topSources.isEmpty
 
         return Group {
-            if showsDualRings {
-                HStack(alignment: .center, spacing: 20) {
-                    genreBreakdownBlock(topGenres)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.08))
-                        .frame(width: 1, height: 56)
-
-                    sourceBreakdownBlock(topSources)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+            switch layout {
+            case .horizontalDual:
+                dualHorizontalRings(topGenres: topGenres, topSources: topSources)
+            case .stackedCompact:
+                VStack(alignment: .leading, spacing: 10) {
+                    genreBreakdownBlock(topGenres, ringSize: 46, compactLegend: true)
+                    if !topSources.isEmpty {
+                        sourceBreakdownBlock(topSources, ringSize: 46, compactLegend: true)
+                    }
                 }
-            } else {
-                genreBreakdownBlock(topGenres)
+            case .autoByAvailableWidth:
+                let showsDualRings = availableWidth >= 420 && !topSources.isEmpty
+                if showsDualRings {
+                    dualHorizontalRings(topGenres: topGenres, topSources: topSources)
+                } else {
+                    genreBreakdownBlock(topGenres)
+                }
             }
         }
         .padding(.top, 4)
     }
 
-    private func genreBreakdownBlock(_ topGenres: [HomeHotGenrePresentationItem]) -> some View {
+    private func dualHorizontalRings(
+        topGenres: [HomeHotGenrePresentationItem],
+        topSources: [HomeHotSourcePresentationItem]
+    ) -> some View {
+        HStack(alignment: .center, spacing: 20) {
+            genreBreakdownBlock(topGenres)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Rectangle()
+                .fill(Color.primary.opacity(0.08))
+                .frame(width: 1, height: 56)
+
+            sourceBreakdownBlock(topSources)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func genreBreakdownBlock(
+        _ topGenres: [HomeHotGenrePresentationItem],
+        ringSize: CGFloat = 72,
+        compactLegend: Bool = false
+    ) -> some View {
         let totalCount = max(topGenres.reduce(0) { $0 + max($1.count, 0) }, 1)
 
-        return HStack(alignment: .center, spacing: 14) {
+        return HStack(alignment: .center, spacing: compactLegend ? 10 : 14) {
             Button {
                 onOpenDetailMode?(.genre)
             } label: {
                 AmberMonochromeDonutRing(counts: topGenres.map(\.count), totalCount: totalCount)
-                    .frame(width: 72, height: 72)
+                    .frame(width: ringSize, height: ringSize)
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
@@ -3716,7 +3792,7 @@ struct SonicJournalPulsePanel: View, Equatable {
                     .font(SonicTypography.listSecondary())
                     .foregroundStyle(SonicTheme.textSecondary)
             } else {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: compactLegend ? 2 : 6) {
                     ForEach(Array(topGenres.enumerated()), id: \.element.id) { index, item in
                         let percentage = Int((Double(max(item.count, 0)) / Double(totalCount) * 100).rounded())
                         Button {
@@ -3729,7 +3805,8 @@ struct SonicJournalPulsePanel: View, Equatable {
                             ringLegendRow(
                                 color: Self.amberRingShades[min(index, Self.amberRingShades.count - 1)],
                                 title: item.title,
-                                percentage: percentage
+                                percentage: percentage,
+                                compact: compactLegend
                             )
                         }
                         .buttonStyle(.plain)
@@ -3739,20 +3816,24 @@ struct SonicJournalPulsePanel: View, Equatable {
         }
     }
 
-    private func sourceBreakdownBlock(_ topSources: [HomeHotSourcePresentationItem]) -> some View {
+    private func sourceBreakdownBlock(
+        _ topSources: [HomeHotSourcePresentationItem],
+        ringSize: CGFloat = 72,
+        compactLegend: Bool = false
+    ) -> some View {
         let totalCount = max(topSources.reduce(0) { $0 + max($1.count, 0) }, 1)
 
-        return HStack(alignment: .center, spacing: 14) {
+        return HStack(alignment: .center, spacing: compactLegend ? 10 : 14) {
             Button {
                 onOpenDetailMode?(.source)
             } label: {
                 AmberMonochromeDonutRing(counts: topSources.map(\.count), totalCount: totalCount)
-                    .frame(width: 72, height: 72)
+                    .frame(width: ringSize, height: ringSize)
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: compactLegend ? 2 : 6) {
                 ForEach(Array(topSources.enumerated()), id: \.element.id) { index, item in
                     let percentage = Int((Double(max(item.count, 0)) / Double(totalCount) * 100).rounded())
                     Button {
@@ -3761,7 +3842,8 @@ struct SonicJournalPulsePanel: View, Equatable {
                         ringLegendRow(
                             color: Self.amberRingShades[min(index, Self.amberRingShades.count - 1)],
                             title: item.title,
-                            percentage: percentage
+                            percentage: percentage,
+                            compact: compactLegend
                         )
                     }
                     .buttonStyle(.plain)
@@ -3770,19 +3852,19 @@ struct SonicJournalPulsePanel: View, Equatable {
         }
     }
 
-    private func ringLegendRow(color: Color, title: String, percentage: Int) -> some View {
-        HStack(spacing: 7) {
+    private func ringLegendRow(color: Color, title: String, percentage: Int, compact: Bool = false) -> some View {
+        HStack(spacing: compact ? 5 : 7) {
             Circle()
                 .fill(color)
-                .frame(width: 6, height: 6)
+                .frame(width: compact ? 5 : 6, height: compact ? 5 : 6)
 
             Text(title)
-                .font(.system(size: 12, weight: .regular))
+                .font(.system(size: compact ? 11 : 12, weight: .regular))
                 .foregroundStyle(SonicTheme.textSecondary)
                 .lineLimit(1)
 
             Text("\(percentage)%")
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: compact ? 11 : 12, weight: .medium))
                 .monospacedDigit()
                 .foregroundStyle(SonicTheme.textPrimary.opacity(0.88))
         }

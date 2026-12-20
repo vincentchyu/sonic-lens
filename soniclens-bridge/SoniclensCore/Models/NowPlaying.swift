@@ -12,6 +12,7 @@ struct NowPlaying: Decodable {
 
     let artist: String
     let album: String?
+    let albumID: Int64?
     let albumSubtitle: String?
     let track: String
     let duration: Int?
@@ -33,6 +34,7 @@ struct NowPlaying: Decodable {
     enum CodingKeys: String, CodingKey {
         case artist
         case album
+        case albumID = "album_id"
         case albumSubtitle = "album_subtitle"
         case track = "title"
         case duration
@@ -96,6 +98,7 @@ struct NowPlaying: Decodable {
         NowPlaying(
             artist: artist,
             album: album,
+            albumID: albumID,
             albumSubtitle: albumSubtitle,
             track: track,
             duration: duration,
@@ -119,6 +122,7 @@ struct NowPlaying: Decodable {
     init(
         artist: String,
         album: String?,
+        albumID: Int64? = nil,
         albumSubtitle: String? = nil,
         track: String,
         duration: Int?,
@@ -139,6 +143,7 @@ struct NowPlaying: Decodable {
     ) {
         self.artist = artist
         self.album = album
+        self.albumID = albumID
         self.albumSubtitle = albumSubtitle
         self.track = track
         self.duration = duration

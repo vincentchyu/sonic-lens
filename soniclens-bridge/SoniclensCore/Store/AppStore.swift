@@ -1336,6 +1336,8 @@ actor ArtworkResolveService {
         let expiresAt: Date
     }
 
+    private static let maxCacheCount = 512
+
     private var cache: [ResolveKey: CacheEntry] = [:]
     private var inFlight: [ResolveKey: Task<ResolvedArtworkResource?, Never>] = [:]
 
@@ -1389,8 +1391,24 @@ actor ArtworkResolveService {
         inFlight.removeValue(forKey: key)
 
         let ttl: TimeInterval = resolved == nil ? 45 : 1800
-        cache[key] = CacheEntry(resource: resolved, expiresAt: now.addingTimeInterval(ttl))
+        let storedAt = Date()
+        cache[key] = CacheEntry(resource: resolved, expiresAt: storedAt.addingTimeInterval(ttl))
+        pruneCacheIfNeeded(now: storedAt)
         return resolved
+    }
+
+    private func pruneCacheIfNeeded(now: Date) {
+        guard cache.count > Self.maxCacheCount else { return }
+        cache = cache.filter { $0.value.expiresAt > now }
+        guard cache.count > Self.maxCacheCount else { return }
+        let overflow = cache.count - Self.maxCacheCount
+        let keysToRemove = cache
+            .sorted { $0.value.expiresAt < $1.value.expiresAt }
+            .prefix(overflow)
+            .map(\.key)
+        for key in keysToRemove {
+            cache.removeValue(forKey: key)
+        }
     }
 
     func resolveArtworkURL(

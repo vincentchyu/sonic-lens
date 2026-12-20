@@ -193,6 +193,7 @@
 		84F018AFA7942427130C0F8C /* InsightRouteModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = E15D2328B9E15DE706B932E1 /* InsightRouteModels.swift */; };
 		8678241048B0201FD5832F13 /* EditorialTabBarSnapshotTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4C5F7AB2744C18B588AC3E1D /* EditorialTabBarSnapshotTests.swift */; };
 		86FDA0E3BE7AE8649DA17E3D /* PadRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F68AA6A365DA7F594EA260FA /* PadRootView.swift */; };
+		889C5FA027EB049FBC56DBF8 /* InsightActionButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6F7F72AE755458FCE9CBB1C /* InsightActionButton.swift */; };
 		899AC39B961AFAE1B7A3FB6F /* BonjourDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3B07BABF61B211B60E61FB9E /* BonjourDiscovery.swift */; };
 		8A20E1A0F5F93252EB2F5CD5 /* GenreAlbumsViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 86648D8A9AE2384CAAE85BAA /* GenreAlbumsViewModel.swift */; };
 		8A7363A7038EE5250A9C6473 /* InsightDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0362CA3244A857F9B364CD22 /* InsightDetailView.swift */; };
@@ -332,6 +333,7 @@
 		E0E19E93632C48A6CF391A2C /* SharePosterViewFactory.swift in Sources */ = {isa = PBXBuildFile; fileRef = C104571EDEE07E22E563C5C1 /* SharePosterViewFactory.swift */; };
 		E252C00F7B2E137D818D3488 /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9447CC4E32C26C917C278B7E /* LibraryView.swift */; };
 		E32BA17FD9EBFC7355773493 /* InsightFeedbackModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 593CE3FAC5C239E81CA10C2D /* InsightFeedbackModels.swift */; };
+		E43408F78C6ABCB1AEC0FC05 /* InsightActionButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6F7F72AE755458FCE9CBB1C /* InsightActionButton.swift */; };
 		E4B456383FEA398C9B731D20 /* AlbumNeoDBSectionSnapshotTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CDAB0511A79DA65D3C9D43C /* AlbumNeoDBSectionSnapshotTests.swift */; };
 		E4F99B767AB400E451CDD67E /* GenreAlbumsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0277102B7F01B988C3F55649 /* GenreAlbumsSheet.swift */; };
 		E50C160BCC16A4BE489C8660 /* PhoneAppLayoutView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 370E98A0D2B7E7BBC0BAC720 /* PhoneAppLayoutView.swift */; };
@@ -354,6 +356,7 @@
 		F44E15F9B7B5E0A5EBAAF1E5 /* ShareTempFileStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E43F5A51A809E74A7258913 /* ShareTempFileStore.swift */; };
 		F4936AD8D4B380C2E835FBB1 /* AlbumDetailViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBBFCAD5691A19C887ED8D52 /* AlbumDetailViewModel.swift */; };
 		F4C6124B7DBDA94A61EBBD9C /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3578F13A37665F8AF823DBD /* RootView.swift */; };
+		F680176FC0FF8A722C46DC7E /* InsightActionButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6F7F72AE755458FCE9CBB1C /* InsightActionButton.swift */; };
 		F7E41475414B10D96D5B19B9 /* InsightLiveActivityAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = A790E11BB1E9AE9DA48263DB /* InsightLiveActivityAttributes.swift */; };
 		F8EB146AD5603BE04A662931 /* MiniPlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E015D6578BA697FDB4D66641 /* MiniPlayerView.swift */; };
 		F903BA12EA93D4F0DC848ED5 /* InsightFeedbackModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 593CE3FAC5C239E81CA10C2D /* InsightFeedbackModels.swift */; };
@@ -434,7 +437,7 @@
 		0E43F5A51A809E74A7258913 /* ShareTempFileStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareTempFileStore.swift; sourceTree = "<group>"; };
 		11484F7926C0D524D580806B /* PlayerViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlayerViewModel.swift; sourceTree = "<group>"; };
 		138431EA8C1F27F5F779891E /* LiveActivityArtworkSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveActivityArtworkSupport.swift; sourceTree = "<group>"; };
-		1480A22597B3C5079F109AC3 /* SoniclensActivities.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = SoniclensActivities.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		1480A22597B3C5079F109AC3 /* SoniclensActivities.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = SoniclensActivities.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		148B76A4CBE202211D3235B4 /* AppLayoutView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLayoutView.swift; sourceTree = "<group>"; };
 		153CD8B6F3D4A26F513452A2 /* MacToolbarAddressBarTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacToolbarAddressBarTests.swift; sourceTree = "<group>"; };
 		178D0AB5AB063A1D58E42004 /* ListeningProfileSnapshotTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListeningProfileSnapshotTests.swift; sourceTree = "<group>"; };
@@ -455,7 +458,7 @@
 		32C14962F848B634901C3A54 /* NavigationCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NavigationCoordinator.swift; sourceTree = "<group>"; };
 		339F1CB6F00D6A9422DFCA42 /* FavoriteModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FavoriteModels.swift; sourceTree = "<group>"; };
 		34267BD0116B57097C1C9D35 /* SharePayloadPaginator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharePayloadPaginator.swift; sourceTree = "<group>"; };
-		34CB3297A168BF756E621733 /* SoniclensBridgePad.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = SoniclensBridgePad.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		34CB3297A168BF756E621733 /* SoniclensBridgePad.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SoniclensBridgePad.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		355D2E3B62DEF1C97D5FC2EC /* FavoriteActionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FavoriteActionStore.swift; sourceTree = "<group>"; };
 		370E98A0D2B7E7BBC0BAC720 /* PhoneAppLayoutView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneAppLayoutView.swift; sourceTree = "<group>"; };
 		38AFE3DB1739AAF314F56DAC /* LibrarySyncService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarySyncService.swift; sourceTree = "<group>"; };
@@ -464,7 +467,7 @@
 		3CDAB0511A79DA65D3C9D43C /* AlbumNeoDBSectionSnapshotTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlbumNeoDBSectionSnapshotTests.swift; sourceTree = "<group>"; };
 		3DDD9BF545CF65A4E860511E /* InsightJobPhase.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InsightJobPhase.swift; sourceTree = "<group>"; };
 		3F5AB615C27684FC5CF539EF /* InsightLiveActivityManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InsightLiveActivityManager.swift; sourceTree = "<group>"; };
-		4108CCA09E46FF6CFD3E1314 /* SoniclensBridgePhone.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = SoniclensBridgePhone.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		4108CCA09E46FF6CFD3E1314 /* SoniclensBridgePhone.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SoniclensBridgePhone.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		43181A2E6B98557579BBBD91 /* AppStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStore.swift; sourceTree = "<group>"; };
 		436F99C24F89C557EC7DC5A6 /* MobileScrobbleModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileScrobbleModels.swift; sourceTree = "<group>"; };
 		44ACDA58B4F1CCCECE1C02A1 /* Snapshots.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Snapshots.swift; sourceTree = "<group>"; };
@@ -526,6 +529,7 @@
 		B193250B29E92A6568DF940B /* NowPlayingService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NowPlayingService.swift; sourceTree = "<group>"; };
 		B449B89006039F519AB50033 /* MacRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacRootView.swift; sourceTree = "<group>"; };
 		B58529120F33FADAB031DB7E /* SoniclensActivitiesBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoniclensActivitiesBundle.swift; sourceTree = "<group>"; };
+		B6F7F72AE755458FCE9CBB1C /* InsightActionButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InsightActionButton.swift; sourceTree = "<group>"; };
 		B80934AD3191961BA52F8409 /* ImmersiveLyricsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImmersiveLyricsView.swift; sourceTree = "<group>"; };
 		B9D6EE5141125E69C9EE4D4E /* HomeHotModulePresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HomeHotModulePresentation.swift; sourceTree = "<group>"; };
 		BBBFCAD5691A19C887ED8D52 /* AlbumDetailViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AlbumDetailViewModel.swift; sourceTree = "<group>"; };
@@ -869,6 +873,7 @@
 			children = (
 				18B7395C408612BAF8A3BE5E /* EditorialTabBar.swift */,
 				B80934AD3191961BA52F8409 /* ImmersiveLyricsView.swift */,
+				B6F7F72AE755458FCE9CBB1C /* InsightActionButton.swift */,
 				C8D93C9902146BFEA721D447 /* InsightJobProgressView.swift */,
 				02C14E9FD7A5EB67655F5FD8 /* NowPlayingStageLayout.swift */,
 			);
@@ -1134,9 +1139,6 @@
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
-					034B5C6481ED8DF1EE5E8FB3 = {
-						DevelopmentTeam = "";
-					};
 					39750A6F9EA24C0A54F3A9FE = {
 						DevelopmentTeam = "";
 					};
@@ -1150,15 +1152,9 @@
 					8A86514D002C70FD4DB54B63 = {
 						DevelopmentTeam = "";
 					};
-					AACB91906E8E794EB6FA76AE = {
-						DevelopmentTeam = "";
-					};
 					BFFD48FC63FC308BE619744C = {
 						DevelopmentTeam = "";
 						TestTargetID = 6F6CD237FCCBDC9208E246C4;
-					};
-					F3B9AB24FBEC93F1A4059079 = {
-						DevelopmentTeam = "";
 					};
 				};
 			};
@@ -1253,6 +1249,7 @@
 				27405095282DC70A2CCB9659 /* HomeViewModel.swift in Sources */,
 				7809C9D7FF3BF52E20DB99EA /* ImmersiveLyricsView.swift in Sources */,
 				70285570AE8ACA4859158B8B /* InsightAPI.swift in Sources */,
+				889C5FA027EB049FBC56DBF8 /* InsightActionButton.swift in Sources */,
 				1F0B409CA858E7246161B3D4 /* InsightAnalysisCoordinator.swift in Sources */,
 				3C1001C23E1311E3D2FC218D /* InsightDetailView.swift in Sources */,
 				F903BA12EA93D4F0DC848ED5 /* InsightFeedbackModels.swift in Sources */,
@@ -1369,6 +1366,7 @@
 				46BFECE845CE9801DCAED4E1 /* HomeViewModel.swift in Sources */,
 				43ABF8C8CC3C379C33AF6356 /* ImmersiveLyricsView.swift in Sources */,
 				4CDCDFF6CF248397F187BB4F /* InsightAPI.swift in Sources */,
+				E43408F78C6ABCB1AEC0FC05 /* InsightActionButton.swift in Sources */,
 				67ED51BF13004E05952BFA76 /* InsightAnalysisCoordinator.swift in Sources */,
 				2C35FEB1A956FA7B94C67654 /* InsightDetailView.swift in Sources */,
 				E32BA17FD9EBFC7355773493 /* InsightFeedbackModels.swift in Sources */,
@@ -1501,6 +1499,7 @@
 				8F6C84ADCF4FA82D6D1A17D0 /* HomeViewModel.swift in Sources */,
 				D3AF610622DCEB12E6CBBAAE /* ImmersiveLyricsView.swift in Sources */,
 				3E341B578AEC7A29D36673D2 /* InsightAPI.swift in Sources */,
+				F680176FC0FF8A722C46DC7E /* InsightActionButton.swift in Sources */,
 				CF526E34E24C2482E983F184 /* InsightAnalysisCoordinator.swift in Sources */,
 				8A7363A7038EE5250A9C6473 /* InsightDetailView.swift in Sources */,
 				D45C624C9EA67EFE38528D7E /* InsightFeedbackModels.swift in Sources */,
@@ -1699,9 +1698,14 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ALLOW_ENTITLEMENTS_MODIFICATION = YES;
 				CODE_SIGN_ENTITLEMENTS = SoniclensActivities/SoniclensActivities.entitlements;
+				DEVELOPMENT_TEAM = 76Y78RFMMU;
 				INFOPLIST_FILE = SoniclensActivities/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = "com.vincentchyu.soniclens-bridge.phone.activities";
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
@@ -1714,9 +1718,13 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
+				DEVELOPMENT_TEAM = 76Y78RFMMU;
 				INFOPLIST_FILE = "SoniclensBridge/Info-Pad.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = "com.vincentchyu.soniclens-bridge.pad";
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
@@ -1767,9 +1775,13 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = SoniclensBridge/SoniclensBridgePhone.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
+				DEVELOPMENT_TEAM = 76Y78RFMMU;
 				INFOPLIST_FILE = SoniclensBridge/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = "com.vincentchyu.soniclens-bridge.phone";
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
@@ -1782,9 +1794,13 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
+				DEVELOPMENT_TEAM = 76Y78RFMMU;
 				INFOPLIST_FILE = "SoniclensBridge/Info-Pad.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = "com.vincentchyu.soniclens-bridge.pad";
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
@@ -1816,9 +1832,14 @@
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				CODE_SIGN_ALLOW_ENTITLEMENTS_MODIFICATION = YES;
 				CODE_SIGN_ENTITLEMENTS = SoniclensActivities/SoniclensActivities.entitlements;
+				DEVELOPMENT_TEAM = 76Y78RFMMU;
 				INFOPLIST_FILE = SoniclensActivities/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = "com.vincentchyu.soniclens-bridge.phone.activities";
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
@@ -1869,7 +1890,10 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				COMBINE_HIDPI_IMAGES = YES;
 				INFOPLIST_FILE = "SoniclensBridge/Info-macOS.plist";
-				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "com.vincentchyu.soniclens-bridge.mac";
 				SDKROOT = macosx;
@@ -1882,9 +1906,13 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = SoniclensBridge/SoniclensBridgePhone.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
+				DEVELOPMENT_TEAM = 76Y78RFMMU;
 				INFOPLIST_FILE = SoniclensBridge/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = "com.vincentchyu.soniclens-bridge.phone";
 				SDKROOT = iphoneos;
 				SUPPORTS_MACCATALYST = NO;
@@ -1898,7 +1926,10 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				COMBINE_HIDPI_IMAGES = YES;
 				INFOPLIST_FILE = "SoniclensBridge/Info-macOS.plist";
-				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "com.vincentchyu.soniclens-bridge.mac";
 				SDKROOT = macosx;

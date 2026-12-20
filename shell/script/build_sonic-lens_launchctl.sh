@@ -44,14 +44,19 @@ echo "==> 正在编译 sonic-lens..."
 chmod +x ./shell/bin/sonic-lens
 echo "==> 编译完成: ./shell/bin/sonic-lens"
 
-# 3.1 编译 Apple Music 原生事件采集 Helper（未安装 swiftc 时自动跳过并运行时降级）
+# 3.1 编译 Apple Music & Audirvana 原生事件采集 Helper（未安装 swiftc 时自动跳过并运行时降级）
 if command -v swiftc &> /dev/null; then
   echo "==> 正在编译 Apple Music 原生事件采集 Helper..."
   swiftc -O -framework Foundation -framework AppKit -framework ScriptingBridge ./tools/sonic-applemusic-helper/main.swift -o ./shell/bin/sonic-applemusic-helper
   chmod +x ./shell/bin/sonic-applemusic-helper
   echo "==> 编译完成: ./shell/bin/sonic-applemusic-helper"
+
+  echo "==> 正在编译 Audirvana 原生采集 Helper..."
+  swiftc -O -framework Foundation -framework AppKit ./tools/sonic-audirvana-helper/main.swift -o ./shell/bin/sonic-audirvana-helper
+  chmod +x ./shell/bin/sonic-audirvana-helper
+  echo "==> 编译完成: ./shell/bin/sonic-audirvana-helper"
 else
-  echo "提示：未检测到 swiftc，跳过 sonic-applemusic-helper 编译（将自动降级使用 AppleScript 采集）"
+  echo "提示：未检测到 swiftc，跳过 Swift Helper 编译（将自动降级使用 AppleScript 采集）"
 fi
 
 # 4. 同步 LaunchAgent 配置文件（动态替换路径占位符）

@@ -6,6 +6,158 @@ func albumDetailDestination(albumID: Int64, selectedTab: AlbumDetailTab = .info)
     AlbumDetailView(albumID: albumID, selectedTab: selectedTab)
 }
 
+private struct OpenAlbumActionKey: EnvironmentKey {
+    static let defaultValue: ((Int64) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var openAlbumAction: ((Int64) -> Void)? {
+        get { self[OpenAlbumActionKey.self] }
+        set { self[OpenAlbumActionKey.self] = newValue }
+    }
+}
+
+/// 跨端统一的专辑详情跳转触发器：
+/// - 若上层注入了 `onOpenAlbum`（如全屏播放浮层）或 `openAlbumAction`（如 macOS `NavigationCoordinator`），通过回调触发；
+/// - 否则在 iOS/iPadOS 的 `NavigationStack` 内部直接使用 `NavigationLink` 推入专辑详情。
+struct AlbumNavigationTrigger<Label: View>: View {
+    let albumID: Int64
+    var onOpenAlbum: ((Int64) -> Void)? = nil
+    @ViewBuilder let label: () -> Label
+
+    @Environment(\.openAlbumAction) private var openAlbumAction
+
+    var body: some View {
+        if let action = onOpenAlbum ?? openAlbumAction {
+            Button {
+                action(albumID)
+            } label: {
+                label()
+            }
+            .buttonStyle(.plain)
+            #if os(macOS)
+            .onHover { hovering in
+                if hovering {
+                    NSCursor.pointingHand.push()
+                } else {
+                    NSCursor.pop()
+                }
+            }
+            #endif
+        } else {
+            NavigationLink(destination: albumDetailDestination(albumID: albumID)) {
+                label()
+            }
+            .buttonStyle(.plain)
+        }
+    }
+}
+
+/// 跨端统一的「艺术家 · 专辑」副标题行：仅当存在有效 `albumID` 时才将专辑名渲染为可点击跳转链接。
+struct ClickableArtistAlbumLine: View {
+    let artist: String
+    let album: String?
+    let albumID: Int64?
+    var font: Font = SonicTypography.heroSubtitle()
+    var artistColor: Color = SonicTheme.textSecondary
+    var albumLinkColor: Color = SonicTheme.primary
+    var lineLimit: Int? = 2
+    var centered: Bool = false
+    var onOpenAlbum: ((Int64) -> Void)? = nil
+
+    private var trimmedAlbum: String? {
+        guard let trimmed = album?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private var validAlbumID: Int64? {
+        guard let albumID, albumID > 0 else { return nil }
+        return albumID
+    }
+
+    var body: some View {
+        if let trimmedAlbum {
+            if let validAlbumID {
+                HStack(spacing: 4) {
+                    Text("\(artist) ·")
+                        .font(font)
+                        .foregroundStyle(artistColor)
+                        .lineLimit(1)
+
+                    AlbumNavigationTrigger(albumID: validAlbumID, onOpenAlbum: onOpenAlbum) {
+                        HStack(spacing: 3) {
+                            Text(trimmedAlbum)
+                                .font(font)
+                                .foregroundStyle(albumLinkColor)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(albumLinkColor.opacity(0.85))
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("查看专辑 \(trimmedAlbum)")
+                }
+                .frame(maxWidth: centered ? .infinity : nil, alignment: centered ? .center : .leading)
+            } else {
+                Text("\(artist) · \(trimmedAlbum)")
+                    .font(font)
+                    .foregroundStyle(artistColor)
+                    .lineLimit(lineLimit)
+                    .multilineTextAlignment(centered ? .center : .leading)
+            }
+        } else {
+            Text(artist)
+                .font(font)
+                .foregroundStyle(artistColor)
+                .lineLimit(lineLimit)
+                .multilineTextAlignment(centered ? .center : .leading)
+        }
+    }
+}
+
+/// 跨端统一的纯专辑名展示（用于「曲目档案」网格等位置）。
+struct ClickableAlbumValueView: View {
+    let album: String
+    let albumID: Int64?
+    var font: Font = SonicTypography.listPrimary()
+    var textColor: Color = SonicTheme.textPrimary
+    var linkColor: Color = SonicTheme.primary
+    var onOpenAlbum: ((Int64) -> Void)? = nil
+
+    private var validAlbumID: Int64? {
+        guard let albumID, albumID > 0 else { return nil }
+        return albumID
+    }
+
+    var body: some View {
+        if let validAlbumID, !album.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            AlbumNavigationTrigger(albumID: validAlbumID, onOpenAlbum: onOpenAlbum) {
+                HStack(spacing: 4) {
+                    Text(album)
+                        .font(font)
+                        .foregroundStyle(linkColor)
+                        .lineLimit(2)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(linkColor.opacity(0.85))
+                }
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("查看专辑 \(album)")
+        } else {
+            Text(album)
+                .font(font)
+                .foregroundStyle(textColor)
+                .monospacedDigit()
+                .lineLimit(2)
+        }
+    }
+}
+
 struct AlbumDetailView: View {
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var navigationCoordinator: NavigationCoordinator
@@ -1003,38 +1155,29 @@ private struct AlbumInsightContentView: View {
             DetailSectionCard(title: "音眸专辑", compact: isCompact) {
                 VStack(alignment: .leading, spacing: 12) {
                     if let onGenerateInsight {
-                        HStack(spacing: 10) {
-                            if insight == nil {
-                                Button(action: onGenerateInsight) {
-                                    Label("生成专辑音眸", systemImage: "sparkles")
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .disabled(isActionDisabled)
-                            } else {
-                                Button(action: onGenerateInsight) {
-                                    Label("重新生成", systemImage: "sparkles")
-                                }
-                                .buttonStyle(.bordered)
-                                .disabled(isActionDisabled)
-                            }
-
-                            if generationState == .loadingModels || generationState == .generating {
-                                ProgressView()
-                                    .controlSize(.small)
-                            }
-                        }
+                        InsightActionButton(
+                            title: insight == nil
+                                ? (generationState == .loadingModels ? "读取模型中…" : "生成专辑音眸")
+                                : (generationState == .loadingModels ? "读取模型中…" : "重新生成"),
+                            role: insight == nil ? .primary : .secondary,
+                            surface: .editorial,
+                            isLoading: generationState == .loadingModels || generationState == .generating,
+                            isDisabled: isActionDisabled,
+                            compact: isCompact,
+                            action: onGenerateInsight
+                        )
                     }
 
                     if let generationStatusMessage {
                         Text(generationStatusMessage)
                             .font(.caption)
-                            .foregroundStyle(generationState == .error ? Color.red : Color.secondary)
+                            .foregroundStyle(generationState == .error ? Color(red: 0.78, green: 0.24, blue: 0.22) : SonicTheme.textSecondary)
                     }
 
                     if let inFlightHint {
                         Text(inFlightHint)
                             .font(.caption)
-                            .foregroundStyle(Color.orange)
+                            .foregroundStyle(SonicTheme.amberAccent)
                     }
                 }
             }
@@ -1081,18 +1224,15 @@ private struct AlbumInsightActionCard: View {
         if !hasInsight || hasActiveJobCard || generationStatusMessage != nil || inFlightHint != nil {
             VStack(alignment: .leading, spacing: 12) {
                 if !hasInsight {
-                    HStack(spacing: 10) {
-                        Button(action: onGenerateInsight) {
-                            Label("生成专辑音眸", systemImage: "sparkles")
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(isActionDisabled)
-
-                        if generationState == .loadingModels || generationState == .generating {
-                            ProgressView()
-                                .controlSize(.small)
-                        }
-                    }
+                    InsightActionButton(
+                        title: generationState == .loadingModels ? "读取模型中…" : "生成专辑音眸",
+                        role: .primary,
+                        surface: .editorial,
+                        isLoading: generationState == .loadingModels || generationState == .generating,
+                        isDisabled: isActionDisabled,
+                        compact: isCompact,
+                        action: onGenerateInsight
+                    )
                 }
 
                 if let activeInsightJob, hasActiveJobCard {
@@ -1105,13 +1245,13 @@ private struct AlbumInsightActionCard: View {
                     if let generationStatusMessage {
                         Text(generationStatusMessage)
                             .font(SonicTypography.metaValue(compact: isCompact))
-                            .foregroundStyle(generationState == .error ? Color.red : SonicTheme.textSecondary)
+                            .foregroundStyle(generationState == .error ? Color(red: 0.78, green: 0.24, blue: 0.22) : SonicTheme.textSecondary)
                     }
 
                     if let inFlightHint {
                         Text(inFlightHint)
                             .font(SonicTypography.metaValue(compact: isCompact))
-                            .foregroundStyle(Color.orange)
+                            .foregroundStyle(SonicTheme.amberAccent)
                     }
                 }
             }

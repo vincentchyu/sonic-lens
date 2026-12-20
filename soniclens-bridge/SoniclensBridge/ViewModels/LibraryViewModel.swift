@@ -27,7 +27,7 @@ final class LibraryViewModel: ObservableObject {
 
     private let pageSize = 30
     private let prefetchMargin = 8
-    private let indexStore = LibraryIndexStore()
+    private let indexStore = LibraryIndexStore.shared
     private lazy var syncService = LibrarySyncService(indexStore: indexStore)
     private let logger = Logger(subsystem: "com.vincentchyu.soniclens-bridge", category: "LibraryViewModel")
 
@@ -51,7 +51,7 @@ final class LibraryViewModel: ObservableObject {
     private var currentTrackSort: LibrarySort = .recent
     private var currentTrackFilter: TrackFilter = .all
     private var currentTrackQuery: String = ""
-    private var favoriteObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var favoriteObserver: NSObjectProtocol?
     private var currentServerURL: URL?
     private var hasLoadedAlbums = false
     private var hasLoadedTracks = false
@@ -59,10 +59,10 @@ final class LibraryViewModel: ObservableObject {
     private var hasLoadedAlbumInsights = false
     private var hasResolvedAlbumTotal = false
     private var hasResolvedTrackTotal = false
-    private var refreshTask: Task<Void, Never>?
+    nonisolated(unsafe) private var refreshTask: Task<Void, Never>?
     private var pendingRefreshRequest: RefreshRequest?
-    private var albumCountTask: Task<Void, Never>?
-    private var trackCountTask: Task<Void, Never>?
+    nonisolated(unsafe) private var albumCountTask: Task<Void, Never>?
+    nonisolated(unsafe) private var trackCountTask: Task<Void, Never>?
     private var albumQueryToken: UInt64 = 0
     private var trackQueryToken: UInt64 = 0
 
@@ -85,6 +85,7 @@ final class LibraryViewModel: ObservableObject {
     }
 
     deinit {
+        refreshTask?.cancel()
         albumCountTask?.cancel()
         trackCountTask?.cancel()
         if let favoriteObserver {

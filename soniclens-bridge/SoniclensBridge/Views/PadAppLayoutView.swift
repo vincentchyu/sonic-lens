@@ -44,6 +44,7 @@ struct PadAppLayoutView: View {
     @State private var selection: PadSidebarDestination = .home
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
     @State private var showNowPlaying = false
+    @State private var routedAlbumID: Int64?
     @State private var albumSort: LibrarySort = .recent
     @State private var trackSort: LibrarySort = .recent
     @State private var trackFilter: TrackFilter = .all
@@ -62,6 +63,9 @@ struct PadAppLayoutView: View {
                 detailContent
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(AppBackground(useMaterial: false))
+                    .navigationDestination(item: $routedAlbumID) { albumID in
+                        albumDetailDestination(albumID: albumID)
+                    }
                     .toolbar {
                         ToolbarItem(placement: .principal) {
                             ToolbarTitleSubtitleView(
@@ -86,9 +90,16 @@ struct PadAppLayoutView: View {
         .fullScreenCover(isPresented: $showNowPlaying) {
             Group {
                 if let nowPlaying = playbackStore.nowPlaying, playbackStore.hasActiveNowPlaying {
-                    PadNowPlayingView(nowPlaying: nowPlaying) {
-                        showNowPlaying = false
-                    }
+                    PadNowPlayingView(
+                        nowPlaying: nowPlaying,
+                        onClose: {
+                            showNowPlaying = false
+                        },
+                        onOpenAlbum: { albumID in
+                            showNowPlaying = false
+                            routedAlbumID = albumID
+                        }
+                    )
                     .environmentObject(store)
                 } else {
                     Color.clear

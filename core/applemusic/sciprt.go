@@ -3,9 +3,7 @@ package applemusic
 import (
 	"context"
 	"encoding/json/v2"
-	"errors"
 	"fmt"
-	"os/exec"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +15,7 @@ import (
 
 	"github.com/vincentchyu/sonic-lens/common"
 	"github.com/vincentchyu/sonic-lens/core/applesciprt"
+	coreexec "github.com/vincentchyu/sonic-lens/core/exec"
 	alog "github.com/vincentchyu/sonic-lens/core/log"
 	"github.com/vincentchyu/sonic-lens/core/telemetry"
 	"github.com/vincentchyu/sonic-lens/internal/model"
@@ -25,7 +24,10 @@ import (
 const defaultAppleScriptTimeout = 3 * time.Second
 
 // runAppleScriptFn 允许单元测试替身替换底层 osascript 执行逻辑。
-var runAppleScriptFn = runOSAScript
+var (
+	runAppleScriptFn = runOSAScript
+	isAppRunningFn   = coreexec.IsAppProcessRunning
+)
 
 const appleSciprtGetNowPlayingTrackInfo = `-- 安全 JSON 值转换
 on safeJSONValue(v)
@@ -278,18 +280,9 @@ func (ti *TrackInfo) ToTrackMetadata() model.TrackMetadata {
 	}
 }
 
-func IsRunning(ctx context.Context) bool {
-	tell, err := run(ctx, `application "Music" is running`)
-	if err != nil {
-		return false
-	}
-
-	parseBool, err := strconv.ParseBool(strings.TrimSpace(tell))
-	if err != nil {
-		alog.Warn(ctx, "解析 Music 运行状态失败", zap.Error(err))
-		return false
-	}
-	return parseBool
+// IsRunning 通过原生系统进程表探测 Apple Music 应用是否正在运行，避免降级路径周期性拉起 osascript。
+func IsRunning(_ context.Context) bool {
+	return isAppRunningFn("Music")
 }
 
 // GetState 使用 AppleScript 从 Apple Music 应用获取当前播放器状态。
@@ -726,14 +719,12 @@ func runOSAScript(ctx context.Context, command string) (string, error) {
 		defer cancel()
 	}
 
-	cmd := exec.CommandContext(runCtx, "osascript", "-e", command)
-	cmd.WaitDelay = 500 * time.Millisecond
-	output, err := cmd.CombinedOutput()
-	prettyOutput := strings.TrimSpace(strings.ReplaceAll(string(output), "\n", ""))
+	output, err := applesciprt.RunScript(runCtx, command)
+	prettyOutput := strings.TrimSpace(strings.ReplaceAll(output, "\n", ""))
 
 	// 忽略用户取消弹窗触发的报错
-	if err != nil && !strings.Contains(string(output), "User canceled.") {
-		return "", errors.New(err.Error() + ": " + prettyOutput + " (" + command + ")")
+	if err != nil && !strings.Contains(err.Error(), "User canceled.") {
+		return "", fmt.Errorf("%w: %s (%s)", err, prettyOutput, command)
 	}
 
 	return prettyOutput, nil

@@ -53,6 +53,22 @@ func StartHTTPServer(ctx context.Context, name string) {
 	}
 }
 
+// shouldTraceHTTPRequest 过滤健康检查、静态资源与长连接等高频无排障价值的请求。
+func shouldTraceHTTPRequest(r *http.Request) bool {
+	if r == nil || r.URL == nil {
+		return false
+	}
+	path := r.URL.Path
+	switch {
+	case path == "/health", path == "/favicon.ico", path == "/ws":
+		return false
+	case strings.HasPrefix(path, "/static/"):
+		return false
+	default:
+		return true
+	}
+}
+
 func setupRouter(name string) *gin.Engine {
 	r := gin.Default()
 
@@ -63,10 +79,12 @@ func setupRouter(name string) *gin.Engine {
 			otelgin.WithTracerProvider(telemetry.GetTracerProvider()),
 			otelgin.WithMeterProvider(telemetry.GetMeterProvider()),
 			otelgin.WithPropagators(otel.GetTextMapPropagator()),
+			otelgin.WithFilter(shouldTraceHTTPRequest),
 		),
 		func(c *gin.Context) {
-			traceID := trace.SpanFromContext(c.Request.Context()).SpanContext().TraceID().String()
-			c.Header("Trace-Id", traceID)
+			if spanCtx := trace.SpanFromContext(c.Request.Context()).SpanContext(); spanCtx.IsValid() {
+				c.Header("Trace-Id", spanCtx.TraceID().String())
+			}
 			c.Next()
 		},
 	)

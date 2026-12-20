@@ -63,7 +63,7 @@ struct AppLayoutView: View {
     @State private var trackFilter: TrackFilter = .all
     @State private var albumQuery: String = ""
     @State private var trackQuery: String = ""
-    @StateObject private var libraryViewModel = LibraryViewModel()
+    @State private var libraryViewModel = LibraryViewModel()
     @StateObject private var navigationCoordinator = NavigationCoordinator()
     @AppStorage("soniclens.performanceMode") private var performanceModeEnabled: Bool = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -144,6 +144,9 @@ struct AppLayoutView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .environment(\.sonicPerformanceModeEnabled, performanceModeEnabled)
+        .environment(\.openAlbumAction) { albumID in
+            navigationCoordinator.push(.albumDetail(albumID: albumID))
+        }
         .environmentObject(navigationCoordinator)
         .background(
             MacPlaybackOverlayHostView(
@@ -368,6 +371,7 @@ struct AppLayoutView: View {
 
 private struct MacPlaybackOverlayHostView: View {
     @EnvironmentObject private var store: AppStore
+    @EnvironmentObject private var navigationCoordinator: NavigationCoordinator
     @Environment(PlaybackStore.self) private var playbackStore
     @Environment(\.sonicPerformanceModeEnabled) private var performanceModeEnabled
     let nowPlayingOverlayController: NowPlayingWindowOverlayController
@@ -388,6 +392,10 @@ private struct MacPlaybackOverlayHostView: View {
                     isVisible: showNowPlaying,
                     onClose: {
                         showNowPlaying = false
+                    },
+                    onOpenAlbum: { albumID in
+                        showNowPlaying = false
+                        navigationCoordinator.push(.albumDetail(albumID: albumID))
                     }
                 )
             )
@@ -527,6 +535,7 @@ struct SidebarMiniPlayerSnapshot: Equatable {
 
 private struct SidebarMiniPlayerLiveSlot: View {
     @EnvironmentObject private var store: AppStore
+    @EnvironmentObject private var navigationCoordinator: NavigationCoordinator
     @Environment(PlaybackStore.self) private var playbackStore
     let onOpenNowPlaying: (() -> Void)?
     var isFloatingCorner: Bool = false

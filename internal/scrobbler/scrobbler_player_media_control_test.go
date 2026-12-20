@@ -73,21 +73,94 @@ func TestNetEasePlayerControllerUsesBundleIdentifier(t *testing.T) {
 	require.Equal(t, "content-id-163", info.GetUniqueID())
 }
 
-func TestMediaControlPlayerControllerPauseStateAndFocusGuard(t *testing.T) {
+func TestMediaControlPlayerControllerSnapshot(t *testing.T) {
 	originalGetNowPlaying := getMediaControlNowPlayingFn
-	originalControlFn := controlMediaControlFn
 	t.Cleanup(func() {
 		getMediaControlNowPlayingFn = originalGetNowPlaying
-		controlMediaControlFn = originalControlFn
 	})
 
-	t.Run("同 BundleID 暂停态识别为 PlayerStatePaused 且放行控制", func(t *testing.T) {
+	t.Run("目标播放器播放态单次Snapshot返回完整曲目", func(t *testing.T) {
+		calls := 0
+		getMediaControlNowPlayingFn = func(ctx context.Context) (*exec.MediaControlNowPlayingInfo, error) {
+			calls++
+			return &exec.MediaControlNowPlayingInfo{
+				BundleIdentifier:      exec.MRMediaNowPlaying163,
+				Playing:               true,
+				Title:                 "铸铁旅人",
+				Artist:                "虎啸春",
+				Album:                 "铸铁旅人",
+				ContentItemIdentifier: "content-id-163",
+			}, nil
+		}
+
+		controller := NewNetEasePlayerController()
+		running, state, info, err := controller.Snapshot(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, 1, calls)
+		require.True(t, running)
+		require.Equal(t, common.PlayerStatePlaying, state)
+		require.NotNil(t, info)
+		require.Equal(t, "铸铁旅人", info.GetTitle())
+	})
+
+	t.Run("目标播放器暂停态单次Snapshot识别为Paused", func(t *testing.T) {
 		getMediaControlNowPlayingFn = func(ctx context.Context) (*exec.MediaControlNowPlayingInfo, error) {
 			return &exec.MediaControlNowPlayingInfo{
 				BundleIdentifier: exec.MRMediaNowPlayingAppRoon,
 				Playing:          false,
 				Title:            "Money",
 			}, nil
+		}
+
+		controller := NewRoonPlayerController()
+		running, state, info, err := controller.Snapshot(t.Context())
+		require.NoError(t, err)
+		require.True(t, running)
+		require.Equal(t, common.PlayerStatePaused, state)
+		require.Nil(t, info)
+	})
+
+	t.Run("非目标焦点返回未运行", func(t *testing.T) {
+		getMediaControlNowPlayingFn = func(ctx context.Context) (*exec.MediaControlNowPlayingInfo, error) {
+			return &exec.MediaControlNowPlayingInfo{
+				BundleIdentifier: "com.google.Chrome",
+				Playing:          true,
+				Title:            "YouTube",
+			}, nil
+		}
+
+		controller := NewFoobar2000PlayerController()
+		running, state, info, err := controller.Snapshot(t.Context())
+		require.NoError(t, err)
+		require.False(t, running)
+		require.Equal(t, common.PlayerStateStopped, state)
+		require.Nil(t, info)
+	})
+}
+
+func TestMediaControlPlayerControllerPauseStateAndFocusGuard(t *testing.T) {
+	originalGetNowPlaying := getMediaControlNowPlayingFn
+	originalGetNowPlayingFresh := getMediaControlNowPlayingFreshFn
+	originalControlFn := controlMediaControlFn
+	t.Cleanup(func() {
+		getMediaControlNowPlayingFn = originalGetNowPlaying
+		getMediaControlNowPlayingFreshFn = originalGetNowPlayingFresh
+		controlMediaControlFn = originalControlFn
+	})
+
+	t.Run("同 BundleID 暂停态识别为 PlayerStatePaused 且放行控制", func(t *testing.T) {
+		snap := &exec.MediaControlNowPlayingInfo{
+			BundleIdentifier: exec.MRMediaNowPlayingAppRoon,
+			Playing:          false,
+			Title:            "Money",
+		}
+		getMediaControlNowPlayingFn = func(ctx context.Context) (*exec.MediaControlNowPlayingInfo, error) {
+			return snap, nil
+		}
+		freshCalls := 0
+		getMediaControlNowPlayingFreshFn = func(ctx context.Context) (*exec.MediaControlNowPlayingInfo, error) {
+			freshCalls++
+			return snap, nil
 		}
 		var executedCommand string
 		controlMediaControlFn = func(ctx context.Context, command string) error {
@@ -101,11 +174,12 @@ func TestMediaControlPlayerControllerPauseStateAndFocusGuard(t *testing.T) {
 		require.Equal(t, common.PlayerStatePaused, state)
 
 		require.NoError(t, controller.Play(t.Context()))
+		require.Equal(t, 1, freshCalls)
 		require.Equal(t, exec.MediaControlPlay, executedCommand)
 	})
 
 	t.Run("系统媒体焦点切到浏览器时拒绝控制并返回 FocusMismatch", func(t *testing.T) {
-		getMediaControlNowPlayingFn = func(ctx context.Context) (*exec.MediaControlNowPlayingInfo, error) {
+		getMediaControlNowPlayingFreshFn = func(ctx context.Context) (*exec.MediaControlNowPlayingInfo, error) {
 			return &exec.MediaControlNowPlayingInfo{
 				BundleIdentifier: "com.google.Chrome",
 				Playing:          true,

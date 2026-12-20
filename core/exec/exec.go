@@ -1,6 +1,7 @@
 package exec
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json/v2"
@@ -10,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-audio/wav"
@@ -18,6 +20,7 @@ import (
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
+	"golang.org/x/sync/singleflight"
 
 	alog "github.com/vincentchyu/sonic-lens/core/log"
 	"github.com/vincentchyu/sonic-lens/core/telemetry"
@@ -57,11 +60,20 @@ const (
 	MediaControlHelpFlag        = "-h"
 )
 
-const tracerName = "sonic-lens/core/exec"
+const (
+	tracerName           = "sonic-lens/core/exec"
+	mediaControlCacheTTL = 800 * time.Millisecond
+)
 
 var (
 	execCommand              = exec.Command
 	runMediaControlCommandFn = runCommand
+	mediaControlNowFn        = time.Now
+
+	mediaControlCacheMu    sync.RWMutex
+	mediaControlCachedInfo *MediaControlNowPlayingInfo
+	mediaControlCachedAt   time.Time
+	mediaControlCacheGroup singleflight.Group
 )
 
 // MediaControlArtworkData 兼容 media-control 返回的多种封面字段格式。
@@ -809,10 +821,43 @@ func GetMRMediaNowPlayingCli(ctx context.Context) (*MRMediaNowPlaying, error) {
 	return &np, nil
 }
 
-// GetMediaControlNowPlaying executes media-control command to get current playing track info
+// GetMediaControlNowPlaying 通过短周期共享缓存与 singleflight 合并并发的 media-control 查询，避免同秒多次拉起子进程。
 func GetMediaControlNowPlaying(ctx context.Context) (*MediaControlNowPlayingInfo, error) {
+	if cached, ok := loadCachedMediaControlNowPlaying(); ok {
+		return cached, nil
+	}
+
+	val, err, _ := mediaControlCacheGroup.Do("now_playing", func() (any, error) {
+		if cached, ok := loadCachedMediaControlNowPlaying(); ok {
+			return cached, nil
+		}
+		info, err := fetchMediaControlNowPlaying(ctx)
+		if err != nil {
+			return nil, err
+		}
+		storeCachedMediaControlNowPlaying(info)
+		return info, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	info, _ := val.(*MediaControlNowPlayingInfo)
+	return cloneMediaControlNowPlayingInfo(info), nil
+}
+
+// GetMediaControlNowPlayingFresh 绕过短周期读缓存强制拉取实时系统媒体焦点，供远程播放控制焦点守卫使用。
+func GetMediaControlNowPlayingFresh(ctx context.Context) (*MediaControlNowPlayingInfo, error) {
+	info, err := fetchMediaControlNowPlaying(ctx)
+	if err != nil {
+		return nil, err
+	}
+	storeCachedMediaControlNowPlaying(info)
+	return cloneMediaControlNowPlayingInfo(info), nil
+}
+
+func fetchMediaControlNowPlaying(ctx context.Context) (*MediaControlNowPlayingInfo, error) {
 	// Execute: media-control get -h --now
-	output, err := runCommand(ctx, MediaControlCmd, MediaControlGet, MediaControlHelpFlag, MediaControlNowFlag)
+	output, err := runMediaControlCommandFn(ctx, MediaControlCmd, MediaControlGet, MediaControlHelpFlag, MediaControlNowFlag)
 	if err != nil {
 		return nil, err
 	}
@@ -821,10 +866,50 @@ func GetMediaControlNowPlaying(ctx context.Context) (*MediaControlNowPlayingInfo
 	var info MediaControlNowPlayingInfo
 	err = json.Unmarshal([]byte(output), &info)
 	if err != nil {
-		return nil, fmt.Errorf("error parsing media-control output: %v", err)
+		return nil, fmt.Errorf("error parsing media-control output: %w", err)
 	}
 
 	return &info, nil
+}
+
+func loadCachedMediaControlNowPlaying() (*MediaControlNowPlayingInfo, bool) {
+	mediaControlCacheMu.RLock()
+	defer mediaControlCacheMu.RUnlock()
+
+	if mediaControlCachedInfo == nil {
+		return nil, false
+	}
+	if mediaControlNowFn().Sub(mediaControlCachedAt) >= mediaControlCacheTTL {
+		return nil, false
+	}
+	return cloneMediaControlNowPlayingInfo(mediaControlCachedInfo), true
+}
+
+func storeCachedMediaControlNowPlaying(info *MediaControlNowPlayingInfo) {
+	mediaControlCacheMu.Lock()
+	defer mediaControlCacheMu.Unlock()
+
+	mediaControlCachedInfo = cloneMediaControlNowPlayingInfo(info)
+	mediaControlCachedAt = mediaControlNowFn()
+}
+
+func resetMediaControlCache() {
+	mediaControlCacheMu.Lock()
+	defer mediaControlCacheMu.Unlock()
+
+	mediaControlCachedInfo = nil
+	mediaControlCachedAt = time.Time{}
+}
+
+func cloneMediaControlNowPlayingInfo(src *MediaControlNowPlayingInfo) *MediaControlNowPlayingInfo {
+	if src == nil {
+		return nil
+	}
+	copied := *src
+	if src.ArtworkData != nil {
+		copied.ArtworkData = MediaControlArtworkData(bytes.Clone(src.ArtworkData))
+	}
+	return &copied
 }
 
 // ControlMediaControl 调用 media-control CLI 执行系统当前 MediaRemote 播放控制动作。

@@ -119,6 +119,7 @@ type BasePlayerChecker struct {
 	currentArtObjectKey         string
 	currentArtTrackKey          string
 	currentArtResolved          bool
+	currentAlbumID              int64
 	artworkInFlightCount        int
 	artworkInFlightSessionSeq   uint64
 	artworkNextRetryAt          time.Time

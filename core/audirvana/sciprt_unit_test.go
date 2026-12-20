@@ -45,39 +45,45 @@ func TestParseAudirvanaDuration(t *testing.T) {
 
 func TestResolveRunningAppAndIsRunning(t *testing.T) {
 	origTellFn := tellFn
+	origFindFn := findRunningAppFn
 	t.Cleanup(func() {
 		tellFn = origTellFn
+		findRunningAppFn = origFindFn
 		ClearRunningAppCache()
 	})
 
 	tests := []struct {
 		name        string
-		tellResult  string
-		tellErr     error
+		foundApp    string
+		foundOK     bool
 		wantApp     string
 		wantRunning bool
 	}{
 		{
 			name:        "Audirvana Studio 正在运行",
-			tellResult:  common.AppAudirvanaStudio,
+			foundApp:    common.AppAudirvanaStudio,
+			foundOK:     true,
 			wantApp:     common.AppAudirvanaStudio,
 			wantRunning: true,
 		},
 		{
 			name:        "Audirvana Origin 正在运行",
-			tellResult:  common.AppAudirvanaOrigin,
+			foundApp:    common.AppAudirvanaOrigin,
+			foundOK:     true,
 			wantApp:     common.AppAudirvanaOrigin,
 			wantRunning: true,
 		},
 		{
 			name:        "均未运行",
-			tellResult:  "",
+			foundApp:    "",
+			foundOK:     false,
 			wantApp:     "",
 			wantRunning: false,
 		},
 		{
-			name:        "System Events 异常报错",
-			tellErr:     errors.New("execution error: System Events not responding"),
+			name:        "未知进程名忽略",
+			foundApp:    "Other Player",
+			foundOK:     true,
 			wantApp:     "",
 			wantRunning: false,
 		},
@@ -86,32 +92,39 @@ func TestResolveRunningAppAndIsRunning(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ClearRunningAppCache()
+			tellCalled := false
 			tellFn = func(ctx context.Context, application string, command string) (string, error) {
-				assert.Equal(t, common.AppSystemEvents, application)
-				assert.Contains(t, command, "listApplicationProcessNames")
-				return tt.tellResult, tt.tellErr
+				tellCalled = true
+				return "", errors.New("进程探测不应触发 AppleScript")
+			}
+			findRunningAppFn = func(candidates []string) (string, bool) {
+				assert.Equal(t, SupportedApps, candidates)
+				return tt.foundApp, tt.foundOK
 			}
 
 			app := ResolveRunningApp(t.Context())
 			assert.Equal(t, tt.wantApp, app)
 			assert.Equal(t, tt.wantRunning, IsRunning(t.Context()))
+			assert.False(t, tellCalled)
 		})
 	}
 }
 
 func TestGetState(t *testing.T) {
 	origTellFn := tellFn
+	origFindFn := findRunningAppFn
 	t.Cleanup(func() {
 		tellFn = origTellFn
+		findRunningAppFn = origFindFn
 		ClearRunningAppCache()
 	})
 
 	t.Run("Audirvana Studio 播放态获取成功", func(t *testing.T) {
 		ClearRunningAppCache()
+		findRunningAppFn = func(candidates []string) (string, bool) {
+			return common.AppAudirvanaStudio, true
+		}
 		tellFn = func(ctx context.Context, application string, command string) (string, error) {
-			if application == common.AppSystemEvents {
-				return common.AppAudirvanaStudio, nil
-			}
 			assert.Equal(t, common.AppAudirvanaStudio, application)
 			assert.Contains(t, command, "get player state")
 			return "Playing", nil
@@ -124,10 +137,10 @@ func TestGetState(t *testing.T) {
 
 	t.Run("Audirvana Origin 暂停态获取成功", func(t *testing.T) {
 		ClearRunningAppCache()
+		findRunningAppFn = func(candidates []string) (string, bool) {
+			return common.AppAudirvanaOrigin, true
+		}
 		tellFn = func(ctx context.Context, application string, command string) (string, error) {
-			if application == common.AppSystemEvents {
-				return common.AppAudirvanaOrigin, nil
-			}
 			assert.Equal(t, common.AppAudirvanaOrigin, application)
 			assert.Contains(t, command, "get player state")
 			return "Paused", nil
@@ -138,12 +151,12 @@ func TestGetState(t *testing.T) {
 		assert.Equal(t, common.PlayerState(common.PlayerStatePaused), state)
 	})
 
-	t.Run("未运行时获取状态返回错误", func(t *testing.T) {
+	t.Run("未运行时获取状态返回错误且不触发 AppleScript", func(t *testing.T) {
 		ClearRunningAppCache()
+		findRunningAppFn = func(candidates []string) (string, bool) {
+			return "", false
+		}
 		tellFn = func(ctx context.Context, application string, command string) (string, error) {
-			if application == common.AppSystemEvents {
-				return "", nil
-			}
 			return "", errors.New("should not be called")
 		}
 
@@ -156,17 +169,19 @@ func TestGetState(t *testing.T) {
 
 func TestGetNowPlayingTrackInfo(t *testing.T) {
 	origTellFn := tellFn
+	origFindFn := findRunningAppFn
 	t.Cleanup(func() {
 		tellFn = origTellFn
+		findRunningAppFn = origFindFn
 		ClearRunningAppCache()
 	})
 
 	t.Run("Audirvana Studio 正在播放曲目成功解析", func(t *testing.T) {
 		ClearRunningAppCache()
+		findRunningAppFn = func(candidates []string) (string, bool) {
+			return common.AppAudirvanaStudio, true
+		}
 		tellFn = func(ctx context.Context, application string, command string) (string, error) {
-			if application == common.AppSystemEvents {
-				return common.AppAudirvanaStudio, nil
-			}
 			assert.Equal(t, common.AppAudirvanaStudio, application)
 			assert.Contains(t, command, "playing track title")
 			// 返回 TrackInfo pipe 分隔字符串: Title|Album|Artist|Duration|Position|Url
@@ -186,10 +201,10 @@ func TestGetNowPlayingTrackInfo(t *testing.T) {
 
 	t.Run("Audirvana Origin 正在播放曲目成功解析", func(t *testing.T) {
 		ClearRunningAppCache()
+		findRunningAppFn = func(candidates []string) (string, bool) {
+			return common.AppAudirvanaOrigin, true
+		}
 		tellFn = func(ctx context.Context, application string, command string) (string, error) {
-			if application == common.AppSystemEvents {
-				return common.AppAudirvanaOrigin, nil
-			}
 			assert.Equal(t, common.AppAudirvanaOrigin, application)
 			assert.Contains(t, command, "playing track title")
 			return "No Surprises|OK Computer|Radiohead|229.0|55.0|file:///Users/vincent/Music/Radiohead/01.flac", nil
@@ -206,9 +221,13 @@ func TestGetNowPlayingTrackInfo(t *testing.T) {
 		assert.Equal(t, common.AppAudirvanaOrigin, info.AppName)
 	})
 
-	t.Run("未运行时返回 nil", func(t *testing.T) {
+	t.Run("未运行时返回 nil 且不触发 AppleScript", func(t *testing.T) {
 		ClearRunningAppCache()
+		findRunningAppFn = func(candidates []string) (string, bool) {
+			return "", false
+		}
 		tellFn = func(ctx context.Context, application string, command string) (string, error) {
+			t.Fatal("未运行时不应调用 AppleScript")
 			return "", nil
 		}
 
@@ -218,10 +237,10 @@ func TestGetNowPlayingTrackInfo(t *testing.T) {
 
 	t.Run("AppleScript 报错时清空缓存并返回 nil", func(t *testing.T) {
 		ClearRunningAppCache()
+		findRunningAppFn = func(candidates []string) (string, bool) {
+			return common.AppAudirvanaStudio, true
+		}
 		tellFn = func(ctx context.Context, application string, command string) (string, error) {
-			if application == common.AppSystemEvents {
-				return common.AppAudirvanaStudio, nil
-			}
 			return "", errors.New("app unexpectedly closed")
 		}
 
@@ -233,18 +252,20 @@ func TestGetNowPlayingTrackInfo(t *testing.T) {
 
 func TestAudirvanaPlaybackControl(t *testing.T) {
 	origTellFn := tellFn
+	origFindFn := findRunningAppFn
 	t.Cleanup(func() {
 		tellFn = origTellFn
+		findRunningAppFn = origFindFn
 		ClearRunningAppCache()
 	})
 
 	t.Run("Studio 正常执行 resume/pause/playpause", func(t *testing.T) {
 		ClearRunningAppCache()
+		findRunningAppFn = func(candidates []string) (string, bool) {
+			return common.AppAudirvanaStudio, true
+		}
 		var commands []string
 		tellFn = func(ctx context.Context, application string, command string) (string, error) {
-			if application == common.AppSystemEvents {
-				return common.AppAudirvanaStudio, nil
-			}
 			assert.Equal(t, common.AppAudirvanaStudio, application)
 			commands = append(commands, command)
 			return "", nil
@@ -258,7 +279,11 @@ func TestAudirvanaPlaybackControl(t *testing.T) {
 
 	t.Run("未运行时返回 NotRunning 结构化错误", func(t *testing.T) {
 		ClearRunningAppCache()
+		findRunningAppFn = func(candidates []string) (string, bool) {
+			return "", false
+		}
 		tellFn = func(ctx context.Context, application string, command string) (string, error) {
+			t.Fatal("未运行时不应调用 AppleScript")
 			return "", nil
 		}
 
@@ -268,5 +293,70 @@ func TestAudirvanaPlaybackControl(t *testing.T) {
 		require.True(t, ok)
 		assert.Equal(t, common.PlaybackControlFailureNotRunning, controlErr.Reason)
 		assert.Equal(t, common.PlayerAudirvana, controlErr.Source)
+	})
+}
+
+func TestGetSnapshot(t *testing.T) {
+	origTellFn := tellFn
+	origFindFn := findRunningAppFn
+	t.Cleanup(func() {
+		tellFn = origTellFn
+		findRunningAppFn = origFindFn
+		ClearRunningAppCache()
+	})
+
+	t.Run("未运行时直接返回 Stopped 且不触发脚本", func(t *testing.T) {
+		ClearRunningAppCache()
+		findRunningAppFn = func(candidates []string) (string, bool) {
+			return "", false
+		}
+		tellFn = func(ctx context.Context, application string, command string) (string, error) {
+			t.Fatal("未运行时不应调用脚本")
+			return "", nil
+		}
+
+		running, state, info, err := GetSnapshot(t.Context())
+		require.NoError(t, err)
+		assert.False(t, running)
+		assert.Equal(t, common.PlayerState(common.PlayerStateStopped), state)
+		assert.Nil(t, info)
+	})
+
+	t.Run("播放态单次脚本返回状态与曲目信息", func(t *testing.T) {
+		ClearRunningAppCache()
+		findRunningAppFn = func(candidates []string) (string, bool) {
+			return common.AppAudirvanaStudio, true
+		}
+		calls := 0
+		tellFn = func(ctx context.Context, application string, command string) (string, error) {
+			calls++
+			assert.Equal(t, common.AppAudirvanaStudio, application)
+			return "Playing|春风|成长小说|海朋森|284|12.5|file:///Users/vincent/Music/01.m4a", nil
+		}
+
+		running, state, info, err := GetSnapshot(t.Context())
+		require.NoError(t, err)
+		assert.Equal(t, 1, calls)
+		assert.True(t, running)
+		assert.Equal(t, common.PlayerState(common.PlayerStatePlaying), state)
+		require.NotNil(t, info)
+		assert.Equal(t, "春风", info.Title)
+		assert.Equal(t, int64(284), info.Duration)
+	})
+
+	t.Run("暂停态单次脚本返回 Paused", func(t *testing.T) {
+		ClearRunningAppCache()
+		findRunningAppFn = func(candidates []string) (string, bool) {
+			return common.AppAudirvanaOrigin, true
+		}
+		tellFn = func(ctx context.Context, application string, command string) (string, error) {
+			return "Paused", nil
+		}
+
+		running, state, info, err := GetSnapshot(t.Context())
+		require.NoError(t, err)
+		assert.True(t, running)
+		assert.Equal(t, common.PlayerState(common.PlayerStatePaused), state)
+		assert.Nil(t, info)
 	})
 }

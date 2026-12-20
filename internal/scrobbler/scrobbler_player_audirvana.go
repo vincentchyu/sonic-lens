@@ -7,10 +7,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.uber.org/zap"
 
 	"github.com/vincentchyu/sonic-lens/common"
+	"github.com/vincentchyu/sonic-lens/core/applemusic"
 	"github.com/vincentchyu/sonic-lens/core/audirvana"
 	"github.com/vincentchyu/sonic-lens/core/exec"
 	"github.com/vincentchyu/sonic-lens/core/log"
@@ -312,8 +314,73 @@ func mimeTypeFromMetadata(metadata exec.MataDataHandle) string {
 	return metadata.GetPictureMimeType()
 }
 
+const audirvanaSnapshotMaxAge = 40 * time.Second
+
 // AudirvanaPlayerController Audirvana播放器控制器
-type AudirvanaPlayerController struct{}
+type AudirvanaPlayerController struct {
+	helper *audirvana.HelperClient
+}
+
+// NewAudirvanaPlayerController 创建接入常驻 Swift Helper 与降级保护的 Audirvana 控制器。
+func NewAudirvanaPlayerController() *AudirvanaPlayerController {
+	return &AudirvanaPlayerController{
+		helper: audirvana.NewHelperClient(""),
+	}
+}
+
+func (a *AudirvanaPlayerController) Start(ctx context.Context) (<-chan struct{}, func()) {
+	if a.helper == nil {
+		return nil, func() {}
+	}
+	return a.helper.Start(ctx)
+}
+
+func (a *AudirvanaPlayerController) CollectorHealth() *applemusic.HelperHealth {
+	if a.helper == nil {
+		return &applemusic.HelperHealth{Mode: "fallback"}
+	}
+	h := a.helper.Health()
+	return &applemusic.HelperHealth{
+		Mode:         h.Mode,
+		BinaryPath:   h.BinaryPath,
+		Connected:    h.Connected,
+		Running:      h.Running,
+		RestartCount: h.RestartCount,
+		EventCount:   h.EventCount,
+		LastEventAt:  h.LastEventAt,
+		LastError:    h.LastError,
+		LastErrorAt:  h.LastErrorAt,
+	}
+}
+
+// Snapshot 单次获取 Audirvana 运行态、播放态与曲目快照；Helper 健康时零阻塞读取内存，避免周期性拉起 osascript。
+func (a *AudirvanaPlayerController) Snapshot(ctx context.Context) (bool, string, common.PlayerInfoHandler, error) {
+	if a.helper != nil {
+		if snap, ok := a.helper.LatestSnapshot(audirvanaSnapshotMaxAge); ok {
+			mappedState := mapHelperState(snap.State)
+			if !snap.Running {
+				return false, common.PlayerStateStopped, nil, nil
+			}
+			if mappedState != common.PlayerStatePlaying || snap.Track == nil {
+				return true, mappedState, nil, nil
+			}
+			return true, mappedState, &AudirvanaTrackInfoWrapper{snap.ToTrackInfo(ctx), BaseWrapper{}}, nil
+		}
+	}
+
+	spanCtx, span := startPlayerControllerSpan(ctx, common.PlayerAudirvana, "snapshot")
+	defer span.End()
+
+	running, state, info, err := audirvana.GetSnapshot(spanCtx)
+	if err != nil {
+		markPlayerSpanError(span, err)
+		return running, string(state), nil, err
+	}
+	if !running || state != common.PlayerStatePlaying || info == nil {
+		return running, string(state), nil, nil
+	}
+	return true, string(state), &AudirvanaTrackInfoWrapper{info, BaseWrapper{}}, nil
+}
 
 func (a *AudirvanaPlayerController) IsRunning(ctx context.Context) bool {
 	spanCtx, span := startPlayerControllerSpan(ctx, common.PlayerAudirvana, "is_running")

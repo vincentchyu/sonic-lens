@@ -99,9 +99,16 @@ struct PhoneAppLayoutView: View {
         .fullScreenCover(isPresented: $showNowPlaying) {
             Group {
                 if let nowPlaying = playbackStore.nowPlaying, playbackStore.hasActiveNowPlaying {
-                    PhoneNowPlayingView(nowPlaying: nowPlaying) {
-                        showNowPlaying = false
-                    }
+                    PhoneNowPlayingView(
+                        nowPlaying: nowPlaying,
+                        onClose: {
+                            showNowPlaying = false
+                        },
+                        onOpenAlbum: { albumID in
+                            showNowPlaying = false
+                            routedAlbum = AlbumDetailRoute(albumID: albumID, selectedTab: .info)
+                        }
+                    )
                     .environmentObject(store)
                 } else {
                     Color.clear

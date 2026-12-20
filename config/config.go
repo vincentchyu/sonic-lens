@@ -249,6 +249,9 @@ func InitConfig(filePath string) {
 	_ = viper.BindEnv("neodb.baseUrl", "NEODB_BASE_URL")
 	_ = viper.BindEnv("neodb.apiToken", "NEODB_API_TOKEN")
 	_ = viper.BindEnv("neodb.timeoutSeconds", "NEODB_TIMEOUT_SECONDS")
+	_ = viper.BindEnv("telemetry.disabled", "TELEMETRY_DISABLED")
+	_ = viper.BindEnv("telemetry.endpoint", "TELEMETRY_ENDPOINT")
+	_ = viper.BindEnv("telemetry.sampler", "TELEMETRY_SAMPLER")
 
 	if err := viper.ReadInConfig(); err != nil {
 		panic(err)

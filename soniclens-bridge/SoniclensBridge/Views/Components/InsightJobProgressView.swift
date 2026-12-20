@@ -56,21 +56,28 @@ struct InsightJobProgressCardView: View {
             if job.phase == .failed,
                let errMsg = job.errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines),
                !errMsg.isEmpty {
-                HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(palette.failedTint)
-                        .padding(.top, 2)
+                HStack(alignment: .top, spacing: 8) {
+                    RoundedRectangle(cornerRadius: 1.25)
+                        .fill(palette.failedTint)
+                        .frame(width: 2.5)
 
-                    Text(errMsg)
-                        .font(.system(size: compact ? 11.5 : 12, weight: .medium))
-                        .foregroundStyle(palette.failedTint)
-                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(palette.failedTint)
+                            .padding(.top, 2)
+
+                        Text(errMsg)
+                            .font(.system(size: compact ? 11.5 : 12, weight: .medium))
+                            .foregroundStyle(palette.failedTint)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.vertical, 2)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
+                .padding(.vertical, 6)
+                .padding(.trailing, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(palette.failedBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .background(palette.failedBackground)
             }
 
             if !summary.steps.isEmpty {
@@ -82,13 +89,29 @@ struct InsightJobProgressCardView: View {
                 .accessibilityIdentifier(UIAccessibilityID.insightJobStepList)
             }
         }
-        .padding(compact ? 14 : 16)
+        .padding(style == .immersiveDark ? (compact ? 14 : 16) : 0)
+        .padding(.vertical, style == .standard ? (compact ? 14 : 16) : 0)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.cardBackground, in: RoundedRectangle(cornerRadius: compact ? 16 : 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: compact ? 16 : 18, style: .continuous)
-                .stroke(palette.cardBorder, lineWidth: 0.8)
-        )
+        .background {
+            if style == .immersiveDark {
+                RoundedRectangle(cornerRadius: compact ? 14 : 16, style: .continuous)
+                    .fill(palette.cardBackground)
+            }
+        }
+        .overlay(alignment: .top) {
+            if style == .standard {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(height: 1)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if style == .standard {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.08))
+                    .frame(height: 1)
+            }
+        }
         .accessibilityIdentifier(UIAccessibilityID.insightJobProgressCard)
     }
 
@@ -372,11 +395,7 @@ private struct InsightProgressPalette {
     }
 
     var cardBackground: Color {
-        style == .immersiveDark ? Color.white.opacity(0.055) : SonicTheme.card
-    }
-
-    var cardBorder: Color {
-        style == .immersiveDark ? Color.white.opacity(0.11) : SonicTheme.glassBorder
+        style == .immersiveDark ? Color.white.opacity(0.055) : Color.clear
     }
 
     var trackBackground: Color {
@@ -384,27 +403,31 @@ private struct InsightProgressPalette {
     }
 
     var completedTint: Color {
-        style == .immersiveDark ? Color(red: 0.28, green: 0.86, blue: 0.62) : Color.green
+        style == .immersiveDark
+            ? Color(red: 0.36, green: 0.80, blue: 0.58)
+            : Color(red: 0.18, green: 0.56, blue: 0.36)
     }
 
     var runningTint: Color {
-        style == .immersiveDark ? Color(red: 0.45, green: 0.72, blue: 1.0) : Color.blue
+        SonicTheme.amberAccent
     }
 
     var skippedTint: Color {
-        style == .immersiveDark ? Color(red: 0.48, green: 0.78, blue: 1.0) : Color.cyan
+        style == .immersiveDark ? Color.white.opacity(0.62) : SonicTheme.textSecondary
     }
 
     var degradedTint: Color {
-        Color.orange
+        Color(red: 0.86, green: 0.54, blue: 0.16)
     }
 
     var failedTint: Color {
-        style == .immersiveDark ? Color(red: 1.0, green: 0.48, blue: 0.44) : Color.red
+        style == .immersiveDark
+            ? Color(red: 0.96, green: 0.46, blue: 0.42)
+            : Color(red: 0.78, green: 0.24, blue: 0.22)
     }
 
     var failedBackground: Color {
-        failedTint.opacity(style == .immersiveDark ? 0.14 : 0.1)
+        failedTint.opacity(style == .immersiveDark ? 0.14 : 0.09)
     }
 
     var accentText: Color {
@@ -423,29 +446,32 @@ private struct InsightProgressPalette {
     }
 
     var badgeBackground: Color {
-        style == .immersiveDark ? Color.white.opacity(0.11) : Color.secondary.opacity(0.14)
+        style == .immersiveDark ? Color.white.opacity(0.10) : Color.primary.opacity(0.06)
     }
 
     var progressFill: LinearGradient {
         switch phase {
         case .completed:
             return LinearGradient(
-                colors: [completedTint, completedTint.opacity(0.82)],
+                colors: [completedTint, completedTint.opacity(0.80)],
                 startPoint: .leading,
                 endPoint: .trailing
             )
         case .failed, .canceled:
             return LinearGradient(
-                colors: [failedTint, Color.orange],
+                colors: [failedTint, failedTint.opacity(0.72)],
                 startPoint: .leading,
                 endPoint: .trailing
             )
         default:
-            return LinearGradient(
-                colors: [Color(red: 0.32, green: 0.56, blue: 1.0), Color(red: 0.58, green: 0.42, blue: 0.98)],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
+            if style == .immersiveDark {
+                return LinearGradient(
+                    colors: [SonicTheme.amberAccent, Color(red: 0.94, green: 0.74, blue: 0.36)],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            }
+            return SonicTheme.progressFill
         }
     }
 }

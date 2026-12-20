@@ -171,6 +171,7 @@ func (b *BasePlayerChecker) CheckPlayingTrack(ctx context.Context, stop <-chan s
 	b.currentArtObjectKey = ""
 	b.currentArtTrackKey = ""
 	b.currentArtResolved = false
+	b.currentAlbumID = 0
 	b.artworkInFlightCount = 0
 	b.artworkInFlightSessionSeq = 0
 	b.artworkNextRetryAt = time.Time{}
@@ -565,6 +566,7 @@ func (b *BasePlayerChecker) prepareLocalPlayingSnapshot(
 			b.currentArtObjectKey = ""
 			b.currentArtTrackKey = trackKey
 			b.currentArtResolved = false
+			b.currentAlbumID = 0
 			b.artworkNextRetryAt = time.Time{}
 		}
 		b.currentFavorite = track.TrackFavoriteProjection{}
@@ -582,10 +584,12 @@ func (b *BasePlayerChecker) prepareLocalPlayingSnapshot(
 	coverArtURL := ""
 	coverArtMime := ""
 	coverArtObjectKey := ""
+	var albumID int64
 	if b.currentArtTrackKey == trackKey {
 		coverArtURL = b.currentArtURL
 		coverArtMime = b.currentArtMime
 		coverArtObjectKey = b.currentArtObjectKey
+		albumID = b.currentAlbumID
 	}
 
 	favoriteState := defaultFavoriteProjection()
@@ -603,6 +607,7 @@ func (b *BasePlayerChecker) prepareLocalPlayingSnapshot(
 		Data: websocket.WsTrackData{
 			Title:             playerInfo.GetTitle(),
 			Album:             playerInfo.GetAlbum(),
+			AlbumID:           albumID,
 			AlbumSubtitle:     playerInfo.GetAlbumSubtitle(),
 			Artist:            playerInfo.GetArtist(),
 			AppleMusic:        favoriteState.AppleMusic,
@@ -843,6 +848,7 @@ func (b *BasePlayerChecker) dispatchArtworkResolve(
 		}
 
 		coverArtURL, coverArtMime, coverArtObjectKey := resolveArtworkFn(b, resolveCtx, playerInfo)
+		albumID := b.resolveNowPlayingAlbumID(resolveCtx, playerInfo)
 
 		if resolveSpan != nil {
 			resolveSpan.SetAttributes(
@@ -858,6 +864,14 @@ func (b *BasePlayerChecker) dispatchArtworkResolve(
 		// 仅当会话世代、活跃状态与曲目键仍一致时才回写，防止旧歌覆盖新歌或停播后误唤醒
 		if b.sessionSeq == sessionSeq && b.activePlaying && b.currentTrack == trackKey {
 			b.currentArtTrackKey = trackKey
+			wsUpdated := false
+			if albumID > 0 {
+				b.currentAlbumID = albumID
+				if b.latestWsInfo != nil && b.latestWsInfo.Data.AlbumID != albumID {
+					b.latestWsInfo.Data.AlbumID = albumID
+					wsUpdated = true
+				}
+			}
 			if coverArtURL != "" {
 				b.currentArtResolved = true
 				b.currentArtURL = coverArtURL
@@ -868,7 +882,7 @@ func (b *BasePlayerChecker) dispatchArtworkResolve(
 					(b.latestWsInfo.Data.CoverArtURL != coverArtURL || b.latestWsInfo.Data.CoverArtMime != coverArtMime) {
 					b.latestWsInfo.Data.CoverArtURL = coverArtURL
 					b.latestWsInfo.Data.CoverArtMime = coverArtMime
-					patchedWS = cloneWsInfo(b.latestWsInfo)
+					wsUpdated = true
 				}
 			} else {
 				b.currentArtResolved = false
@@ -876,6 +890,9 @@ func (b *BasePlayerChecker) dispatchArtworkResolve(
 				b.currentArtMime = ""
 				b.currentArtObjectKey = ""
 				b.artworkNextRetryAt = time.Now().Add(artworkRetryCooldown)
+			}
+			if wsUpdated && b.latestWsInfo != nil {
+				patchedWS = cloneWsInfo(b.latestWsInfo)
 			}
 		}
 		b.stateMu.Unlock()
@@ -912,6 +929,41 @@ func (b *BasePlayerChecker) dispatchArtworkResolve(
 			websocket.BroadcastMessage(asyncCtx, patchedWS)
 		}
 	})
+}
+
+func (b *BasePlayerChecker) resolveNowPlayingAlbumID(
+	ctx context.Context,
+	playerInfo common.PlayerInfoHandler,
+) int64 {
+	if b.trackService == nil || playerInfo == nil || model.GetDB() == nil {
+		return 0
+	}
+	artist := strings.TrimSpace(playerInfo.GetArtist())
+	album := strings.TrimSpace(playerInfo.GetAlbum())
+	title := strings.TrimSpace(playerInfo.GetTitle())
+	if artist == "" || album == "" || title == "" {
+		return 0
+	}
+
+	resolveCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	trackObj, err := b.trackService.GetTrackByIdentity(
+		resolveCtx,
+		artist,
+		album,
+		title,
+		int8(playerInfo.GetTrackNumber()),
+		playerInfo.GetDiscNumber(),
+	)
+	if err != nil || trackObj == nil || trackObj.ID <= 0 {
+		return 0
+	}
+	ta, err := b.trackService.GetTrackAlbumByTrackID(resolveCtx, trackObj.ID)
+	if err != nil || ta == nil || ta.AlbumID <= 0 {
+		return 0
+	}
+	return ta.AlbumID
 }
 
 func (b *BasePlayerChecker) dispatchFavoriteProbe(

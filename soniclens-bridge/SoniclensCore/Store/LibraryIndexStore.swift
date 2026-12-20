@@ -4,6 +4,7 @@ import SQLite3
 private let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
 actor LibraryIndexStore {
+    static let shared = LibraryIndexStore()
     static let syncSchemaVersion = 10
     private static let databaseFileName = "soniclens-library-index.sqlite"
     private static let appSupportDirectoryName = "SonicLens"
@@ -947,9 +948,15 @@ actor LibraryIndexStore {
 
         var handle: OpaquePointer?
         if sqlite3_open(databaseURL.path, &handle) != SQLITE_OK {
+            if let handle {
+                sqlite3_close(handle)
+            }
             throw StoreError.openDatabase
         }
+        sqlite3_busy_timeout(handle, 5000)
         db = handle
+        // 启用 WAL 模式允许读写并发，减少同步写库与详情页查询相互阻塞
+        _ = try? execute("PRAGMA journal_mode = WAL;")
     }
 
     private func migrateLegacyDatabaseIfNeeded() throws {

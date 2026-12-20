@@ -1268,10 +1268,14 @@ fileprivate final class PlaybackBarProgressModel: ObservableObject {
     @Published var playbackState: PlaybackActivityState = .inactive
     var onPlaybackStateChange: ((PlaybackActivityState) -> Void)?
 
-    private var timer: Timer?
+    nonisolated(unsafe) private var timer: Timer?
     private var anchorDate: Date?
     private var anchorTime: TimeInterval = 0
     private var lastSyncDate: Date?
+
+    deinit {
+        timer?.invalidate()
+    }
 
     func start(position: Int?, positionMs: Int?, receivedAt: Date = Date(), isPaused: Bool = false) {
         stop()
@@ -1283,6 +1287,7 @@ fileprivate final class PlaybackBarProgressModel: ObservableObject {
         updatePlaybackState(nextState)
         currentTime = startTime
 
+        guard nextState != .paused else { return }
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 self?.tick()
@@ -1303,6 +1308,15 @@ fileprivate final class PlaybackBarProgressModel: ObservableObject {
 
     func sync(position: Int?, positionMs: Int?, receivedAt: Date = Date(), isPaused: Bool = false) {
         lastSyncDate = receivedAt
+        if playbackState == .paused && isPaused {
+            let incoming = resolvedTime(position: position, positionMs: positionMs)
+            anchorTime = incoming
+            anchorDate = Date()
+            if currentTime != incoming {
+                currentTime = incoming
+            }
+            return
+        }
         if timer == nil || playbackState.isInactive {
             start(position: position, positionMs: positionMs, receivedAt: receivedAt, isPaused: isPaused)
             return
@@ -1314,6 +1328,7 @@ fileprivate final class PlaybackBarProgressModel: ObservableObject {
         let incoming = resolvedTime(position: position, positionMs: positionMs)
         let now = Date()
         if nextState == .paused {
+            invalidateTimer()
             anchorTime = incoming
             anchorDate = now
             currentTime = incoming
