@@ -17,6 +17,9 @@ enum UIAccessibilityID {
     static let toolbarPerformanceMode = "toolbar.performanceMode"
     static let toolbarDisconnect = "toolbar.disconnect"
     static let toolbarSearchField = "toolbar.searchField"
+    static let backendMenuStatus = "backendMenu.status"
+    static let backendMenuStart = "backendMenu.start"
+    static let backendMenuStop = "backendMenu.stop"
 
     static let homeScrollView = "home.scrollView"
     static let homeHero = "home.hero"

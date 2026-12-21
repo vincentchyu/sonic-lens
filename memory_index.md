@@ -1,5 +1,10 @@
 # 记忆索引
 
+## 2026-12-20
+
+- **聚合摘要**：macOS Bridge 菜单栏展示本机后端 LaunchAgent 状态，支持启动、停止与手动刷新。
+- **特性清单**：[feature_manifest.md](./memory/2026-12-20/feature_manifest.md)
+
 ## 2026-12-13
 
 - **日期**: 2026-12-13

@@ -77,9 +77,12 @@ chmod 644 "$TARGET_PLIST"
 
 # 5. 重启 launchctl 守护服务
 echo "==> 重新加载 launchctl 服务..."
-launchctl unload "$TARGET_PLIST" 2>/dev/null || true
-launchctl load "$TARGET_PLIST"
+DOMAIN="gui/$(id -u)"
+SERVICE="$DOMAIN/com.vincent.sonic-lens.job"
+launchctl bootout "$SERVICE" 2>/dev/null || true
+sleep 0.5
+launchctl bootstrap "$DOMAIN" "$TARGET_PLIST"
 
 echo "==> 部署完成！检查服务状态:"
 sleep 1
-launchctl list | grep -E "sonic-lens" || echo "提示：服务已托管至 launchd"
+launchctl print "$SERVICE" 2>/dev/null | grep -E "state =|pid =|last exit code =" || echo "提示：服务已托管至 launchd"

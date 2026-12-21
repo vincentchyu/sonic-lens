@@ -61,6 +61,7 @@ SonicLens 核心架构蓝图、领域规则、开发规范与防坑记忆。AI A
 *详细 UI 布局、多碟规范与性能模式见 [soniclens-bridge/Docs/](file:///Users/vincent/Developer/code/go_code/src/github.com/vincentchyu/sonic-lens/soniclens-bridge/Docs/)*
 - **工程管理**：Xcode 工程由 `project.yml` 驱动，任何 Target/配置修改必须改 `project.yml` 并执行 `xcodegen generate`，严禁手改 `.xcodeproj`。
 - **统一构建与打包代理 (`Makefile`)**：根目录 [`Makefile`](./Makefile) 统一代理调度后端 `launchd` 服务（`make init`/`start`/`stop`/`restart`/`status`/`logs`，底层调用 `sonic-lens-run.sh`）、三端客户端打包（`make macos`/`dmg`/`install-macos`/`ios`/`ipad`）与测试清理（`make test`/`clean`），执行 `make help` 查看完整指令清单。
+- **macOS 菜单栏后端管理**：`SoniclensMenuAgent` 作为独立应用嵌入主应用的 `Contents/Library/LoginItems`，主应用启动时打开菜单进程。登录启动由设置中的开关经 `SMAppService` 管理。菜单支持打开主应用。`MacBackendManager` 仅管理当前用户的 `com.vincent.sonic-lens.job`，停止保留配置与二进制，未安装时提示执行 `make init`。
 - **平台隔离与材质**：macOS 专属代码与 AppKit 必须通过 `#if os(macOS)` 隔离；macOS 玻璃拟态效果必须由窗口级 `NSVisualEffectView` 长期承载，禁止在 SwiftUI 修饰链中裸用。
 - **资料库架构与轻量索引**：
   - 坚持“本地 SQLite (schema 7+) + FTS5 搜索 + `/api/library/sync` 增量同步 + WS 推送 + 详情页懒加载”；`LibraryViewModel` 单飞刷新，首页优先返回，禁止整页重载。
