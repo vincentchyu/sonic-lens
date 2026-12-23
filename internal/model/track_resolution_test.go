@@ -33,6 +33,7 @@ func newTrackResolutionTestDB(t *testing.T, name string) *gorm.DB {
 				play_count INTEGER DEFAULT 0,
 				is_apple_music_fav BOOLEAN DEFAULT 0,
 				is_last_fm_fav BOOLEAN DEFAULT 0,
+				is_listenbrainz_fav BOOLEAN DEFAULT 0,
 				version INTEGER DEFAULT 1,
 				album_artist TEXT,
 				track_number INTEGER,
@@ -1549,4 +1550,216 @@ func TestProcessTrackPlayRecordResolvesCompilationTrackByAlbumPosition(t *testin
 	var storedAlbum Album
 	require.NoError(t, db.First(&storedAlbum, album.ID).Error)
 	require.Equal(t, int64(1), storedAlbum.PlayCount)
+}
+
+func TestFindTrackByIdentityMatchesSemanticVariants(t *testing.T) {
+	db := newTrackResolutionTestDB(t, "track_resolution_semantic_identity")
+
+	lateHome := &Track{
+		Artist:      "Roger Waters",
+		Album:       "Amused to Death",
+		Track:       "Late Home Tonight, Part I",
+		DiscNumber:  1,
+		TrackNumber: 6,
+		PlayCount:   1,
+	}
+	shineOn := &Track{
+		Artist:      "Pink Floyd",
+		Album:       "Wish You Were Here",
+		Track:       "Shine On You Crazy Diamond, Parts I–V",
+		DiscNumber:  1,
+		TrackNumber: 1,
+		PlayCount:   12,
+	}
+	alAkhtal := &Track{
+		Artist:      "Dhafer Youssef",
+		Album:       "Diwan of Beauty and Odd",
+		Track:       "Al-Akhtal Rhapsody, Part I",
+		DiscNumber:  1,
+		TrackNumber: 4,
+		PlayCount:   1,
+	}
+	require.NoError(t, db.Create(lateHome).Error)
+	require.NoError(t, db.Create(shineOn).Error)
+	require.NoError(t, db.Create(alAkhtal).Error)
+
+	// 带曲目号：Pt. I -> Part I
+	matched, err := findTrackByIdentity(db, TrackIdentity{
+		Artist:      "Roger Waters",
+		Album:       "Amused to Death",
+		Track:       "Late Home Tonight, Pt. I",
+		DiscNumber:  1,
+		TrackNumber: 6,
+	})
+	require.NoError(t, err)
+	require.Equal(t, lateHome.ID, matched.ID)
+
+	// 带曲目号：(Pts. 1-5) -> Parts I–V
+	matched, err = findTrackByIdentity(db, TrackIdentity{
+		Artist:      "Pink Floyd",
+		Album:       "Wish You Were Here",
+		Track:       "Shine On You Crazy Diamond (Pts. 1-5)",
+		DiscNumber:  1,
+		TrackNumber: 1,
+	})
+	require.NoError(t, err)
+	require.Equal(t, shineOn.ID, matched.ID)
+
+	// 无曲目号：同专辑唯一命中 Pt. I -> Part I
+	matched, err = findTrackByIdentity(db, TrackIdentity{
+		Artist: "Dhafer Youssef",
+		Album:  "Diwan of Beauty and Odd",
+		Track:  "Al-Akhtal Rhapsody, Pt. I",
+	})
+	require.NoError(t, err)
+	require.Equal(t, alAkhtal.ID, matched.ID)
+
+	// 存在多条同指纹候选时不误并
+	dup := &Track{
+		Artist:      "Dhafer Youssef",
+		Album:       "Diwan of Beauty and Odd",
+		Track:       "Al-Akhtal Rhapsody, Pt. I",
+		DiscNumber:  1,
+		TrackNumber: 4,
+		PlayCount:   0,
+	}
+	require.NoError(t, db.Create(dup).Error)
+
+	_, err = findTrackByIdentity(db, TrackIdentity{
+		Artist: "Dhafer Youssef",
+		Album:  "Diwan of Beauty and Odd",
+		Track:  "Al-Akhtal Rhapsody, Part 1",
+	})
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+}
+
+func TestProcessTrackPlayRecordCreatesNewAlbumForDifferentReleaseDateWithoutCuratedHijack(t *testing.T) {
+	db := newTrackResolutionTestDB(t, "track_play_record_new_album_different_release_date")
+	ctx := t.Context()
+
+	curatedAlbum := &Album{
+		ID:          4694,
+		Name:        "相见恨晚",
+		Artist:      "腰",
+		ReleaseDate: "2014-07-24",
+		SyncStatus:  3,
+		PlayCount:   49,
+	}
+	require.NoError(t, db.Create(curatedAlbum).Error)
+
+	record := &TrackPlayRecord{
+		Artist:      "腰",
+		AlbumArtist: "腰",
+		Album:       "相见恨晚",
+		Track:       "情书",
+		TrackNumber: 1,
+		DiscNumber:  1,
+		Duration:    417,
+		Source:      "Audirvana",
+		PlayTime:    modelTestNow,
+	}
+	require.NoError(t, InsertTrackPlayRecord(ctx, record))
+
+	require.NoError(
+		t, ProcessTrackPlayRecord(
+			ctx,
+			record.ID,
+			TrackMetadata{
+				AlbumArtist:    "腰",
+				TrackNumber:    1,
+				DiscNumber:     1,
+				Duration:       417,
+				ReleaseDate:    "2014-12-30",
+				ReleaseCountry: "TW",
+				ReleaseStatus:  "official",
+				Barcode:        "4717480920150",
+				ReleaseType:    "album",
+				TotalDiscs:     1,
+				DiscInfos:      `{"1":8}`,
+				Confidence:     common.TrackMetadataConfidenceHigh,
+				Source:         "Audirvana",
+			},
+		),
+	)
+
+	var storedRecord TrackPlayRecord
+	require.NoError(t, db.First(&storedRecord, record.ID).Error)
+	require.True(t, storedRecord.LibraryApplied)
+	require.Equal(t, TrackPlayRecordResolutionResolved, storedRecord.ResolutionStatus)
+	require.NotZero(t, storedRecord.AlbumID)
+	require.NotEqual(t, curatedAlbum.ID, storedRecord.AlbumID)
+
+	var newAlbum Album
+	require.NoError(t, db.First(&newAlbum, storedRecord.AlbumID).Error)
+	require.Equal(t, "相见恨晚", newAlbum.Name)
+	require.Equal(t, "腰", newAlbum.Artist)
+	require.Equal(t, "2014-12-30", newAlbum.ReleaseDate)
+	require.Equal(t, "TW", newAlbum.Country)
+	require.Equal(t, "official", newAlbum.Status)
+	require.Equal(t, "4717480920150", newAlbum.Barcode)
+	require.Equal(t, "album", newAlbum.ReleaseType)
+	require.Equal(t, 1, newAlbum.TotalDiscs)
+	require.Equal(t, `{"1":8}`, newAlbum.DiscInfos)
+	require.Equal(t, int64(1), newAlbum.PlayCount)
+
+	var unchangedCurated Album
+	require.NoError(t, db.First(&unchangedCurated, curatedAlbum.ID).Error)
+	require.Equal(t, int64(49), unchangedCurated.PlayCount)
+}
+
+func TestProcessTrackPlayRecordReusesCuratedAlbumWhenReleaseDateEmpty(t *testing.T) {
+	db := newTrackResolutionTestDB(t, "track_play_record_reuse_curated_empty_release_date")
+	ctx := t.Context()
+
+	curatedAlbum := &Album{
+		ID:          4694,
+		Name:        "相见恨晚",
+		Artist:      "腰",
+		ReleaseDate: "2014-07-24",
+		SyncStatus:  3,
+		PlayCount:   10,
+	}
+	require.NoError(t, db.Create(curatedAlbum).Error)
+
+	record := &TrackPlayRecord{
+		Artist:      "腰",
+		AlbumArtist: "腰",
+		Album:       "相见恨晚",
+		Track:       "情书",
+		TrackNumber: 1,
+		DiscNumber:  1,
+		Duration:    417,
+		Source:      "Audirvana",
+		PlayTime:    modelTestNow,
+	}
+	require.NoError(t, InsertTrackPlayRecord(ctx, record))
+
+	require.NoError(
+		t, ProcessTrackPlayRecord(
+			ctx,
+			record.ID,
+			TrackMetadata{
+				AlbumArtist: "腰",
+				TrackNumber: 1,
+				DiscNumber:  1,
+				Duration:    417,
+				ReleaseDate: "",
+				Confidence:  common.TrackMetadataConfidenceHigh,
+				Source:      "Audirvana",
+			},
+		),
+	)
+
+	var storedRecord TrackPlayRecord
+	require.NoError(t, db.First(&storedRecord, record.ID).Error)
+	require.True(t, storedRecord.LibraryApplied)
+	require.Equal(t, curatedAlbum.ID, storedRecord.AlbumID)
+
+	var albumCount int64
+	require.NoError(t, db.Model(&Album{}).Where("artist = ? AND name = ?", "腰", "相见恨晚").Count(&albumCount).Error)
+	require.Equal(t, int64(1), albumCount)
+
+	var updatedCurated Album
+	require.NoError(t, db.First(&updatedCurated, curatedAlbum.ID).Error)
+	require.Equal(t, int64(11), updatedCurated.PlayCount)
 }

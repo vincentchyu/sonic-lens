@@ -57,32 +57,12 @@ func NormalizeChineseGenre(genre string) string {
 	return genre
 }
 
-// trackCustomFitMap 精确曲目名称自定义适配映射表（以 Apple Music 主力流水与库内权威命名对齐为基准）。
+// trackCustomFitMap 精确曲目名称自定义适配映射表，仅保留无法通过语义归一化自动消化的非规则拼写特例。
 var trackCustomFitMap = map[string]string{
-	// The Wall
-	"Another Brick In the Wall, Pt. 1": "Another Brick in the Wall, Part 1",
-	"Another Brick In the Wall, Pt. 2": "Another Brick in the Wall, Part 2",
-	"Another Brick In the Wall, Pt. 3": "Another Brick in the Wall, Part 3",
-	// Amused to Death
-	"What God Wants, Pt. I":     "What God Wants, Part I",
-	"What God Wants, Pt. II":    "What God Wants, Part II",
-	"What God Wants, Pt. III":   "What God Wants, Part III",
-	"Late Home Tonight, Pt. I":  "Late Home Tonight, Part I",
-	"Late Home Tonight, Pt. II": "Late Home Tonight, Part II",
-	"Perfect Sense, Pt. I":      "Perfect Sense, Part I",
-	"Perfect Sense, Pt. II":     "Perfect Sense, Part II",
-	// Diwan of Beauty and Odd
-	"Al-Akhtal Rhapsody, Pt. I":   "Al-Akhtal Rhapsody, Part I",
-	"Al-Akhtal Rhapsody, Pt. II":  "Al-Akhtal Rhapsody, Part II",
-	"Al-Akhtal Rhapsody, Pt. III": "Al-Akhtal Rhapsody, Part III",
-	// 孤独的人是可耻的
+	// 孤独的人是可耻的（字面空格差异）
 	"蚂蚁 蚂蚁": "蚂蚁蚂蚁",
-	// 90125
+	// 90125（源端拼写少一个 p：Capella vs cappella）
 	"Leave It (A Capella Version)": `Leave It ("a cappella" version)`,
-	"Leave It (Single Remix)":      "Leave It (single remix)",
-	// Wish You Were Here
-	"Shine On You Crazy Diamond, Parts I–V":   "Shine On You Crazy Diamond, Pts. 1-5",
-	"Shine On You Crazy Diamond, Parts VI–IX": "Shine On You Crazy Diamond, Pts. 6-9",
 }
 
 // genreCustomFitMap 流派自定义适配映射表。
@@ -102,13 +82,30 @@ var genreCustomFitMap = map[string]string{
 
 // artistCustomFitMap 艺术家自定义适配映射表。
 var artistCustomFitMap = map[string]string{
-	"Omnipotent Youth Society": "万能青年旅店",
-	"萬能青年旅店":                   "万能青年旅店",
-	"腰乐队":                      "腰",
-	"腰樂隊":                      "腰",
-	"诺拉·琼斯":                    "Norah Jones",
-	"諾拉·瓊斯":                    "Norah Jones",
-	"重塑雕像的权利":                  "Re-TROS",
+	"Omnipotent Youth Society":          "万能青年旅店",
+	"萬能青年旅店":                            "万能青年旅店",
+	"腰乐队":                               "腰",
+	"腰樂隊":                               "腰",
+	"诺拉·琼斯":                             "Norah Jones",
+	"諾拉·瓊斯":                             "Norah Jones",
+	"重塑雕像的权利":                           "Re-TROS",
+	"艾芙琳·布荷许":                           "Évelyne Brochu",
+	"艾芙琳·布荷許":                           "Évelyne Brochu",
+	"David Gilmour with Romany Gilmour": "David Gilmour & Romany Gilmour",
+}
+
+var albumArtistCustomFitMap = map[string]string{
+	"David Gilmour with Romany Gilmour": "David Gilmour",
+	"David Gilmour & Romany Gilmour":    "David Gilmour",
+	"Omnipotent Youth Society":          "万能青年旅店",
+	"萬能青年旅店":                            "万能青年旅店",
+	"腰乐队":                               "腰",
+	"腰樂隊":                               "腰",
+	"诺拉·琼斯":                             "Norah Jones",
+	"諾拉·瓊斯":                             "Norah Jones",
+	"艾芙琳·布荷许":                           "Évelyne Brochu",
+	"艾芙琳·布荷許":                           "Évelyne Brochu",
+	"重塑雕像的权利":                           "Re-TROS",
 }
 
 // applyCustomFit 按给定映射表执行精确自定义适配，未命中时原样返回。
@@ -119,6 +116,19 @@ func applyCustomFit(value string, mapping map[string]string) string {
 	return value
 }
 
+// applySimplifiedAwareCustomFit 先按原文查自定义映射，未命中再执行简繁归一后二次查表，
+// 避免 Apple Music 等来源返回繁体中文时无法命中简体映射键。
+func applySimplifiedAwareCustomFit(trimmed string, mapping map[string]string) string {
+	if fitted, ok := mapping[trimmed]; ok {
+		return ConversionSimplifiedFx(fitted)
+	}
+	simplified := ConversionSimplifiedFx(trimmed)
+	if fitted, ok := mapping[simplified]; ok {
+		return ConversionSimplifiedFx(fitted)
+	}
+	return simplified
+}
+
 // GenreCustomFit 自定义适配
 func GenreCustomFit(genre string) string {
 	return applyCustomFit(genre, genreCustomFitMap)
@@ -127,6 +137,20 @@ func GenreCustomFit(genre string) string {
 // ArtistCustomFit 艺术家自定义适配
 func ArtistCustomFit(artist string) string {
 	return applyCustomFit(artist, artistCustomFitMap)
+}
+
+// AlbumArtistCustomFit 专辑艺术家自定义适配
+func AlbumArtistCustomFit(artist string) string {
+	return applyCustomFit(artist, albumArtistCustomFitMap)
+}
+
+// NormalizeArtist 统一清洗艺术家名称，兼容繁简异体命中自定义映射表。
+func NormalizeArtist(value string) string {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return ""
+	}
+	return applySimplifiedAwareCustomFit(trimmed, artistCustomFitMap)
 }
 
 // TrackCustomFit 歌曲自定义适配，仅针对已确认存在跨源命名差异的曲目做精确映射。
@@ -157,7 +181,7 @@ func NormalizeAlbumArtist(value string) string {
 	if IsCompilationAlbumArtist(trimmed) {
 		return CompilationAlbumArtist
 	}
-	return ConversionSimplifiedFx(ArtistCustomFit(trimmed))
+	return applySimplifiedAwareCustomFit(trimmed, albumArtistCustomFitMap)
 }
 
 func UnityFixAll(str string) string {
@@ -189,25 +213,96 @@ func UnityPunctuationMarksFix(target string) string {
 	return punctuationReplacer.Replace(target)
 }
 
-// NormalizeForIdentity 提供一种极其松散的归一化结果，用于在身份比对时忽略大小写、空格、引号及常见干扰符。
+var identityPunctuationReplacer = strings.NewReplacer(
+	"(", " ", ")", " ",
+	"[", " ", "]", " ",
+	"{", " ", "}", " ",
+	".", " ", ",", " ",
+	"-", " ", "–", " ", "—", " ",
+	"_", " ", ":", " ", "/", " ",
+	"&", " and ",
+)
+
+var romanOrdinalMap = map[string]string{
+	"i":     "1",
+	"ii":    "2",
+	"iii":   "3",
+	"iv":    "4",
+	"v":     "5",
+	"vi":    "6",
+	"vii":   "7",
+	"viii":  "8",
+	"ix":    "9",
+	"x":     "10",
+	"xi":    "11",
+	"xii":   "12",
+	"xiii":  "13",
+	"xiv":   "14",
+	"xv":    "15",
+	"xvi":   "16",
+	"xvii":  "17",
+	"xviii": "18",
+	"xix":   "19",
+	"xx":    "20",
+}
+
+// romanToArabic 仅在编号上下文中将小写罗马数字（1~20）转为阿拉伯数字。
+func romanToArabic(token string) (string, bool) {
+	arabic, ok := romanOrdinalMap[token]
+	return arabic, ok
+}
+
+// isDigits 判断字符串是否全部由 ASCII 数字组成。
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// NormalizeForIdentity 提供用于身份比对的语义归一化结果。
+// 除了忽略大小写、空格、引号与常见干扰标点外，还会归约分部词（Pt./Pts./Part/Parts）、
+// 卷号词（Vol./Vols./Volume）及其紧随的罗马/阿拉伯数字编号，以及 "&"/"and"。
 func NormalizeForIdentity(str string) string {
 	str = UnityFixAll(str)
 	str = strings.ToLower(str)
 	// 移除引号
 	str = strings.ReplaceAll(str, "\"", "")
 	str = strings.ReplaceAll(str, "'", "")
-	// 移除常见干扰标点
-	str = strings.NewReplacer(
-		"(", " ", ")", " ",
-		"[", " ", "]", " ",
-		"{", " ", "}", " ",
-		".", " ", ",", " ",
-		"-", " ", "_", " ",
-	).Replace(str)
+	// 移除常见干扰标点并归一化连接符
+	str = identityPunctuationReplacer.Replace(str)
 
-	// 合并连续空格并 trim
-	fields := strings.Fields(str)
-	return strings.Join(fields, " ")
+	tokens := strings.Fields(str)
+	expectOrdinal := false
+	for i, token := range tokens {
+		switch token {
+		case "pt", "pts", "part", "parts":
+			tokens[i] = "part"
+			expectOrdinal = true
+		case "vol", "vols", "volume":
+			tokens[i] = "volume"
+			expectOrdinal = true
+		default:
+			if !expectOrdinal {
+				continue
+			}
+			if arabic, ok := romanToArabic(token); ok {
+				tokens[i] = arabic
+				continue
+			}
+			if isDigits(token) || token == "and" || token == "to" {
+				continue
+			}
+			expectOrdinal = false
+		}
+	}
+
+	return strings.Join(tokens, " ")
 }
 
 //	UnityFeatFix

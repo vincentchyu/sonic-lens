@@ -15,10 +15,30 @@ import (
 )
 
 var (
-	schedulerOnce sync.Once
-	d1ClientMu    sync.Mutex
-	d1Client      *D1Client
+	schedulerOnce     sync.Once
+	d1ClientMu        sync.Mutex
+	d1Client          *D1Client
+	d1StatusMu        sync.RWMutex
+	lastSyncAttemptAt time.Time
+	lastSyncErr       string
 )
+
+func recordD1SchedulerStatus(attemptAt time.Time, err error) {
+	d1StatusMu.Lock()
+	defer d1StatusMu.Unlock()
+	lastSyncAttemptAt = attemptAt
+	if err != nil {
+		lastSyncErr = err.Error()
+	} else {
+		lastSyncErr = ""
+	}
+}
+
+func getD1SchedulerLastStatus() (time.Time, string) {
+	d1StatusMu.RLock()
+	defer d1StatusMu.RUnlock()
+	return lastSyncAttemptAt, lastSyncErr
+}
 
 const (
 	d1DefaultSyncInterval   = 24 * time.Hour
@@ -135,6 +155,7 @@ func runSyncLoop(ctx context.Context, cfg *config.CloudflareConfig) {
 	for {
 		log.Info(ctx, "开始执行 D1 增量同步")
 		err := runSyncOnce(ctx, cfg)
+		recordD1SchedulerStatus(time.Now(), err)
 		if err != nil {
 			if isD1DailyLimitError(err) {
 				wait := durationUntilNextD1Reset(time.Now())

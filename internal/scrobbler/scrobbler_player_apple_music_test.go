@@ -105,3 +105,84 @@ func TestAudirvanaTrackInfoWrapperGetBundleID(t *testing.T) {
 		require.Equal(t, "com.custom.bundle", wrapper.GetBundleID())
 	})
 }
+
+func TestAudirvanaTrackInfoWrapperPopulateAlbumMetadata(t *testing.T) {
+	t.Run("单碟透传完整专辑字段与 disc_infos", func(t *testing.T) {
+		wrapper := &AudirvanaTrackInfoWrapper{
+			TrackInfo: &audirvana.TrackInfo{
+				TrackBase: audirvana.TrackBase{AppName: common.AppAudirvanaStudio},
+			},
+		}
+		wrapper.MataDataHandle = exec.ExiftoolInfo{
+			"Releasecountry": "TW",
+			"Releasestatus":  "official",
+			"Barcode":        float64(4717480920150),
+			"Releasetype":    "album",
+			"Totaldiscs":     float64(1),
+			"Totaltracks":    float64(8),
+		}
+		checker := &BasePlayerChecker{source: common.PlayerAudirvana}
+		metadata := checker.buildTrackMetadata(wrapper)
+		require.Equal(t, "TW", metadata.ReleaseCountry)
+		require.Equal(t, "official", metadata.ReleaseStatus)
+		require.Equal(t, "4717480920150", metadata.Barcode)
+		require.Equal(t, "album", metadata.ReleaseType)
+		require.Equal(t, 1, metadata.TotalDiscs)
+		require.Equal(t, `{"1":8}`, metadata.DiscInfos)
+	})
+
+	t.Run("多碟不误写 disc_infos", func(t *testing.T) {
+		wrapper := &AudirvanaTrackInfoWrapper{
+			TrackInfo: &audirvana.TrackInfo{
+				TrackBase: audirvana.TrackBase{AppName: common.AppAudirvanaStudio},
+			},
+		}
+		wrapper.MataDataHandle = exec.ExiftoolInfo{
+			"Totaldiscs":  float64(2),
+			"Totaltracks": float64(16),
+		}
+		checker := &BasePlayerChecker{source: common.PlayerAudirvana}
+		metadata := checker.buildTrackMetadata(wrapper)
+		require.Equal(t, 2, metadata.TotalDiscs)
+		require.Empty(t, metadata.DiscInfos)
+	})
+}
+
+func TestPlayerWrappersNormalizeTraditionalArtistCustomFit(t *testing.T) {
+	t.Run("AppleMusic繁体艺术家命中简体映射", func(t *testing.T) {
+		wrapper := &AppleMusicTrackInfoWrapper{
+			TrackInfo: &applemusic.TrackInfo{
+				TrackBase: applemusic.TrackBase{
+					Artist: "艾芙琳·布荷許",
+				},
+			},
+		}
+		require.Equal(t, "Évelyne Brochu", wrapper.GetArtist())
+		require.Equal(t, "Évelyne Brochu", wrapper.GetAlbumArtist())
+	})
+
+	t.Run("Audirvana繁体艺术家与专辑艺术家命中简体映射", func(t *testing.T) {
+		wrapper := &AudirvanaTrackInfoWrapper{
+			TrackInfo: &audirvana.TrackInfo{
+				TrackBase: audirvana.TrackBase{
+					Artist: "艾芙琳·布荷許",
+				},
+			},
+		}
+		wrapper.MataDataHandle = exec.ExiftoolInfo{
+			"Artist": "艾芙琳·布荷許",
+		}
+		require.Equal(t, "Évelyne Brochu", wrapper.GetArtist())
+		require.Equal(t, "Évelyne Brochu", wrapper.GetAlbumArtist())
+	})
+
+	t.Run("MediaControl逗号多歌手截断后繁体命中简体映射", func(t *testing.T) {
+		wrapper := &MediaControlTrackInfoWrapper{
+			MediaControlNowPlayingInfo: &exec.MediaControlNowPlayingInfo{
+				Artist: "艾芙琳·布荷許, Other Artist",
+			},
+		}
+		require.Equal(t, "Évelyne Brochu", wrapper.GetArtist())
+		require.Equal(t, "Évelyne Brochu", wrapper.GetAlbumArtist())
+	})
+}

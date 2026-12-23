@@ -40,6 +40,30 @@ func GetPlayRecordsUpdatedSinceLimited(ctx context.Context, since time.Time, lim
 	return getUpdatedSince[TrackPlayRecord](ctx, since, limit)
 }
 
+// GetTracksUpdatedAfterCursor 按 (updated_at, id) 复合游标严格往后分批拉取曲目，避免同秒大量记录导致水位死锁。
+func GetTracksUpdatedAfterCursor(ctx context.Context, since time.Time, afterID int64, limit int) ([]*Track, error) {
+	return getUpdatedAfterCursor[Track](ctx, since, afterID, limit)
+}
+
+// GetPlayRecordsUpdatedAfterCursor 按 (updated_at, id) 复合游标严格往后分批拉取播放流水，避免同秒大量记录导致水位死锁。
+func GetPlayRecordsUpdatedAfterCursor(ctx context.Context, since time.Time, afterID int64, limit int) ([]*TrackPlayRecord, error) {
+	return getUpdatedAfterCursor[TrackPlayRecord](ctx, since, afterID, limit)
+}
+
+func getUpdatedAfterCursor[T any](ctx context.Context, since time.Time, afterID int64, limit int) ([]*T, error) {
+	var rows []*T
+	db := GetDB().WithContext(ctx).
+		Where("updated_at > ? OR (updated_at = ? AND id > ?)", since, since, afterID).
+		Order("updated_at ASC, id ASC")
+	if limit > 0 {
+		db = db.Limit(limit)
+	}
+	if err := db.Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
 // GetGenresUpdatedSince 获取自指定时间后更新的流派
 func GetGenresUpdatedSince(ctx context.Context, since time.Time) ([]*Genre, error) {
 	return getUpdatedSince[Genre](ctx, since, 0)

@@ -1,0 +1,30 @@
+{{ define "admin/topbar" }}
+<header class="console-topbar">
+    <div class="topbar-left">
+        <div class="topbar-breadcrumb" id="topbarBreadcrumb">运维总览</div>
+        <div class="topbar-quick-jump">
+            <input type="text" id="globalQuickJump" placeholder="跳表 / 当前页搜关键词或 ID (Cmd+K)" title="输入模块名（如 专辑 / lyrics）可跳转；在专辑/曲目/工单/播放流水页输入纯数字 ID 可直达详情；否则在当前页按关键词筛选" autocomplete="off" />
+        </div>
+    </div>
+
+    <div class="topbar-right">
+        <!-- 全局运行健康状态胶囊：实时反映 Last.fm / ListenBrainz / 采集器 / Outbox 异常 -->
+        <a class="health-pill" id="topbarHealthPill" href="#/health" title="查看运行健康检查 (/health)">
+            <span class="hp-dot"></span>
+            <span class="hp-text">健康检查...</span>
+        </a>
+        <!-- 极简当前播放状态条：方便边听边一键穿透定位并修复当前曲目数据 -->
+        <div class="now-playing-strip" id="nowPlayingStrip" title="当前播放状态（实时 WebSocket）">
+            <span class="np-dot" id="npDot"></span>
+            <span class="np-text" id="npText">空闲 / 等待播放器事件</span>
+            <div class="np-actions" id="npActions" hidden>
+                <button class="np-btn" id="npFixTrackBtn" title="定位当前曲目修数">曲目</button>
+                <button class="np-btn" id="npFixPlayBtn" title="定位当前播放流水">流水</button>
+                <button class="np-btn" id="npFixLyricsBtn" title="定位当前歌词编辑">歌词</button>
+            </div>
+        </div>
+        <button class="icon-btn" id="themeToggleBtn" title="切换深浅主题">◐</button>
+        <button class="icon-btn" id="globalRefreshBtn" title="刷新当前视图">↻</button>
+    </div>
+</header>
+{{ end }}

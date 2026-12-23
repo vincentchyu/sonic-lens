@@ -230,6 +230,40 @@ func (s *S3Provider) BuildOriginalObjectKey(seed string) string {
 	return JoinObjectKey(s.cfg.BasePrefix, s.cfg.OriginalPrefix, hash)
 }
 
+// ResolvePublicBaseURL 从对象存储配置解析可直接用于浏览器的公开 origin（scheme://host[:port]）。
+// 优先使用 CDNURL 的 origin，其次回退到 Endpoint。
+func ResolvePublicBaseURL(cfg config.ObjectStorageConfig) string {
+	for _, candidate := range []string{
+		strings.TrimSpace(cfg.CDNURL),
+		normalizeEndpoint(cfg.Endpoint, cfg.UseSSL),
+	} {
+		if candidate == "" || strings.HasPrefix(candidate, "/") {
+			continue
+		}
+		if parsed, err := url.Parse(candidate); err == nil && parsed.Scheme != "" && parsed.Host != "" {
+			return parsed.Scheme + "://" + parsed.Host
+		}
+	}
+	return ""
+}
+
+// BuildPublicURL 将对象存储相对路径拼接为可直接渲染的绝对 URL；
+// 若已为绝对 URL 或空字符串则原样返回。
+func BuildPublicURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.HasPrefix(trimmed, "http://") || strings.HasPrefix(trimmed, "https://") || strings.HasPrefix(trimmed, "data:") {
+		return trimmed
+	}
+	base := ResolvePublicBaseURL(config.ConfigObj.ObjectStorage)
+	if base == "" {
+		return trimmed
+	}
+	if !strings.HasPrefix(trimmed, "/") {
+		trimmed = "/" + trimmed
+	}
+	return base + trimmed
+}
+
 func normalizeEndpoint(endpoint string, useSSL bool) string {
 	trimmed := strings.TrimSpace(endpoint)
 	if trimmed == "" {

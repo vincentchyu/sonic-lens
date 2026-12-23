@@ -20,8 +20,19 @@ var objectStorageGet = objectstorage.Get
 type Service interface {
 	ListProfiles(ctx context.Context, limit, offset int, keyword string) (ListResult, error)
 	ListTopArtistSources(ctx context.Context, limit int) ([]string, error)
+	ListTopArtistCandidates(ctx context.Context, limit int) ([]TopArtistCandidate, error)
 	UploadAvatar(ctx context.Context, artistName, imageData string) (*model.ArtistProfile, error)
 	MergeProfilesIntoTopArtists(ctx context.Context, items []map[string]any) ([]map[string]any, error)
+}
+
+// TopArtistCandidate 描述带头像状态与热度统计的热门艺术家候选。
+type TopArtistCandidate struct {
+	ArtistName    string `json:"artist_name"`
+	NormalizedKey string `json:"normalized_artist_key"`
+	PlayCount     int64  `json:"play_count"`
+	TrackCount    int64  `json:"track_count"`
+	HasAvatar     bool   `json:"has_avatar"`
+	AvatarURL     string `json:"avatar_url,omitempty"`
 }
 
 type service struct{}
@@ -62,46 +73,123 @@ func (s *service) ListProfiles(ctx context.Context, limit, offset int, keyword s
 }
 
 func (s *service) ListTopArtistSources(ctx context.Context, limit int) ([]string, error) {
-	if limit <= 0 {
-		limit = 20
-	}
-	if limit > 100 {
-		limit = 100
-	}
-	candidates := make([]string, 0, limit)
-	seen := map[string]struct{}{}
-	appendNames := func(items []map[string]any) {
-		for _, item := range items {
-			artistName := strings.TrimSpace(topArtistResponseArtistName(item["artist"]))
-			key := model.NormalizeArtistProfileKey(artistName)
-			if key == "" {
-				continue
-			}
-			if _, ok := seen[key]; ok {
-				continue
-			}
-			seen[key] = struct{}{}
-			candidates = append(candidates, artistName)
-			if len(candidates) >= limit {
-				return
-			}
-		}
-	}
-
-	plays, err := model.GetTopArtistsByPlayCount(ctx, limit)
-	if err != nil && !isLegacyDashboardSchemaError(err) {
+	candidates, err := s.ListTopArtistCandidates(ctx, limit)
+	if err != nil {
 		return nil, err
 	}
-	appendNames(plays)
-	if len(candidates) < limit {
+	names := make([]string, 0, len(candidates))
+	for _, c := range candidates {
+		names = append(names, c.ArtistName)
+	}
+	slices.Sort(names)
+	return names, nil
+}
+
+// ListTopArtistCandidates 汇总播放榜与收歌榜的热门艺术家候选，并标注是否已上传头像。
+func (s *service) ListTopArtistCandidates(ctx context.Context, limit int) ([]TopArtistCandidate, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 500 {
+		limit = 500
+	}
+
+	rows, err := model.ListArtistCandidatesFromTracks(ctx, limit)
+	if err != nil {
+		return nil, err
+	}
+
+	// 兼容空 track 表或历史数据仅在快照表中的场景
+	if len(rows) == 0 {
+		plays, playErr := model.GetTopArtistsByPlayCount(ctx, limit)
+		if playErr != nil && !isLegacyDashboardSchemaError(playErr) {
+			return nil, playErr
+		}
 		tracks, trackErr := model.GetTopArtistsByTrackCount(ctx, limit)
 		if trackErr != nil && !isLegacyDashboardSchemaError(trackErr) {
 			return nil, trackErr
 		}
-		appendNames(tracks)
+		seen := make(map[string]struct{}, len(plays)+len(tracks))
+		appendFallback := func(items []map[string]any) {
+			for _, item := range items {
+				name := strings.TrimSpace(topArtistResponseArtistName(item["artist"]))
+				key := model.NormalizeArtistProfileKey(name)
+				if key == "" {
+					continue
+				}
+				if _, ok := seen[key]; ok {
+					continue
+				}
+				seen[key] = struct{}{}
+				rows = append(rows, model.ArtistCandidateRow{ArtistName: name})
+				if len(rows) >= limit {
+					return
+				}
+			}
+		}
+		appendFallback(plays)
+		if len(rows) < limit {
+			appendFallback(tracks)
+		}
 	}
-	slices.Sort(candidates)
-	return candidates, nil
+
+	names := make([]string, 0, len(rows))
+	for _, r := range rows {
+		names = append(names, r.ArtistName)
+	}
+	profiles, err := model.GetArtistProfilesByNames(ctx, names)
+	if err != nil && !isLegacyDashboardSchemaError(err) {
+		return nil, err
+	}
+
+	result := make([]TopArtistCandidate, 0, len(rows))
+	for _, r := range rows {
+		key := model.NormalizeArtistProfileKey(r.ArtistName)
+		cand := TopArtistCandidate{
+			ArtistName:    r.ArtistName,
+			NormalizedKey: key,
+			PlayCount:     r.PlayCount,
+			TrackCount:    r.TrackCount,
+		}
+		if p, ok := profiles[key]; ok {
+			avatarURL := strings.TrimSpace(p.AvatarURL)
+			objectKey := strings.TrimSpace(p.AvatarObjectKey)
+			if avatarURL == "" && objectKey != "" {
+				if provider := objectStorageGet(); provider != nil {
+					avatarURL = strings.TrimSpace(provider.GetObjectCDNURL(objectKey))
+				}
+			}
+			if avatarURL != "" || objectKey != "" {
+				cand.HasAvatar = true
+				cand.AvatarURL = objectstorage.BuildPublicURL(avatarURL)
+			}
+		}
+		result = append(result, cand)
+	}
+
+	// 未上传头像的艺人排在前面，同组内按播放数与曲目数降序排列。
+	slices.SortFunc(result, func(a, b TopArtistCandidate) int {
+		if a.HasAvatar != b.HasAvatar {
+			if !a.HasAvatar {
+				return -1
+			}
+			return 1
+		}
+		if a.PlayCount != b.PlayCount {
+			if a.PlayCount > b.PlayCount {
+				return -1
+			}
+			return 1
+		}
+		if a.TrackCount != b.TrackCount {
+			if a.TrackCount > b.TrackCount {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.ArtistName, b.ArtistName)
+	})
+	return result, nil
 }
 
 func (s *service) UploadAvatar(ctx context.Context, artistName, imageData string) (*model.ArtistProfile, error) {
@@ -185,7 +273,7 @@ func buildListItem(profile model.ArtistProfile) ListItem {
 		ID:                  profile.ID,
 		ArtistName:          profile.ArtistName,
 		NormalizedArtistKey: profile.NormalizedArtistKey,
-		AvatarURL:           fmt.Sprintf("http://localhost:9000%s", avatarURL),
+		AvatarURL:           objectstorage.BuildPublicURL(avatarURL),
 		AvatarMime:          profile.AvatarMime,
 		AvatarObjectKey:     profile.AvatarObjectKey,
 		CreatedAt:           profile.CreatedAt.Format(timeLayout),

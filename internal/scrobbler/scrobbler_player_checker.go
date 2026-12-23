@@ -122,6 +122,9 @@ func (b *BasePlayerChecker) buildTrackMetadata(playerInfo common.PlayerInfoHandl
 	if appleInfo, ok := playerInfo.(*AppleMusicTrackInfoWrapper); ok && appleInfo != nil && appleInfo.TrackInfo != nil {
 		metadata.ReleaseYear = appleInfo.Year
 	}
+	if audirvanaInfo, ok := playerInfo.(*AudirvanaTrackInfoWrapper); ok && audirvanaInfo != nil {
+		audirvanaInfo.populateAlbumMetadata(&metadata)
+	}
 
 	return metadata
 }
@@ -612,8 +615,11 @@ func (b *BasePlayerChecker) prepareLocalPlayingSnapshot(
 			Artist:            playerInfo.GetArtist(),
 			AppleMusic:        favoriteState.AppleMusic,
 			LastFM:            favoriteState.LastFM,
+			ListenBrainz:      favoriteState.ListenBrainz,
 			AppleMusicState:   favoriteState.AppleMusicState,
 			LastFMState:       favoriteState.LastFMState,
+			ListenBrainzState: favoriteState.ListenBrainzState,
+			ProviderFavorites: favoriteState.ProviderFavorites,
 			FavoriteState:     favoriteState.FavoriteState,
 			Duration:          duration,
 			Position:          int64(position),
@@ -652,9 +658,10 @@ func (b *BasePlayerChecker) prepareLocalPlayingSnapshot(
 
 func defaultFavoriteProjection() track.TrackFavoriteProjection {
 	return track.TrackFavoriteProjection{
-		AppleMusicState: common.TrackFavoriteStateNotFavorited,
-		LastFMState:     common.TrackFavoriteStateNotFavorited,
-		FavoriteState:   common.TrackFavoriteStateNotFavorited,
+		AppleMusicState:   common.TrackFavoriteStateNotFavorited,
+		LastFMState:       common.TrackFavoriteStateNotFavorited,
+		ListenBrainzState: common.TrackFavoriteStateNotFavorited,
+		FavoriteState:     common.TrackFavoriteStateNotFavorited,
 	}
 }
 
@@ -1044,8 +1051,11 @@ func (b *BasePlayerChecker) dispatchFavoriteProbe(
 			if b.latestWsInfo != nil && wsFavoriteDiffers(b.latestWsInfo.Data, favoriteResult) {
 				b.latestWsInfo.Data.AppleMusic = favoriteResult.AppleMusic
 				b.latestWsInfo.Data.LastFM = favoriteResult.LastFM
+				b.latestWsInfo.Data.ListenBrainz = favoriteResult.ListenBrainz
 				b.latestWsInfo.Data.AppleMusicState = favoriteResult.AppleMusicState
 				b.latestWsInfo.Data.LastFMState = favoriteResult.LastFMState
+				b.latestWsInfo.Data.ListenBrainzState = favoriteResult.ListenBrainzState
+				b.latestWsInfo.Data.ProviderFavorites = favoriteResult.ProviderFavorites
 				b.latestWsInfo.Data.FavoriteState = favoriteResult.FavoriteState
 				if favoriteResult.Confidence > 0 {
 					b.latestWsInfo.Data.Confidence = favoriteResult.Confidence
@@ -1087,8 +1097,10 @@ func (b *BasePlayerChecker) dispatchFavoriteProbe(
 func wsFavoriteDiffers(data websocket.WsTrackData, fav track.TrackFavoriteProbeResult) bool {
 	return data.AppleMusic != fav.AppleMusic ||
 		data.LastFM != fav.LastFM ||
+		data.ListenBrainz != fav.ListenBrainz ||
 		data.AppleMusicState != fav.AppleMusicState ||
 		data.LastFMState != fav.LastFMState ||
+		data.ListenBrainzState != fav.ListenBrainzState ||
 		data.FavoriteState != fav.FavoriteState
 }
 
@@ -1298,7 +1310,7 @@ func (b *BasePlayerChecker) favoriteProjectionChangedLocked(
 	if !b.favoriteKnown || b.currentFavoriteKey != trackKey {
 		return true
 	}
-	return b.currentFavorite != projection
+	return !b.currentFavorite.Equal(projection)
 }
 
 func (b *BasePlayerChecker) updateFavoriteProjectionLocked(

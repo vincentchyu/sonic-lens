@@ -14,7 +14,7 @@ import (
 
 func trackRowsColumns() []string {
 	return []string{
-		"id", "artist", "album", "album_subtitle", "track", "play_count", "is_apple_music_fav", "is_last_fm_fav",
+		"id", "artist", "album", "album_subtitle", "track", "play_count", "is_apple_music_fav", "is_last_fm_fav", "is_listenbrainz_fav",
 		"version",
 		"album_artist", "track_number", "disc_number", "duration", "genre", "composer", "release_date",
 		"music_brainz_id", "source", "bundle_id", "unique_id", "created_at", "updated_at",
@@ -26,13 +26,13 @@ func TestGetTrackByIDTx(t *testing.T) {
 
 	rows := sqlmock.NewRows(
 		[]string{
-			"id", "artist", "album", "album_subtitle", "track", "play_count", "is_apple_music_fav", "is_last_fm_fav",
+			"id", "artist", "album", "album_subtitle", "track", "play_count", "is_apple_music_fav", "is_last_fm_fav", "is_listenbrainz_fav",
 			"version",
 			"album_artist", "track_number", "disc_number", "duration", "genre", "composer", "release_date",
 			"music_brainz_id", "source", "bundle_id", "unique_id", "created_at", "updated_at",
 		},
 	).AddRow(
-		88, "Pink Floyd", "The Wall", "", "Comfortably Numb", 10, false, false, 1,
+		88, "Pink Floyd", "The Wall", "", "Comfortably Numb", 10, false, false, false, 1,
 		"Pink Floyd", 6, 2, 384, "Rock", "", "1979-11-30",
 		"mbid-88", "Roon", "", "", modelTestNow, modelTestNow,
 	)
@@ -57,7 +57,7 @@ func TestGetTrackByIDTxPropagatesNotFound(t *testing.T) {
 			sqlmock.NewRows(
 				[]string{
 					"id", "artist", "album", "album_subtitle", "track", "play_count", "is_apple_music_fav",
-					"is_last_fm_fav", "version",
+					"is_last_fm_fav", "is_listenbrainz_fav", "version",
 					"album_artist", "track_number", "disc_number", "duration", "genre", "composer", "release_date",
 					"music_brainz_id", "source", "bundle_id", "unique_id", "created_at", "updated_at",
 				},
@@ -120,7 +120,7 @@ func TestUpdateTrackCuratedMetadataTxNormalizesChineseText(t *testing.T) {
 		WithArgs(int64(92), 1).
 		WillReturnRows(
 			sqlmock.NewRows(trackRowsColumns()).AddRow(
-				92, "周杰倫", "范特西", "豪华版", "髮如雪", 12, false, false, 3,
+				92, "周杰倫", "范特西", "豪华版", "髮如雪", 12, false, false, false, 3,
 				"周杰倫", 3, 1, 250, "中國流行樂", "周杰倫", "2001-09-14",
 				"mbid-track-curated", "MusicBrainz", "bundle-1", "uid-1", modelTestNow, modelTestNow,
 			),
@@ -201,7 +201,7 @@ func TestGetOrCreateTrackByIdentityTxNormalizesCreatedTrackText(t *testing.T) {
 
 	mock.ExpectExec(
 		regexp.QuoteMeta(
-			"INSERT INTO `track` (`artist`,`album`,`album_subtitle`,`track`,`play_count`,`is_apple_music_fav`,`is_last_fm_fav`,`version`,`album_artist`,`track_number`,`disc_number`,`duration`,`genre`,`composer`,`release_date`,`music_brainz_id`,`source`,`bundle_id`,`unique_id`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+			"INSERT INTO `track` (`artist`,`album`,`album_subtitle`,`track`,`play_count`,`is_apple_music_fav`,`is_last_fm_fav`,`is_listenbrainz_fav`,`version`,`album_artist`,`track_number`,`disc_number`,`duration`,`genre`,`composer`,`release_date`,`music_brainz_id`,`source`,`bundle_id`,`unique_id`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		),
 	).
 		WithArgs(
@@ -210,6 +210,7 @@ func TestGetOrCreateTrackByIdentityTxNormalizesCreatedTrackText(t *testing.T) {
 			"豪华版",
 			"发如雪",
 			0,
+			false,
 			false,
 			false,
 			1,
@@ -313,7 +314,7 @@ func TestGetOrCreateTrackByIdentityTxKeepsTrackArtistAndAlbumArtistSeparate(t *t
 		WillReturnRows(sqlmock.NewRows(trackRowsColumns()))
 	mock.ExpectExec(
 		regexp.QuoteMeta(
-			"INSERT INTO `track` (`artist`,`album`,`album_subtitle`,`track`,`play_count`,`is_apple_music_fav`,`is_last_fm_fav`,`version`,`album_artist`,`track_number`,`disc_number`,`duration`,`genre`,`composer`,`release_date`,`music_brainz_id`,`source`,`bundle_id`,`unique_id`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+			"INSERT INTO `track` (`artist`,`album`,`album_subtitle`,`track`,`play_count`,`is_apple_music_fav`,`is_last_fm_fav`,`is_listenbrainz_fav`,`version`,`album_artist`,`track_number`,`disc_number`,`duration`,`genre`,`composer`,`release_date`,`music_brainz_id`,`source`,`bundle_id`,`unique_id`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		),
 	).
 		WithArgs(
@@ -322,6 +323,7 @@ func TestGetOrCreateTrackByIdentityTxKeepsTrackArtistAndAlbumArtistSeparate(t *t
 			"",
 			"Featured Song",
 			0,
+			false,
 			false,
 			false,
 			1,
@@ -390,9 +392,11 @@ func TestGetOrCreatePlaybackAlbumTxPrefersAlbumArtist(t *testing.T) {
 	}
 
 	mock.ExpectQuery(
-		regexp.QuoteMeta("SELECT * FROM `album` WHERE artist = ? AND name = ? ORDER BY sync_status DESC, id ASC,`album`.`id` LIMIT ?"),
+		regexp.QuoteMeta(
+			"SELECT * FROM `album` WHERE (artist = ? AND name = ? AND COALESCE(name_subtitle, '') = ?) AND (release_date = ? OR release_date = '' OR release_date IS NULL) ORDER BY sync_status DESC, id ASC,`album`.`id` LIMIT ?",
+		),
 	).
-		WithArgs("Various Artists", "Compilation Album", 1).
+		WithArgs("Various Artists", "Compilation Album", "", "2024-01-01", 1).
 		WillReturnRows(
 			sqlmock.NewRows(
 				[]string{

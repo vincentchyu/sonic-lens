@@ -43,8 +43,9 @@ type Track struct {
 	AlbumSubtitle   string    `gorm:"column:album_subtitle;type:varchar(60);uniqueIndex:uidx_t_aaastdntn" json:"album_subtitle"`
 	Track           string    `gorm:"column:track;type:varchar(180);not null;index:idx_track_track;uniqueIndex:uidx_t_aaastdntn" json:"track"`
 	PlayCount       int       `gorm:"column:play_count;type:bigint;default:0;index:idx_track_play_count" json:"play_count"`
-	IsAppleMusicFav bool      `gorm:"column:is_apple_music_fav;type:tinyint(1);default:0" json:"is_apple_music_fav"`
-	IsLastFmFav     bool      `gorm:"column:is_last_fm_fav;type:tinyint(1);default:0" json:"is_last_fm_fav"`
+	IsAppleMusicFav   bool      `gorm:"column:is_apple_music_fav;type:tinyint(1);default:0" json:"is_apple_music_fav"`
+	IsLastFmFav       bool      `gorm:"column:is_last_fm_fav;type:tinyint(1);default:0" json:"is_last_fm_fav"`
+	IsListenBrainzFav bool      `gorm:"column:is_listenbrainz_fav;type:tinyint(1);default:0" json:"is_listenbrainz_fav"`
 	Version         int       `gorm:"column:version;type:bigint;default:1" json:"version"`
 	AlbumArtist     string    `gorm:"column:album_artist;type:varchar(255)" json:"album_artist"`
 	TrackNumber     int8      `gorm:"column:track_number;type:tinyint;uniqueIndex:uidx_t_aaastdntn" json:"track_number"`
@@ -58,8 +59,8 @@ type Track struct {
 	BundleID        string    `gorm:"column:bundle_id;type:varchar(255)" json:"bundle_id"`
 	UniqueID        string    `gorm:"column:unique_id;type:varchar(255);index:idx_track_unique_id" json:"unique_id"`
 	HasInsight      bool      `gorm:"-" json:"has_insight"`
-	CreatedAt       time.Time `gorm:"column:created_at;type:timestamp;default:CURRENT_TIMESTAMP" json:"created_at"`
-	UpdatedAt       time.Time `gorm:"column:updated_at;type:timestamp;default:CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP" json:"updated_at"`
+	CreatedAt       time.Time `gorm:"column:created_at;type:timestamp;default:CURRENT_TIMESTAMP;index:idx_track_created_at" json:"created_at"`
+	UpdatedAt       time.Time `gorm:"column:updated_at;type:timestamp;default:CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP;index:idx_track_updated_at" json:"updated_at"`
 }
 
 // TableName sets the table name for the Track model
@@ -137,6 +138,12 @@ type TrackMetadata struct {
 	CoverArtURL         string                         `json:"cover_art_url"`         // 播放期封面访问地址
 	CoverArtMime        string                         `json:"cover_art_mime"`        // 封面 MIME
 	CoverArtObjectKey   string                         `json:"cover_art_object_key"`  // 封面对象存储键
+	ReleaseCountry      string                         `json:"release_country,omitempty"`
+	ReleaseStatus       string                         `json:"release_status,omitempty"`
+	Barcode             string                         `json:"barcode,omitempty"`
+	ReleaseType         string                         `json:"release_type,omitempty"`
+	TotalDiscs          int                            `json:"total_discs,omitempty"`
+	DiscInfos           string                         `json:"disc_infos,omitempty"`
 }
 
 // IncrementTrackPlayCountParams represents parameters for IncrementTrackPlayCount function
@@ -300,7 +307,49 @@ func findTrackByIdentityWithOptions(
 		return nil, gorm.ErrRecordNotFound
 	}
 
+	if normalizedTrack, err := findUniqueTrackByNormalizedTitleTx(tx, identity); err == nil {
+		return normalizedTrack, nil
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+
 	return nil, gorm.ErrRecordNotFound
+}
+
+// findUniqueTrackByNormalizedTitleTx 在无曲目号精确匹配失败时，按同专辑语义归一化标题做唯一命中兜底。
+func findUniqueTrackByNormalizedTitleTx(tx *gorm.DB, identity TrackIdentity) (*Track, error) {
+	if identity.Artist == "" || identity.Album == "" || identity.Track == "" {
+		return nil, gorm.ErrRecordNotFound
+	}
+
+	targetNorm := common.NormalizeForIdentity(identity.Track)
+	if targetNorm == "" {
+		return nil, gorm.ErrRecordNotFound
+	}
+
+	query := tx.Where("artist = ? AND album = ?", identity.Artist, identity.Album)
+	if identity.AlbumSubtitle != "" {
+		query = query.Where("COALESCE(album_subtitle, '') = ?", identity.AlbumSubtitle)
+	}
+
+	var candidates []Track
+	if err := query.Order("disc_number ASC, track_number ASC, id ASC").Find(&candidates).Error; err != nil {
+		return nil, err
+	}
+
+	var matched *Track
+	for i := range candidates {
+		if common.NormalizeForIdentity(candidates[i].Track) == targetNorm {
+			if matched != nil {
+				return nil, gorm.ErrRecordNotFound
+			}
+			matched = &candidates[i]
+		}
+	}
+	if matched == nil {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return matched, nil
 }
 
 func findTrackByFuzzyIdentityTx(tx *gorm.DB, identity TrackIdentity) (*Track, error) {
@@ -619,11 +668,19 @@ func ensureGenreExistsTx(ctx context.Context, tx *gorm.DB, genreName string) err
 
 func getOrCreatePlaybackAlbumTx(tx *gorm.DB, artist, albumName string, metadata TrackMetadata) (*Album, error) {
 	albumArtist := preferredPlaybackAlbumArtist(artist, metadata.AlbumArtist)
+	subtitle := normalizedAlbumSubtitle(metadata.AlbumSubtitle)
+	releaseDate := strings.TrimSpace(metadata.ReleaseDate)
 	var existing Album
-	err := tx.Where("artist = ? AND name = ?", albumArtist, albumName).
-		Order("sync_status DESC, id ASC").
+	query := tx.Where(
+		"artist = ? AND name = ? AND COALESCE(name_subtitle, '') = ?",
+		albumArtist, albumName, subtitle,
+	)
+	if releaseDate != "" {
+		query = query.Where("release_date = ? OR release_date = '' OR release_date IS NULL", releaseDate)
+	}
+	err := query.Order("sync_status DESC, id ASC").
 		First(&existing).Error
-	if err == nil && existing.SyncStatus == 3 {
+	if err == nil && existing.SyncStatus >= 3 {
 		// 深度维护完成后的专辑元数据冻结，播放链路不再改写专辑基础字段。
 		return &existing, nil
 	}
@@ -633,11 +690,17 @@ func getOrCreatePlaybackAlbumTx(tx *gorm.DB, artist, albumName string, metadata 
 
 	album := &Album{
 		Name:                albumName,
-		NameSubtitle:        metadata.AlbumSubtitle,
+		NameSubtitle:        subtitle,
 		Artist:              albumArtist,
-		ReleaseDate:         metadata.ReleaseDate,
-		OriginalReleaseDate: metadata.OriginalReleaseDate,
+		ReleaseDate:         releaseDate,
+		OriginalReleaseDate: strings.TrimSpace(metadata.OriginalReleaseDate),
 		Genre:               NormalizeGenre(tx, metadata.Genre),
+		Country:             strings.TrimSpace(metadata.ReleaseCountry),
+		Status:              strings.TrimSpace(metadata.ReleaseStatus),
+		Barcode:             strings.TrimSpace(metadata.Barcode),
+		ReleaseType:         strings.ToLower(strings.TrimSpace(metadata.ReleaseType)),
+		TotalDiscs:          metadata.TotalDiscs,
+		DiscInfos:           strings.TrimSpace(metadata.DiscInfos),
 	}
 	if err := getOrCreateAlbumTx(tx, album); err != nil {
 		return nil, err
@@ -840,28 +903,34 @@ func incrementExistingTrackPlayCountTx(tx *gorm.DB, trackID int64) error {
 	return errors.New("track optimistic lock retries exhausted")
 }
 
-func applyPlayToLibraryTx(tx *gorm.DB, params IncrementTrackPlayCountParams) error {
+type trackPlayMutationResult struct {
+	Applied bool
+	AlbumID int64
+	TrackID int64
+}
+
+func applyPlayToLibraryTx(tx *gorm.DB, params IncrementTrackPlayCountParams) (trackPlayMutationResult, error) {
 	// 流派更新
 	if err := ensureGenreExistsTx(params.Ctx, tx, params.TrackMetadata.Genre); err != nil {
-		return err
+		return trackPlayMutationResult{}, err
 	}
 	//
 	album, err := getOrCreatePlaybackAlbumTx(tx, params.Artist, params.Album, params.TrackMetadata)
 	if err != nil {
-		return err
+		return trackPlayMutationResult{}, err
 	}
 
 	if err := hydrateTrackMetadataFromAlbumPlaceholderTx(
 		tx, album.ID, params.Track, &params.TrackMetadata,
 	); err != nil {
-		return err
+		return trackPlayMutationResult{}, err
 	}
 
 	identity, existingTrack, err := resolveTrackIdentity(
 		tx, params.Artist, params.Album, params.Track, params.TrackMetadata,
 	)
 	if err != nil {
-		return err
+		return trackPlayMutationResult{}, err
 	}
 	params.TrackMetadata.TrackNumber = identity.TrackNumber
 	params.TrackMetadata.DiscNumber = identity.DiscNumber
@@ -870,17 +939,20 @@ func applyPlayToLibraryTx(tx *gorm.DB, params IncrementTrackPlayCountParams) err
 		tx, params.Artist, params.Album, params.Track, &params.TrackMetadata, existingTrack,
 	)
 	if err != nil {
-		return err
+		return trackPlayMutationResult{}, err
 	}
 
 	if !metadataAllowsTrackAlbumMutation(params.TrackMetadata) {
-		return nil
+		return trackPlayMutationResult{Applied: true, TrackID: track.ID}, nil
 	}
 
-	return upsertTrackAlbumLinkTx(tx, album.ID, track)
+	if err := upsertTrackAlbumLinkTx(tx, album.ID, track); err != nil {
+		return trackPlayMutationResult{}, err
+	}
+	return trackPlayMutationResult{Applied: true, AlbumID: album.ID, TrackID: track.ID}, nil
 }
 
-func applyTrackPlayMutationTx(tx *gorm.DB, params IncrementTrackPlayCountParams) (bool, error) {
+func applyTrackPlayMutationTx(tx *gorm.DB, params IncrementTrackPlayCountParams) (trackPlayMutationResult, error) {
 	// common.TrackMetadataConfidenceHigh 不会来这里(也就是播放源的数据不足以全部信任)
 	if !metadataAllowsLibraryMutation(params.TrackMetadata) {
 		if historicalTrack, _, err := findLatestResolvedTrackByIdentityAndSourceTx(
@@ -894,9 +966,9 @@ func applyTrackPlayMutationTx(tx *gorm.DB, params IncrementTrackPlayCountParams)
 			params.TrackMetadata.DiscNumber,
 		); err == nil {
 			if err := incrementExistingTrackPlayCountTx(tx, historicalTrack.ID); err != nil {
-				return false, err
+				return trackPlayMutationResult{}, err
 			}
-			return true, nil
+			return trackPlayMutationResult{Applied: true, TrackID: historicalTrack.ID}, nil
 		}
 
 		identity, existingTrack, err := resolveTrackIdentityWithOptions(
@@ -911,24 +983,21 @@ func applyTrackPlayMutationTx(tx *gorm.DB, params IncrementTrackPlayCountParams)
 			},
 		)
 		if err != nil {
-			return false, err
+			return trackPlayMutationResult{}, err
 		}
 		if existingTrack == nil {
-			return false, nil
+			return trackPlayMutationResult{}, nil
 		}
 
 		params.TrackMetadata.TrackNumber = identity.TrackNumber
 		params.TrackMetadata.DiscNumber = identity.DiscNumber
 		if err := incrementExistingTrackPlayCountTx(tx, existingTrack.ID); err != nil {
-			return false, err
+			return trackPlayMutationResult{}, err
 		}
-		return true, nil
+		return trackPlayMutationResult{Applied: true, TrackID: existingTrack.ID}, nil
 	}
 	// 这里是被认证过的（audir或者已经在Apple Music 下载过的数据）
-	if err := applyPlayToLibraryTx(tx, params); err != nil {
-		return false, err
-	}
-	return true, nil
+	return applyPlayToLibraryTx(tx, params)
 }
 
 // IncrementTrackPlayCount increments the play count for a track and ensures associated entities exist
@@ -1000,6 +1069,33 @@ func setLastFmFavoriteByTrackIDTx(tx *gorm.DB, trackID int64, isFavorite bool) e
 	return errors.New("track optimistic lock retries exhausted")
 }
 
+func setListenBrainzFavoriteByTrackIDTx(tx *gorm.DB, trackID int64, isFavorite bool) error {
+	if trackID <= 0 {
+		return gorm.ErrRecordNotFound
+	}
+
+	for range 3 {
+		record, err := GetTrackByIDTx(tx, trackID)
+		if err != nil {
+			return err
+		}
+
+		updatedRecord := *record
+		updatedRecord.IsListenBrainzFav = isFavorite
+		updatedRecord.Version = record.Version + 1
+
+		result := tx.Where("id = ? AND version = ?", record.ID, record.Version).Updates(&updatedRecord)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected > 0 {
+			return nil
+		}
+	}
+
+	return errors.New("track optimistic lock retries exhausted")
+}
+
 func findTrackForFavoriteWriteTx(
 	tx *gorm.DB, params SetFavoriteParams,
 ) (*Track, TrackIdentity, error) {
@@ -1039,6 +1135,8 @@ func findTrackForFavoriteWriteTx(
 
 func applyTrackFavoriteBySourceTx(tx *gorm.DB, trackID int64, source string, isFavorite bool) error {
 	switch source {
+	case TrackFavoriteEventSourceListenBrainz:
+		return setListenBrainzFavoriteByTrackIDTx(tx, trackID, isFavorite)
 	case TrackFavoriteEventSourceLastFm:
 		return setLastFmFavoriteByTrackIDTx(tx, trackID, isFavorite)
 	case TrackFavoriteEventSourceAppleMusic, "":
@@ -1048,9 +1146,22 @@ func applyTrackFavoriteBySourceTx(tx *gorm.DB, trackID int64, source string, isF
 	}
 }
 
-// SetAppleMusicFavorite updates the Apple Music favorite status for a track
-func SetAppleMusicFavorite(params SetFavoriteParams) error {
-	// 验证艺术家、专辑和曲目信息
+func trackFavoriteMatchesSource(track *Track, source string, isFavorite bool) bool {
+	if track == nil {
+		return false
+	}
+	switch source {
+	case TrackFavoriteEventSourceListenBrainz:
+		return track.IsListenBrainzFav == isFavorite
+	case TrackFavoriteEventSourceLastFm:
+		return track.IsLastFmFav == isFavorite
+	default:
+		return track.IsAppleMusicFav == isFavorite
+	}
+}
+
+// SetTrackFavoriteBySource 按来源统一写入收藏事件并尝试归因回填曲目收藏标识位。
+func SetTrackFavoriteBySource(params SetFavoriteParams, source string) error {
 	if err := common.ValidateTrackInfo(params.Ctx, params.Artist, params.Album, params.Track); err != nil {
 		return err
 	}
@@ -1063,12 +1174,12 @@ func SetAppleMusicFavorite(params SetFavoriteParams) error {
 			}
 			params.TrackMetadata.TrackNumber = identity.TrackNumber
 			params.TrackMetadata.DiscNumber = identity.DiscNumber
-			if existingTrack != nil && existingTrack.IsAppleMusicFav == params.IsFavorite {
+			if existingTrack != nil && trackFavoriteMatchesSource(existingTrack, source, params.IsFavorite) {
 				return nil
 			}
 
 			eventCandidate := &TrackFavoriteEvent{
-				Source:           TrackFavoriteEventSourceAppleMusic,
+				Source:           source,
 				ProviderFavorite: params.IsFavorite,
 				Artist:           params.Artist,
 				Album:            params.Album,
@@ -1093,7 +1204,7 @@ func SetAppleMusicFavorite(params SetFavoriteParams) error {
 				params.TrackMetadata.TrackNumber,
 				params.TrackMetadata.DiscNumber,
 			); err == nil {
-				if err := setAppleMusicFavoriteByTrackIDTx(tx, trackID, params.IsFavorite); err != nil {
+				if err := applyTrackFavoriteBySourceTx(tx, trackID, source, params.IsFavorite); err != nil {
 					return err
 				}
 				return updateTrackFavoriteEventResolutionTx(
@@ -1117,7 +1228,7 @@ func SetAppleMusicFavorite(params SetFavoriteParams) error {
 				)
 			}
 
-			if err := setAppleMusicFavoriteByTrackIDTx(tx, existingTrack.ID, params.IsFavorite); err != nil {
+			if err := applyTrackFavoriteBySourceTx(tx, existingTrack.ID, source, params.IsFavorite); err != nil {
 				return err
 			}
 			return updateTrackFavoriteEventResolutionTx(
@@ -1132,88 +1243,19 @@ func SetAppleMusicFavorite(params SetFavoriteParams) error {
 	)
 }
 
+// SetAppleMusicFavorite updates the Apple Music favorite status for a track
+func SetAppleMusicFavorite(params SetFavoriteParams) error {
+	return SetTrackFavoriteBySource(params, TrackFavoriteEventSourceAppleMusic)
+}
+
 // SetLastFmFavorite updates the Last.fm favorite status for a track
 func SetLastFmFavorite(params SetFavoriteParams) error {
-	// 验证艺术家、专辑和曲目信息
-	if err := common.ValidateTrackInfo(params.Ctx, params.Artist, params.Album, params.Track); err != nil {
-		return err
-	}
+	return SetTrackFavoriteBySource(params, TrackFavoriteEventSourceLastFm)
+}
 
-	return InTx(
-		params.Ctx, func(tx *gorm.DB) error {
-			existingTrack, identity, err := findTrackForFavoriteWriteTx(tx, params)
-			if err != nil {
-				return err
-			}
-			params.TrackMetadata.TrackNumber = identity.TrackNumber
-			params.TrackMetadata.DiscNumber = identity.DiscNumber
-			if existingTrack != nil && existingTrack.IsLastFmFav == params.IsFavorite {
-				return nil
-			}
-
-			eventCandidate := &TrackFavoriteEvent{
-				Source:           TrackFavoriteEventSourceLastFm,
-				ProviderFavorite: params.IsFavorite,
-				Artist:           params.Artist,
-				Album:            params.Album,
-				AlbumSubtitle:    params.TrackMetadata.AlbumSubtitle,
-				Track:            params.Track,
-				AlbumArtist:      params.TrackMetadata.AlbumArtist,
-				TrackNumber:      params.TrackMetadata.TrackNumber,
-				DiscNumber:       params.TrackMetadata.DiscNumber,
-				MusicBrainzID:    params.TrackMetadata.MusicBrainzID,
-				Duration:         params.TrackMetadata.Duration,
-				BundleID:         params.TrackMetadata.BundleID,
-				UniqueID:         params.TrackMetadata.UniqueID,
-				ResolutionStatus: TrackFavoriteEventResolutionPending,
-			}
-			event, _, err := getOrCreateOpenTrackFavoriteEventTx(tx, eventCandidate)
-			if err != nil {
-				return err
-			}
-
-			if trackID, confidence, err := FindLatestResolvedTrackIDByIdentityTx(
-				tx, params.Artist, params.Album, params.TrackMetadata.AlbumSubtitle, params.Track,
-				params.TrackMetadata.TrackNumber,
-				params.TrackMetadata.DiscNumber,
-			); err == nil {
-				if err := setLastFmFavoriteByTrackIDTx(tx, trackID, params.IsFavorite); err != nil {
-					return err
-				}
-				return updateTrackFavoriteEventResolutionTx(
-					tx,
-					event.ID,
-					trackID,
-					TrackFavoriteEventResolutionResolved,
-					common.TrackMetadataConfidence(confidence),
-					true,
-				)
-			}
-
-			if existingTrack == nil {
-				return updateTrackFavoriteEventResolutionTx(
-					tx,
-					event.ID,
-					0,
-					TrackFavoriteEventResolutionUnresolved,
-					metadataConfidence(params.TrackMetadata),
-					false,
-				)
-			}
-
-			if err := setLastFmFavoriteByTrackIDTx(tx, existingTrack.ID, params.IsFavorite); err != nil {
-				return err
-			}
-			return updateTrackFavoriteEventResolutionTx(
-				tx,
-				event.ID,
-				existingTrack.ID,
-				TrackFavoriteEventResolutionResolved,
-				metadataConfidence(params.TrackMetadata),
-				true,
-			)
-		},
-	)
+// SetListenBrainzFavorite updates the ListenBrainz favorite status for a track.
+func SetListenBrainzFavorite(params SetFavoriteParams) error {
+	return SetTrackFavoriteBySource(params, TrackFavoriteEventSourceListenBrainz)
 }
 
 // GetTracks retrieves track play counts with pagination and optional keyword search
@@ -2072,7 +2114,7 @@ func ReconcileTrackPlayCountsTx(tx *gorm.DB, targetTrackIDs ...int64) error {
 	processedIDs := make(map[int64]bool)
 	for _, s := range stats {
 		if s.TrackID > 0 {
-			if err := tx.Model(&Track{}).Where("id = ?", s.TrackID).Update("play_count", s.PlayCount).Error; err != nil {
+			if err := tx.Model(&Track{}).Where("id = ? AND play_count != ?", s.TrackID, s.PlayCount).Update("play_count", s.PlayCount).Error; err != nil {
 				return err
 			}
 			processedIDs[s.TrackID] = true
@@ -2083,7 +2125,7 @@ func ReconcileTrackPlayCountsTx(tx *gorm.DB, targetTrackIDs ...int64) error {
 	if len(targetTrackIDs) > 0 {
 		for _, tid := range targetTrackIDs {
 			if !processedIDs[tid] {
-				tx.Model(&Track{}).Where("id = ?", tid).Update("play_count", 0)
+				tx.Model(&Track{}).Where("id = ? AND play_count != 0", tid).Update("play_count", 0)
 			}
 		}
 	} else if len(processedIDs) > 0 {

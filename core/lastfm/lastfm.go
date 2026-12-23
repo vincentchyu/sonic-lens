@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -26,8 +27,10 @@ import (
 )
 
 var (
-	lastfmApi    = new(Api)
-	_redisClient *redisgo.Client
+	lastfmApi     = new(Api)
+	lastfmInitMu  sync.Mutex
+	lastfmInitErr atomic.Pointer[string]
+	_redisClient  *redisgo.Client
 )
 
 const (
@@ -40,6 +43,27 @@ var extendedAPICooldownUntil atomic.Int64
 // IsExtendedAPIAvailable 判断 Last.fm 扩展接口（如 track.love/track.getInfo）当前是否可用，未处于 Pro Required 冷却期内。
 func IsExtendedAPIAvailable() bool {
 	return time.Now().UnixNano() >= extendedAPICooldownUntil.Load()
+}
+
+// IsInitialized 判断 Last.fm 客户端是否已完成会话鉴权并可用。
+func IsInitialized() bool {
+	return lastfmApi != nil && lastfmApi.client != nil
+}
+
+// LastInitError 返回最近一次 Last.fm 初始化失败的真实错误信息。
+func LastInitError() string {
+	if ptr := lastfmInitErr.Load(); ptr != nil {
+		return *ptr
+	}
+	return ""
+}
+
+func setLastInitError(err error) {
+	if err == nil {
+		lastfmInitErr.Store(nil)
+		return
+	}
+	lastfmInitErr.Store(new(err.Error()))
 }
 
 func resetExtendedAPICooldown() {
@@ -176,12 +200,24 @@ type (
 func InitLastfmApi(
 	ctx context.Context, apiKey, apiSecret, userLoginToken string, isMobile bool, userUsername, userPassword string,
 ) {
+	_ = InitLastfmApiWithError(ctx, apiKey, apiSecret, userLoginToken, isMobile, userUsername, userPassword)
+}
+
+// InitLastfmApiWithError 初始化全局 Last.fm 客户端并完成账号会话鉴权，返回具体失败原因以便健康探针重检与透出。
+func InitLastfmApiWithError(
+	ctx context.Context, apiKey, apiSecret, userLoginToken string, isMobile bool, userUsername, userPassword string,
+) error {
+	lastfmInitMu.Lock()
+	defer lastfmInitMu.Unlock()
+
 	resetExtendedAPICooldown()
 	_redisClient = coreredisclient.GetRedisClient()
 	if apiKey == "" || apiSecret == "" {
+		err := errors.New("Last.fm 未配置 apiKey 或 apiSecret")
 		alog.Warn(ctx, "Last.fm 未配置 apiKey 或 apiSecret，跳过 Last.fm 初始化")
 		lastfmApi = nil
-		return
+		setLastInitError(err)
+		return err
 	}
 
 	client := newClient(apiKey, apiSecret)
@@ -191,11 +227,13 @@ func InitLastfmApi(
 		if err := client.Login(ctx, userUsername, userPassword); err != nil {
 			alog.Error(ctx, "Last.fm 移动端登录失败，跳过 Last.fm 自动同步", zap.Error(err))
 			lastfmApi = nil
-			return
+			setLastInitError(err)
+			return err
 		}
 		lastfmApi = api
+		setLastInitError(nil)
 		alog.Info(ctx, "Last.fm 移动端登录成功")
-		return
+		return nil
 	}
 
 	if len(userLoginToken) <= 0 {
@@ -203,7 +241,8 @@ func InitLastfmApi(
 		if err != nil {
 			alog.Error(ctx, "Last.fm 获取 Token 失败", zap.Error(err))
 			lastfmApi = nil
-			return
+			setLastInitError(err)
+			return err
 		}
 		authURL := client.GetAuthTokenURL(token)
 
@@ -213,24 +252,31 @@ func InitLastfmApi(
 			if err := client.LoginWithToken(ctx, token); err != nil {
 				alog.Error(ctx, "Last.fm Token 登录失败", zap.Error(err))
 				lastfmApi = nil
-				return
+				setLastInitError(err)
+				return err
 			}
 			lastfmApi = api
+			setLastInitError(nil)
 			alog.Info(ctx, "Last.fm Token 登录成功")
-		} else {
-			alog.Warn(ctx, "Last.fm 未完成授权交互，跳过初始化")
-			lastfmApi = nil
+			return nil
 		}
-		return
+		authErr := errors.New("Last.fm 未完成授权交互")
+		alog.Warn(ctx, "Last.fm 未完成授权交互，跳过初始化")
+		lastfmApi = nil
+		setLastInitError(authErr)
+		return authErr
 	}
 
 	if err := client.LoginWithToken(ctx, userLoginToken); err != nil {
 		alog.Error(ctx, "Last.fm Token 登录失败", zap.Error(err))
 		lastfmApi = nil
-		return
+		setLastInitError(err)
+		return err
 	}
 	lastfmApi = api
+	setLastInitError(nil)
 	alog.Info(ctx, "Last.fm Token 登录成功")
+	return nil
 }
 
 func promptUser(url string) bool {

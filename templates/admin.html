@@ -1,15 +1,21 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
 {{ template "admin/head" . }}
 </head>
 <body>
-{{ template "admin/floating" . }}
-{{ template "admin/navbar" . }}
-{{ template "admin/main_sections" . }}
-{{ template "admin/modals" . }}
-{{ template "admin/share" . }}
-{{ template "admin/scripts" . }}
-{{ template "admin/watermark" . }}
+<div class="console-shell" id="consoleShell">
+    {{ template "admin/sidebar" . }}
+    <div class="console-main">
+        {{ template "admin/topbar" . }}
+        <main class="console-content" id="pageRoot">
+            <div class="loading-state">正在加载 SonicLens Data Console...</div>
+        </main>
+    </div>
+</div>
+<div id="drawerRoot"></div>
+<div id="modalRoot"></div>
+<div id="toastRoot" class="toast-stack"></div>
+<script type="module" src="/static/admin/app.js"></script>
 </body>
 </html>

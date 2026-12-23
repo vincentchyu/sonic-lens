@@ -19,7 +19,7 @@ type TrackLyrics struct {
 	LangCode       string    `gorm:"column:lang_code;type:varchar(16);not null;default:''" json:"lang_code"`
 	Synced         bool      `gorm:"column:synced;type:tinyint(1);not null;default:0" json:"synced"`
 	CreatedAt      time.Time `gorm:"column:created_at;type:timestamp;not null;default:CURRENT_TIMESTAMP" json:"created_at"`
-	UpdatedAt      time.Time `gorm:"column:updated_at;type:timestamp;not null;default:CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP" json:"updated_at"`
+	UpdatedAt      time.Time `gorm:"column:updated_at;type:timestamp;not null;default:CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP;index:idx_lyrics_updated_at" json:"updated_at"`
 }
 
 type TrackLyricsLookup struct {

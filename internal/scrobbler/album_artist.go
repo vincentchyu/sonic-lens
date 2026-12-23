@@ -7,5 +7,5 @@ import (
 )
 
 func preferredAlbumArtist(albumArtist, artist string) string {
-	return cmp.Or(common.NormalizeAlbumArtist(albumArtist), artist)
+	return cmp.Or(common.NormalizeAlbumArtist(albumArtist), common.NormalizeAlbumArtist(artist))
 }

@@ -19,7 +19,7 @@ type TrackAlbum struct {
 	MusicBrainzRecordingID string    `gorm:"column:mb_recording_id;type:varchar(255)" json:"mb_recording_id"`                            // MusicBrainz Recording ID 冗余
 	Track                  string    `gorm:"column:track;type:varchar(255)" json:"track"`                                                // track 冗余
 	CreatedAt              time.Time `gorm:"column:created_at;type:timestamp;default:CURRENT_TIMESTAMP" json:"created_at"`
-	UpdatedAt              time.Time `gorm:"column:updated_at;type:timestamp;default:CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP" json:"updated_at"`
+	UpdatedAt              time.Time `gorm:"column:updated_at;type:timestamp;default:CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP;index:idx_ta_updated_at" json:"updated_at"`
 }
 
 // TableName sets the table name for the TrackAlbum model

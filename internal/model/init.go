@@ -20,6 +20,7 @@ var GlobalDBForMysql *gorm.DB
 var mysqlAutoMigrateModels = []interface{}{
 	&TrackPlayRecord{},
 	&TrackFavoriteEvent{},
+	&ScrobbleOutbox{},
 	&PendingAlbumWorkItem{},
 	&Track{},
 	&Genre{},

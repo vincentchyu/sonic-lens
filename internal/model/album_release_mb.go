@@ -2,6 +2,9 @@ package model
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -31,20 +34,53 @@ func LinkAlbumToMBID(ctx context.Context, albumID int64, releaseMBID int64, mbid
 	)
 }
 
-// LinkAlbumToMBIDTx 在事务内写入专辑与 MusicBrainz 发行版的确认关系。
+// LinkAlbumToMBIDTx 在事务内写入专辑与 MusicBrainz 发行版的唯一确认关系（自动取消同专辑下的其他旧确认绑定）。
 func LinkAlbumToMBIDTx(tx *gorm.DB, albumID int64, releaseMBID int64, mbid string) error {
-	link := &AlbumReleaseMB{
-		AlbumID:     albumID,
-		ReleaseMBID: releaseMBID,
-		MBID:        mbid,
-		Confirmed:   true,
+	mbid = strings.TrimSpace(mbid)
+	if albumID <= 0 {
+		return fmt.Errorf("album_id 无效: %d", albumID)
 	}
-	err := tx.Where("album_id = ? AND release_mb_id = ?", albumID, releaseMBID).FirstOrCreate(link).Error
+	if releaseMBID <= 0 {
+		return fmt.Errorf("release_mb_id 无效（禁止写入 0）: %d", releaseMBID)
+	}
+	if mbid == "" {
+		return fmt.Errorf("mbid 不能为空")
+	}
+
+	// 同一专辑同一时刻只允许保留一个 confirmed=true 的 MB 发行版绑定；重绑时自动取消旧确认。
+	if err := tx.Model(&AlbumReleaseMB{}).
+		Where("album_id = ? AND release_mb_id <> ? AND confirmed = ?", albumID, releaseMBID, true).
+		Update("confirmed", false).Error; err != nil {
+		return err
+	}
+
+	var existing AlbumReleaseMB
+	err := tx.Where("album_id = ? AND release_mb_id = ?", albumID, releaseMBID).First(&existing).Error
 	if err == nil {
-		// 关联成功后，将专辑状态更新为 2 (初选关联完成)
-		err = UpdateAlbumSyncStatusTx(tx, albumID, 2)
+		if !existing.Confirmed || existing.MBID != mbid {
+			if err := tx.Model(&existing).Updates(map[string]any{
+				"mbid":      mbid,
+				"confirmed": true,
+			}).Error; err != nil {
+				return err
+			}
+		}
+	} else if errors.Is(err, gorm.ErrRecordNotFound) {
+		link := &AlbumReleaseMB{
+			AlbumID:     albumID,
+			ReleaseMBID: releaseMBID,
+			MBID:        mbid,
+			Confirmed:   true,
+		}
+		if err := tx.Create(link).Error; err != nil {
+			return err
+		}
+	} else {
+		return err
 	}
-	return err
+
+	// 关联成功后，将专辑状态更新为 2 (初选关联完成)
+	return UpdateAlbumSyncStatusTx(tx, albumID, 2)
 }
 
 // DeleteAlbumReleaseMBByAlbumID 删除专辑对应的已确认发行版关联。

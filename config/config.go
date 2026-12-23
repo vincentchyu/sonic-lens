@@ -12,8 +12,10 @@ import (
 var ConfigObj = &Config{}
 
 type Config struct {
-	Lastfm        ScrobblerConfig     `yaml:"lastfm"`
-	Musixmatch    MusixmatchConfig    `yaml:"musixmatch"`
+	Lastfm            ScrobblerConfig         `yaml:"lastfm"`
+	ListenBrainz      ListenBrainzConfig      `yaml:"listenbrainz"`
+	ScrobbleProviders ScrobbleProvidersConfig `yaml:"scrobbleProviders"`
+	Musixmatch        MusixmatchConfig        `yaml:"musixmatch"`
 	Log           LogConfig           `yaml:"log"`
 	Database      DatabaseConfig      `yaml:"database"`
 	Dashboard     DashboardConfig     `yaml:"dashboard"`
@@ -222,6 +224,22 @@ type DoubaoConfig struct {
 	ProjectName         string `yaml:"projectName"`
 }
 
+// ListenBrainzConfig 描述 ListenBrainz API 接入配置。
+type ListenBrainzConfig struct {
+	Enabled        bool   `yaml:"enabled"`
+	BaseURL        string `yaml:"baseUrl"`
+	UserToken      string `yaml:"userToken"`
+	Username       string `yaml:"username"`
+	TimeoutSeconds int    `yaml:"timeoutSeconds"`
+}
+
+// ScrobbleProvidersConfig 控制多端听歌上报与收藏路由目标（支持 lastfm / listenbrainz）。
+type ScrobbleProvidersConfig struct {
+	ScrobbleTargets   []string `yaml:"scrobbleTargets"`
+	NowPlayingTargets []string `yaml:"nowPlayingTargets"`
+	FavoriteTargets   []string `yaml:"favoriteTargets"`
+}
+
 // NeoDBConfig NeoDB 公开检索与个人接入配置。
 type NeoDBConfig struct {
 	BaseURL        string   `yaml:"baseUrl"`
@@ -249,6 +267,10 @@ func InitConfig(filePath string) {
 	_ = viper.BindEnv("neodb.baseUrl", "NEODB_BASE_URL")
 	_ = viper.BindEnv("neodb.apiToken", "NEODB_API_TOKEN")
 	_ = viper.BindEnv("neodb.timeoutSeconds", "NEODB_TIMEOUT_SECONDS")
+	_ = viper.BindEnv("listenbrainz.enabled", "LISTENBRAINZ_ENABLED")
+	_ = viper.BindEnv("listenbrainz.baseUrl", "LISTENBRAINZ_BASE_URL")
+	_ = viper.BindEnv("listenbrainz.userToken", "LISTENBRAINZ_USER_TOKEN")
+	_ = viper.BindEnv("listenbrainz.username", "LISTENBRAINZ_USERNAME")
 	_ = viper.BindEnv("telemetry.disabled", "TELEMETRY_DISABLED")
 	_ = viper.BindEnv("telemetry.endpoint", "TELEMETRY_ENDPOINT")
 	_ = viper.BindEnv("telemetry.sampler", "TELEMETRY_SAMPLER")

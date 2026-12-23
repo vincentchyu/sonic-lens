@@ -529,7 +529,9 @@ func ReconcileGenrePlayCountsTx(tx *gorm.DB) error {
 			if strings.Contains(g.Name, ",") || strings.Contains(
 				g.Name, "/",
 			) || common.IsExistsChineseSimplified(g.Name) || strings.HasPrefix(g.Name, "cn-slug-") {
-				tx.Model(&g).Update("play_count", 0)
+				if g.PlayCount != 0 {
+					tx.Model(&g).Update("play_count", 0)
+				}
 				continue
 			}
 		}
@@ -630,15 +632,18 @@ func ReconcileGenrePlayCountsTx(tx *gorm.DB) error {
 			tx.Model(&g).Update("name", acc.Name)
 		}
 
-		// 仅仅更新 play_count 与 name_zh，绝不盲目覆写 name 字段！
-		updates := map[string]interface{}{
-			"play_count": acc.PlayCount,
+		// 仅仅在播放数或中文译名有实际变化时才更新，绝不盲目覆写或空刷 updated_at！
+		updates := map[string]interface{}{}
+		if g.PlayCount != acc.PlayCount {
+			updates["play_count"] = acc.PlayCount
 		}
 		if acc.NameZh != "" && g.NameZh == "" {
 			updates["name_zh"] = acc.NameZh
 		}
-		if err := tx.Model(&g).Updates(updates).Error; err != nil {
-			return err
+		if len(updates) > 0 {
+			if err := tx.Model(&g).Updates(updates).Error; err != nil {
+				return err
+			}
 		}
 
 		processedIDs[g.ID] = true

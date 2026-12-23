@@ -1,5 +1,17 @@
 # 记忆索引
 
+## 2026-12-23
+
+- **聚合摘要**：接入 ListenBrainz、可插拔多端上报/收藏抽象中枢（`core/scrobbleprovider`）与 `scrobble_outbox` 熔断批量补推链路：
+    1. 新增 `core/listenbrainz/` 轻量客户端（`playing_now` 3s 快速失败、`single`/`import` 分片、`recording-feedback`、`metadata/lookup/`）；
+    2. 新增 `core/scrobbleprovider/` 统一抽象、按端隔离熔断器与 `Dispatcher`，支持 Last.fm / ListenBrainz 单切或双端并行，全降级探测去重抑制噪声；
+    3. 新增 `scrobble_outbox` 表与 60s 后台 Worker（指数退避、`import` 批量聚合补推、熔断短路不消耗重试、53 位安全 `favoriteOutboxRefID`）；
+    4. `Track`/`TrackFavoriteEvent`/`LibraryIndex`/D1/WS/API 同步新增 `is_listenbrainz_fav`、`listenbrainz_state` 与通用 `provider_favorites`。
+- **聚合摘要**：Admin Web 后台（SonicLens Data Console）零构建重构与 28 张 MySQL 库表全量数据治理闭环：
+    1. 新增 `internal/model/admin_*.go`、`album_merge.go`、`track_merge.go`、`internal/logic/admin/*` 与 `api/admin_*.go`，统一收口 `/api/admin/*`（Tier 1 禁物理删 + Dry-Run 安全合并，Tier 4 白名单只读快照）；
+    2. 重写 `templates/admin/` 与 `static/admin/` 为零构建 Go 模板 + Native ES Modules（18 个页面模块 100% 覆盖 28 张表），保留顶栏极简当前播放修数状态条，清除旧 C 端残留资产。
+- **特性清单**：[feature_manifest.md](./memory/2026-12-23/feature_manifest.md)
+
 ## 2026-12-20
 
 - **聚合摘要**：macOS Bridge 菜单栏展示本机后端 LaunchAgent 状态，支持启动、停止与手动刷新。

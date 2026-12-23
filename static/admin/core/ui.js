@@ -1,0 +1,34 @@
+/**
+ * 全站通用异步按钮加载态助手
+ * - 自动禁用防重复点击
+ * - 注入旋转 Spinner 与进行中文案
+ * - 执行结束（无论成功或报错）自动恢复原始文案与禁用态
+ */
+
+function escapeHTML(val) {
+    return String(val ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+export async function withButtonBusy(btn, busyText, fn) {
+    if (!btn) return fn();
+    if (btn.dataset.busy === '1') return;
+    const origHTML = btn.innerHTML;
+    const origDisabled = btn.disabled;
+    btn.dataset.busy = '1';
+    btn.disabled = true;
+    btn.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span><span>${escapeHTML(busyText || '处理中...')}</span>`;
+    try {
+        return await fn();
+    } finally {
+        delete btn.dataset.busy;
+        if (btn.isConnected) {
+            btn.innerHTML = origHTML;
+            btn.disabled = origDisabled;
+        }
+    }
+}

@@ -11,8 +11,8 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/vincentchyu/sonic-lens/core/applemusic"
-	"github.com/vincentchyu/sonic-lens/core/lastfm"
 	"github.com/vincentchyu/sonic-lens/core/log"
+	"github.com/vincentchyu/sonic-lens/core/scrobbleprovider"
 	"github.com/vincentchyu/sonic-lens/core/telemetry"
 	corews "github.com/vincentchyu/sonic-lens/core/websocket"
 	artistprofilesvc "github.com/vincentchyu/sonic-lens/internal/logic/artistprofile"
@@ -21,8 +21,10 @@ import (
 
 var (
 	appleMusicSetFavorite                  = applemusic.SetFavorite
-	lastfmSetFavorite                      = lastfm.SetFavorite
-	lastfmExtendedAPIAvailable             = lastfm.IsExtendedAPIAvailable
+	scrobbleDispatchSetFavorites           = func(ctx context.Context, req scrobbleprovider.TrackPayload, favorited bool) map[scrobbleprovider.ProviderName]scrobbleprovider.FavoriteOpResult { return scrobbleprovider.DefaultDispatcher().SetFavorites(ctx, req, favorited) }
+	scrobbleDispatchHasFavoriteTarget      = func(name scrobbleprovider.ProviderName) bool { return scrobbleprovider.DefaultDispatcher().HasFavoriteTarget(name) }
+	scrobbleDispatchSetFavoriteToProvider  = func(ctx context.Context, name scrobbleprovider.ProviderName, req scrobbleprovider.TrackPayload, favorited bool) scrobbleprovider.FavoriteOpResult { return scrobbleprovider.DefaultDispatcher().SetFavoriteToProvider(ctx, name, req, favorited) }
+	lastfmExtendedAPIAvailable             = func() bool { return scrobbleprovider.DefaultDispatcher().HasFavoriteTarget(scrobbleprovider.ProviderListenBrainz) || scrobbleprovider.DefaultDispatcher().HasFavoriteTarget(scrobbleprovider.ProviderLastFM) }
 	modelGetTrackByIdentity                = model.GetTrackByIdentity
 	modelGetTrackByIdentityWithSubtitle    = model.GetTrackByIdentityWithSubtitle
 	modelInsertTrackPlayRecord             = model.InsertTrackPlayRecord
@@ -31,6 +33,7 @@ var (
 	modelProcessTrackPlayRecord            = model.ProcessTrackPlayRecord
 	modelSetAppleMusicFavorite             = model.SetAppleMusicFavorite
 	modelSetLastFmFavorite                 = model.SetLastFmFavorite
+	modelSetListenBrainzFavorite           = model.SetListenBrainzFavorite
 	modelGetAppleMusicFavorite             = model.GetAppleMusicFavorite
 	modelGetAppleMusicFavoriteByIdentity   = model.GetAppleMusicFavoriteByIdentity
 	modelGetLastFmFavorite                 = model.GetLastFmFavorite
@@ -160,8 +163,16 @@ type cachedFavoriteProjection struct {
 	valid      bool
 }
 
+type remoteFavoriteProbeSnapshot struct {
+	lastKnown bool
+	lastLiked bool
+	lbzKnown  bool
+	lbzLiked  bool
+}
+
 type cachedLastfmFavorite struct {
 	favorited      bool
+	probe          remoteFavoriteProbeSnapshot
 	nextProbeAt    time.Time
 	negativeStreak int
 	version        uint64
@@ -355,21 +366,33 @@ func (s *TrackServiceImpl) SyncSelectedUnscrobbledRecords(ctx context.Context, i
 	var successIDs []int64
 
 	for _, record := range records {
-		// 创建Last.fm同步请求
-		req := &lastfm.PushTrackScrobbleReq{
-			Artist:             record.Artist,
-			AlbumArtist:        record.AlbumArtist,
-			Track:              record.Track,
-			Album:              record.Album,
-			Duration:           record.Duration,
-			Timestamp:          record.PlayTime.Unix(),
-			MusicBrainzTrackID: record.MusicBrainzID,
-			TrackNumber:        int64(record.TrackNumber),
+		mbids := resolveScrobbleMBIDs(
+			ctx,
+			record.Artist,
+			record.Album,
+			record.AlbumSubtitle,
+			record.Track,
+			record.TrackNumber,
+			record.DiscNumber,
+			record.MusicBrainzID,
+			record.AlbumID,
+		)
+		req := scrobbleprovider.TrackPayload{
+			Artist:        record.Artist,
+			AlbumArtist:   record.AlbumArtist,
+			Track:         record.Track,
+			Album:         record.Album,
+			DurationSec:   record.Duration,
+			PlayedAt:      record.PlayTime,
+			RecordingMBID: mbids.RecordingMBID,
+			ReleaseMBID:   mbids.ReleaseMBID,
+			TrackNumber:   int64(record.TrackNumber),
+			DiscNumber:    int64(record.DiscNumber),
+			MediaPlayer:   record.Source,
 		}
 
-		_, err := lastfm.PushTrackScrobble(ctx, req)
-		if err != nil {
-			log.Warn(ctx, "同步单条曲目到 Last.fm 失败", zap.String("track", record.Track), zap.Error(err))
+		if err := scrobbleDispatchScrobble(ctx, req); err != nil {
+			log.Warn(ctx, "同步单条曲目到外部上报端失败", zap.String("track", record.Track), zap.Error(err))
 			failedRecords = append(failedRecords, record)
 			continue
 		}
@@ -407,16 +430,84 @@ func (s *TrackServiceImpl) SetAppleMusicFavorite(
 
 // SetLastFmFavorite 设置Last.fm喜欢状态
 func (s *TrackServiceImpl) SetLastFmFavorite(params model.SetFavoriteParams) error {
-	return s.syncLastFmFavorite(params, false)
+	return s.syncRemoteFavorites(params, false)
 }
 
-func (s *TrackServiceImpl) syncLastFmFavorite(
+func (s *TrackServiceImpl) syncRemoteFavorites(
 	params model.SetFavoriteParams,
-	skipLocalOnProRequiredFavorite bool,
+	skipLocalOnDegradedFavorite bool,
 ) error {
-	err := lastfmSetFavorite(params.Ctx, params.Artist, params.Track, params.IsFavorite)
-	if err != nil {
-		if lastfm.IsProRequiredError(err) {
+	mbids := resolveScrobbleMBIDs(
+		params.Ctx,
+		params.Artist,
+		params.Album,
+		params.TrackMetadata.AlbumSubtitle,
+		params.Track,
+		params.TrackMetadata.TrackNumber,
+		params.TrackMetadata.DiscNumber,
+		params.TrackMetadata.MusicBrainzID,
+		0,
+	)
+	payload := scrobbleprovider.TrackPayload{
+		Artist:        params.Artist,
+		AlbumArtist:   params.TrackMetadata.AlbumArtist,
+		Album:         params.Album,
+		Track:         params.Track,
+		TrackNumber:   int64(params.TrackMetadata.TrackNumber),
+		DiscNumber:    int64(params.TrackMetadata.DiscNumber),
+		DurationSec:   params.TrackMetadata.Duration,
+		RecordingMBID: mbids.RecordingMBID,
+		ReleaseMBID:   mbids.ReleaseMBID,
+		MediaPlayer:   params.TrackMetadata.PlayerType,
+	}
+
+	results := scrobbleDispatchSetFavorites(params.Ctx, payload, params.IsFavorite)
+	var hardErr error
+	anySucceeded := false
+
+	if res, ok := results[scrobbleprovider.ProviderListenBrainz]; ok {
+		if res.Succeeded {
+			anySucceeded = true
+			if err := modelSetListenBrainzFavorite(params); err != nil {
+				hardErr = errors.Join(hardErr, err)
+			}
+		} else if res.Degraded {
+			log.Info(
+				params.Ctx,
+				"ListenBrainz 远端收藏同步已降级跳过",
+				zap.String("artist", params.Artist),
+				zap.String("track", params.Track),
+				zap.Error(res.Err),
+			)
+		} else if res.Err != nil {
+			enqueueScrobbleOutbox(
+				params.Ctx,
+				scrobbleprovider.ProviderListenBrainz,
+				model.ScrobbleOutboxOpFavorite,
+				favoriteOutboxRefID(params.Artist, params.Album, params.Track, params.TrackMetadata.TrackNumber, params.TrackMetadata.DiscNumber),
+				scrobbleOutboxPayload{
+					Track:     payload,
+					Favorited: params.IsFavorite,
+					SetParams: &outboxFavoriteMeta{
+						Artist:        params.Artist,
+						Album:         params.Album,
+						Track:         params.Track,
+						TrackMetadata: params.TrackMetadata,
+					},
+				},
+				res.Err,
+			)
+			hardErr = errors.Join(hardErr, res.Err)
+		}
+	}
+
+	if res, ok := results[scrobbleprovider.ProviderLastFM]; ok {
+		if res.Succeeded {
+			anySucceeded = true
+			if err := modelSetLastFmFavorite(params); err != nil {
+				hardErr = errors.Join(hardErr, err)
+			}
+		} else if res.Degraded {
 			log.Info(
 				params.Ctx,
 				"Last.fm 远端收藏接口受 Pro 订阅限制，已自动降级处理",
@@ -424,14 +515,39 @@ func (s *TrackServiceImpl) syncLastFmFavorite(
 				zap.String("album", params.Album),
 				zap.String("track", params.Track),
 				zap.Bool("is_favorite", params.IsFavorite),
-				zap.Bool("skip_local_on_pro_required_favorite", skipLocalOnProRequiredFavorite),
+				zap.Bool("skip_local_on_degraded_favorite", skipLocalOnDegradedFavorite),
 			)
-			if skipLocalOnProRequiredFavorite && params.IsFavorite {
-				return nil
-			}
-			return modelSetLastFmFavorite(params)
+		} else if res.Err != nil {
+			enqueueScrobbleOutbox(
+				params.Ctx,
+				scrobbleprovider.ProviderLastFM,
+				model.ScrobbleOutboxOpFavorite,
+				favoriteOutboxRefID(params.Artist, params.Album, params.Track, params.TrackMetadata.TrackNumber, params.TrackMetadata.DiscNumber),
+				scrobbleOutboxPayload{
+					Track:     payload,
+					Favorited: params.IsFavorite,
+					SetParams: &outboxFavoriteMeta{
+						Artist:        params.Artist,
+						Album:         params.Album,
+						Track:         params.Track,
+						TrackMetadata: params.TrackMetadata,
+					},
+				},
+				res.Err,
+			)
+			hardErr = errors.Join(hardErr, res.Err)
 		}
-		return err
+	}
+
+	if anySucceeded {
+		return hardErr
+	}
+	if hardErr != nil {
+		return hardErr
+	}
+	// 所有远端目标均处于降级状态（如 Last.fm Pro 冷却且 ListenBrainz 缺 MBID）时，按策略回退到本地收藏位。
+	if skipLocalOnDegradedFavorite && params.IsFavorite {
+		return nil
 	}
 	return modelSetLastFmFavorite(params)
 }
@@ -499,9 +615,9 @@ func (s *TrackServiceImpl) SetTrackFavorite(
 			appleMusicSucceeded = true
 		}
 	}
-	// Last.fm 仍是系统统一收藏标记位；若远端因 Pro 订阅限制不可用，则按策略自动降级。
-	if lfmErr := s.syncLastFmFavorite(params, appleMusicSucceeded); lfmErr != nil {
-		callErr = errors.Join(callErr, lfmErr)
+	// 远端上报平台（ListenBrainz / Last.fm）并行同步；单端降级不阻断整体请求。
+	if remoteErr := s.syncRemoteFavorites(params, appleMusicSucceeded); remoteErr != nil {
+		callErr = errors.Join(callErr, remoteErr)
 	}
 
 	projection, projectionErr := s.buildFavoriteProjection(ctx, projectionInput)

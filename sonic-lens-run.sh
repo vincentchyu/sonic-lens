@@ -43,7 +43,15 @@ case "$1" in
     echo "=========================================="
     echo "🚀 开始构建并替换安装 macOS 客户端..."
     echo "=========================================="
-    # 1. 构建最新 App
+    # 1. 构建最新 App（优先使用已配置的签名身份；若未指定则自动匹配本机开发证书）
+    if [[ -z "${CODESIGN_IDENTITY:-}" ]]; then
+      AUTO_SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | awk '/8P9JTC8C5G/{print $2; exit}')"
+      if [[ -n "$AUTO_SIGN_ID" ]]; then
+        export CODESIGN_IDENTITY="$AUTO_SIGN_ID"
+        export DEVELOPMENT_TEAM="${DEVELOPMENT_TEAM:-76Y78RFMMU}"
+        echo "==> 检测到本机 Apple Development 证书，启用稳定签名 (Team: $DEVELOPMENT_TEAM)"
+      fi
+    fi
     bash "$CLIENT_PACKAGE_SCRIPT" --app-only
 
     if [[ ! -d "$DIST_APP" ]]; then

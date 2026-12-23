@@ -16,6 +16,7 @@ import (
 	"github.com/vincentchyu/sonic-lens/core/audirvana"
 	"github.com/vincentchyu/sonic-lens/core/exec"
 	"github.com/vincentchyu/sonic-lens/core/log"
+	"github.com/vincentchyu/sonic-lens/internal/model"
 )
 
 // AudirvanaTrackInfoWrapper 包装 Audirvana TrackInfo 以实现 common.PlayerInfoHandler 接口
@@ -29,6 +30,26 @@ func (a *AudirvanaTrackInfoWrapper) metadataHandle() exec.MataDataHandle {
 		return nil
 	}
 	return a.MataDataHandle
+}
+
+// populateAlbumMetadata 将音频文件中已有的专辑级结构化标签透传至 TrackMetadata。
+func (a *AudirvanaTrackInfoWrapper) populateAlbumMetadata(metadata *model.TrackMetadata) {
+	if a == nil || metadata == nil {
+		return
+	}
+	albumMeta, ok := a.metadataHandle().(exec.AlbumMetaDataHandle)
+	if !ok || albumMeta == nil {
+		return
+	}
+	metadata.ReleaseCountry = albumMeta.GetReleaseCountry()
+	metadata.ReleaseStatus = albumMeta.GetReleaseStatus()
+	metadata.Barcode = albumMeta.GetBarcode()
+	metadata.ReleaseType = albumMeta.GetReleaseType()
+	metadata.TotalDiscs = albumMeta.GetTotalDiscs()
+	// 仅在明确为单碟或未标注总碟数且总曲数有效时写入 disc_infos，避免多碟场景误写。
+	if totalTracks := albumMeta.GetTotalTracks(); totalTracks > 0 && metadata.TotalDiscs <= 1 {
+		metadata.DiscInfos = fmt.Sprintf(`{"1":%d}`, totalTracks)
+	}
 }
 
 func (a *AudirvanaTrackInfoWrapper) GetTitle() string {
@@ -55,10 +76,10 @@ func (a *AudirvanaTrackInfoWrapper) GetAlbumTitleMetadata() *common.AlbumTitleMe
 func (a *AudirvanaTrackInfoWrapper) GetArtist() string {
 	if metadata := a.metadataHandle(); metadata != nil {
 		if artist := metadata.GetArtist(); strings.TrimSpace(artist) != "" {
-			return a.baseWrapper.ConversionSimplified(artist)
+			return common.NormalizeArtist(artist)
 		}
 	}
-	return a.baseWrapper.ConversionSimplified(a.Artist)
+	return common.NormalizeArtist(a.Artist)
 }
 
 func (a *AudirvanaTrackInfoWrapper) GetPosition() float64 {
@@ -87,9 +108,8 @@ func (a *AudirvanaTrackInfoWrapper) GetUrl() string {
 func (a *AudirvanaTrackInfoWrapper) GetAlbumArtist() string {
 	// Audirvana 文件元数据已可提供专辑艺术家，这里统一按“专辑艺术家优先，缺失时回退曲目艺术家”处理。
 	if metadata := a.metadataHandle(); metadata != nil {
-		albumArtist := preferredAlbumArtist(metadata.GetAlbumArtist(), metadata.GetArtist())
-		if strings.TrimSpace(albumArtist) != "" {
-			return a.baseWrapper.ConversionSimplified(albumArtist)
+		if albumArtist := preferredAlbumArtist(metadata.GetAlbumArtist(), metadata.GetArtist()); albumArtist != "" {
+			return albumArtist
 		}
 	}
 	return a.GetArtist()

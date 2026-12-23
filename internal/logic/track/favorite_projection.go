@@ -23,11 +23,25 @@ type FavoriteProjectionInput struct {
 
 // TrackFavoriteProjection 表示给 API/WS 统一消费的收藏态只读投影。
 type TrackFavoriteProjection struct {
-	AppleMusic      bool                      `json:"apple_music"`
-	LastFM          bool                      `json:"lastfm"`
-	AppleMusicState common.TrackFavoriteState `json:"apple_music_state"`
-	LastFMState     common.TrackFavoriteState `json:"lastfm_state"`
-	FavoriteState   common.TrackFavoriteState `json:"favorite_state"`
+	AppleMusic        bool                                 `json:"apple_music"`
+	LastFM            bool                                 `json:"lastfm"`
+	ListenBrainz      bool                                 `json:"listenbrainz"`
+	AppleMusicState   common.TrackFavoriteState            `json:"apple_music_state"`
+	LastFMState       common.TrackFavoriteState            `json:"lastfm_state"`
+	ListenBrainzState common.TrackFavoriteState            `json:"listenbrainz_state"`
+	ProviderFavorites map[string]common.TrackFavoriteState `json:"provider_favorites,omitempty"`
+	FavoriteState     common.TrackFavoriteState            `json:"favorite_state"`
+}
+
+// Equal 比较两个收藏态投影是否语义一致（避免因含 map 字段无法直接使用 == 比较）。
+func (p TrackFavoriteProjection) Equal(other TrackFavoriteProjection) bool {
+	return p.AppleMusic == other.AppleMusic &&
+		p.LastFM == other.LastFM &&
+		p.ListenBrainz == other.ListenBrainz &&
+		p.AppleMusicState == other.AppleMusicState &&
+		p.LastFMState == other.LastFMState &&
+		p.ListenBrainzState == other.ListenBrainzState &&
+		p.FavoriteState == other.FavoriteState
 }
 
 func (s *TrackServiceImpl) buildFavoriteProjection(
@@ -35,9 +49,10 @@ func (s *TrackServiceImpl) buildFavoriteProjection(
 	input FavoriteProjectionInput,
 ) (TrackFavoriteProjection, error) {
 	projection := TrackFavoriteProjection{
-		AppleMusicState: common.TrackFavoriteStateNotFavorited,
-		LastFMState:     common.TrackFavoriteStateNotFavorited,
-		FavoriteState:   common.TrackFavoriteStateNotFavorited,
+		AppleMusicState:   common.TrackFavoriteStateNotFavorited,
+		LastFMState:       common.TrackFavoriteStateNotFavorited,
+		ListenBrainzState: common.TrackFavoriteStateNotFavorited,
+		FavoriteState:     common.TrackFavoriteStateNotFavorited,
 	}
 
 	metadata := input.Metadata
@@ -59,6 +74,7 @@ func (s *TrackServiceImpl) buildFavoriteProjection(
 
 	trackAppleMusic := false
 	trackLastFM := false
+	trackListenBrainz := false
 	if s.canSafelyLookupCurrentTrack(metadata) {
 		currentTrack, err := modelGetTrackByIdentityWithSubtitle(
 			ctx, input.Artist, input.Album, input.AlbumSubtitle, input.Track, input.TrackNumber, input.DiscNumber,
@@ -75,6 +91,7 @@ func (s *TrackServiceImpl) buildFavoriteProjection(
 		} else if currentTrack != nil {
 			trackAppleMusic = currentTrack.IsAppleMusicFav
 			trackLastFM = currentTrack.IsLastFmFav
+			trackListenBrainz = currentTrack.IsListenBrainzFav
 		}
 	} else if canWeaklyResolveFavoriteProjectionTrack(metadata) {
 		currentTrack, resolvedIdentity, err := modelResolveTrackForFavoriteProjection(
@@ -97,6 +114,7 @@ func (s *TrackServiceImpl) buildFavoriteProjection(
 			identity = resolvedIdentity
 			trackAppleMusic = currentTrack.IsAppleMusicFav
 			trackLastFM = currentTrack.IsLastFmFav
+			trackListenBrainz = currentTrack.IsListenBrainzFav
 		}
 	}
 
@@ -118,9 +136,24 @@ func (s *TrackServiceImpl) buildFavoriteProjection(
 		pendingSnapshot.LastFmKnown,
 		pendingSnapshot.LastFmFavorite,
 	)
+	projection.ListenBrainzState = buildSourceFavoriteState(
+		trackListenBrainz,
+		pendingSnapshot.ListenBrainzKnown,
+		pendingSnapshot.ListenBrainzFavorite,
+	)
 	projection.AppleMusic = projection.AppleMusicState.IsFavoritedEffective()
 	projection.LastFM = projection.LastFMState.IsFavoritedEffective()
-	projection.FavoriteState = aggregateFavoriteState(projection.AppleMusicState, projection.LastFMState)
+	projection.ListenBrainz = projection.ListenBrainzState.IsFavoritedEffective()
+	projection.ProviderFavorites = map[string]common.TrackFavoriteState{
+		"apple_music":  projection.AppleMusicState,
+		"lastfm":       projection.LastFMState,
+		"listenbrainz": projection.ListenBrainzState,
+	}
+	projection.FavoriteState = aggregateFavoriteState(
+		projection.AppleMusicState,
+		projection.LastFMState,
+		projection.ListenBrainzState,
+	)
 
 	return projection, nil
 }

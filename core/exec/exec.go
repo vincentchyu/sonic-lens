@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -61,20 +62,60 @@ const (
 )
 
 const (
-	tracerName           = "sonic-lens/core/exec"
-	mediaControlCacheTTL = 800 * time.Millisecond
+	tracerName              = "sonic-lens/core/exec"
+	mediaControlCacheTTL    = 800 * time.Millisecond
+	defaultCommandTimeout   = 10 * time.Second
+	defaultCommandWaitDelay = 500 * time.Millisecond
 )
 
 var (
-	execCommand              = exec.Command
+	execCommand              func(name string, arg ...string) *exec.Cmd
+	runExiftoolCommandFn     = runCommand
 	runMediaControlCommandFn = runCommand
 	mediaControlNowFn        = time.Now
+
+	locateExifTool = sync.OnceValue(func() string {
+		if envPath := strings.TrimSpace(os.Getenv("EXIFTOOL_PATH")); envPath != "" && isExecutableFile(envPath) {
+			return envPath
+		}
+		if sysPath, err := exec.LookPath("exiftool"); err == nil && isExecutableFile(sysPath) {
+			return sysPath
+		}
+		for _, candidate := range []string{
+			"/opt/homebrew/bin/exiftool",
+			"/usr/local/bin/exiftool",
+			"/usr/bin/exiftool",
+		} {
+			if isExecutableFile(candidate) {
+				return candidate
+			}
+		}
+		return "exiftool"
+	})
 
 	mediaControlCacheMu    sync.RWMutex
 	mediaControlCachedInfo *MediaControlNowPlayingInfo
 	mediaControlCachedAt   time.Time
 	mediaControlCacheGroup singleflight.Group
 )
+
+func isExecutableFile(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	return info.Mode()&0o111 != 0
+}
+
+func commandContextWithTimeout(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, timeout)
+}
 
 // MediaControlArtworkData 兼容 media-control 返回的多种封面字段格式。
 type MediaControlArtworkData []byte
@@ -134,6 +175,15 @@ type (
 		HasPicture() bool
 		GetPictureMimeType() string
 	}
+	// AlbumMetaDataHandle 是可选的专辑级结构化元数据接口，避免破坏既有 MataDataHandle 实现。
+	AlbumMetaDataHandle interface {
+		GetReleaseCountry() string
+		GetReleaseStatus() string
+		GetBarcode() string
+		GetReleaseType() string
+		GetTotalDiscs() int
+		GetTotalTracks() int
+	}
 	// todo Discnumber
 	// 增加 discNumber
 	// disc_number
@@ -190,22 +240,46 @@ type (
 	}
 )
 
+func parseExiftoolJSON(raw []byte) (*ExiftoolInfo, error) {
+	cleanOutput := bytes.TrimSpace(raw)
+	if len(cleanOutput) == 0 {
+		return nil, errors.New("exiftool 未返回任何元数据")
+	}
+
+	// 自动剥离 ExifTool 输出中混杂的 Warning 等非 JSON 前缀文本。
+	jsonStart := -1
+	for i := range len(cleanOutput) {
+		if cleanOutput[i] == '[' {
+			rest := bytes.TrimSpace(cleanOutput[i+1:])
+			if len(rest) > 0 && (rest[0] == '{' || rest[0] == ']') {
+				jsonStart = i
+				break
+			}
+		}
+	}
+	if jsonStart >= 0 {
+		if end := bytes.LastIndexByte(cleanOutput, ']'); end > jsonStart {
+			cleanOutput = cleanOutput[jsonStart : end+1]
+		}
+	}
+
+	var infos []*ExiftoolInfo
+	if err := json.Unmarshal(cleanOutput, &infos); err != nil {
+		return nil, fmt.Errorf("解析 exiftool 输出失败: %w", err)
+	}
+	if len(infos) == 0 || infos[0] == nil {
+		return nil, errors.New("exiftool 未返回任何元数据")
+	}
+	return infos[0], nil
+}
+
 func BuildExiftoolHandle(ctx context.Context, file string) (MataDataHandle, error) {
-	infos := make([]*ExiftoolInfo, 0)
-	res := new(ExiftoolInfo)
-	command, err := runCommand(ctx, "exiftool", "-json", file)
+	command, err := runExiftoolCommandFn(ctx, locateExifTool(), "-m", "-q", "-json", file)
 	if err != nil {
 		alog.Warn(ctx, "fail to get exiftool info", zap.Error(err))
 		return nil, err
 	}
-	err = json.Unmarshal([]byte(command), &infos)
-	if err != nil {
-		return nil, err
-	}
-	if len(infos) > 0 {
-		res = infos[0]
-	}
-	return res, nil
+	return parseExiftoolJSON([]byte(command))
 }
 
 func BuildWavInfoHandle(file string) (MataDataHandle, error) {
@@ -978,7 +1052,16 @@ func runCommand(ctx context.Context, command string, args ...string) (string, er
 	)
 	defer span.End()
 
-	cmd := execCommand(command, args...)
+	cmdCtx, cancel := commandContextWithTimeout(spanCtx, defaultCommandTimeout)
+	defer cancel()
+
+	var cmd *exec.Cmd
+	if execCommand != nil {
+		cmd = execCommand(command, args...)
+	} else {
+		cmd = exec.CommandContext(cmdCtx, command, args...)
+	}
+	cmd.WaitDelay = defaultCommandWaitDelay
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		alog.Warn(spanCtx, "error executing command", zap.Error(err))
@@ -1033,6 +1116,87 @@ func GetFilePathExt(path string) string {
 	return filepath.Ext(path)
 }
 
+// GetReleaseCountry returns the release country code from embedded tags.
+func (receiver ExiftoolInfo) GetReleaseCountry() string {
+	return receiver.firstCleanedString("Releasecountry", "ReleaseCountry", "RELEASECOUNTRY")
+}
+
+// GetReleaseStatus returns the release status (e.g. official) from embedded tags.
+func (receiver ExiftoolInfo) GetReleaseStatus() string {
+	return receiver.firstCleanedString("Releasestatus", "ReleaseStatus", "RELEASESTATUS")
+}
+
+// GetBarcode returns the release barcode as a plain decimal string without scientific notation.
+func (receiver ExiftoolInfo) GetBarcode() string {
+	for _, key := range []string{"Barcode", "barcode", "BARCODE"} {
+		val, ok := receiver[key]
+		if !ok || val == nil {
+			continue
+		}
+		switch v := val.(type) {
+		case float64:
+			if v > 0 {
+				return strconv.FormatInt(int64(v), 10)
+			}
+		case int64:
+			if v > 0 {
+				return strconv.FormatInt(v, 10)
+			}
+		case int:
+			if v > 0 {
+				return strconv.Itoa(v)
+			}
+		default:
+			if cleaned := cleanMetadataString(cast.ToString(v)); cleaned != "" {
+				return cleaned
+			}
+		}
+	}
+	return ""
+}
+
+// GetReleaseType returns the normalized release type (e.g. album, ep, single) from embedded tags.
+func (receiver ExiftoolInfo) GetReleaseType() string {
+	return strings.ToLower(receiver.firstCleanedString("Releasetype", "ReleaseType", "RELEASETYPE"))
+}
+
+// GetTotalDiscs returns the total disc count from embedded tags.
+func (receiver ExiftoolInfo) GetTotalDiscs() int {
+	for _, key := range []string{"Totaldiscs", "TotalDiscs", "Disctotal", "DiscTotal", "TOTALDISCS", "DISCTOTAL"} {
+		if val, ok := receiver[key]; ok {
+			if n := cast.ToInt(val); n > 0 {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+// GetTotalTracks returns the total track count from embedded tags.
+func (receiver ExiftoolInfo) GetTotalTracks() int {
+	for _, key := range []string{"Totaltracks", "TotalTracks", "Tracktotal", "TrackTotal", "TOTALTRACKS", "TRACKTOTAL"} {
+		if val, ok := receiver[key]; ok {
+			if n := cast.ToInt(val); n > 0 {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+func (receiver ExiftoolInfo) firstCleanedString(keys ...string) string {
+	for _, key := range keys {
+		val, ok := receiver[key]
+		if !ok {
+			continue
+		}
+		if cleaned := cleanMetadataString(cast.ToString(val)); cleaned != "" {
+			return cleaned
+		}
+	}
+	return ""
+}
+
 // ExtractEmbeddedArtwork 从媒体文件中提取主封面二进制。
 func ExtractEmbeddedArtwork(ctx context.Context, path string) ([]byte, error) {
 	ctx, span := telemetry.StartSpanForTracerName(
@@ -1059,9 +1223,13 @@ func ExtractEmbeddedArtwork(ctx context.Context, path string) ([]byte, error) {
 	tags := []string{"-Picture", "-CoverArt"}
 	var lastErr error
 
+	exiftoolBin := locateExifTool()
 	for _, tag := range tags {
-		cmd := exec.Command("exiftool", "-b", tag, resolvedPath)
+		cmdCtx, cancel := commandContextWithTimeout(ctx, defaultCommandTimeout)
+		cmd := exec.CommandContext(cmdCtx, exiftoolBin, "-m", "-q", "-b", tag, resolvedPath)
+		cmd.WaitDelay = defaultCommandWaitDelay
 		output, err := cmd.Output()
+		cancel()
 		if err == nil && len(output) > 0 {
 			return output, nil
 		}

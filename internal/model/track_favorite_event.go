@@ -36,15 +36,18 @@ type TrackFavoriteEvent struct {
 
 // TrackFavoritePendingSnapshot 描述同一首歌当前尚未归因完成的收藏意图。
 type TrackFavoritePendingSnapshot struct {
-	AppleMusicKnown    bool `json:"-"`
-	AppleMusicFavorite bool `json:"-"`
-	LastFmKnown        bool `json:"-"`
-	LastFmFavorite     bool `json:"-"`
+	AppleMusicKnown      bool `json:"-"`
+	AppleMusicFavorite   bool `json:"-"`
+	LastFmKnown          bool `json:"-"`
+	LastFmFavorite       bool `json:"-"`
+	ListenBrainzKnown    bool `json:"-"`
+	ListenBrainzFavorite bool `json:"-"`
 }
 
 const (
-	TrackFavoriteEventSourceAppleMusic = "Apple Music"
-	TrackFavoriteEventSourceLastFm     = "Last.fm"
+	TrackFavoriteEventSourceAppleMusic   = "Apple Music"
+	TrackFavoriteEventSourceLastFm       = "Last.fm"
+	TrackFavoriteEventSourceListenBrainz = "ListenBrainz"
 
 	TrackFavoriteEventResolutionPending    = "pending"
 	TrackFavoriteEventResolutionResolved   = "resolved"
@@ -127,8 +130,13 @@ func getPendingTrackFavoriteSnapshotTx(
 				snapshot.LastFmKnown = true
 				snapshot.LastFmFavorite = event.ProviderFavorite
 			}
+		case TrackFavoriteEventSourceListenBrainz:
+			if !snapshot.ListenBrainzKnown {
+				snapshot.ListenBrainzKnown = true
+				snapshot.ListenBrainzFavorite = event.ProviderFavorite
+			}
 		}
-		if snapshot.AppleMusicKnown && snapshot.LastFmKnown {
+		if snapshot.AppleMusicKnown && snapshot.LastFmKnown && snapshot.ListenBrainzKnown {
 			break
 		}
 	}

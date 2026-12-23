@@ -114,3 +114,23 @@ neodb:
   timeoutSeconds: 8                     # 默认 8 秒
   excludeHandles:
     - "vincentchyu@neodb.social"
+
+# ListenBrainz 接入配置
+listenbrainz:
+  enabled: false                        # 开启后注册为可选上报/收藏实现
+  baseUrl: "https://api.listenbrainz.org"
+  userToken: ""                         # 或通过环境变量 LISTENBRAINZ_USER_TOKEN 注入
+  username: "vincentch1n"               # 或通过环境变量 LISTENBRAINZ_USERNAME 注入
+  timeoutSeconds: 8                     # 单次 HTTP 请求超时（秒），默认 10 秒
+
+# 多端上报与收藏路由（支持 lastfm / listenbrainz，留空时自动并行启用已初始化的实现端）
+scrobbleProviders:
+  scrobbleTargets:
+    - lastfm
+    - listenbrainz
+  nowPlayingTargets:
+    - lastfm
+    - listenbrainz
+  favoriteTargets:
+    - lastfm
+    - listenbrainz

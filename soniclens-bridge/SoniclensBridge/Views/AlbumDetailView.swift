@@ -3127,7 +3127,7 @@ struct AlbumListeningHistorySection: View {
                         isShowingAllRecentPlays = true
                     } label: {
                         HStack(spacing: 3) {
-                            Text("查看全部 \(stats.recentPlays.count) 条")
+                            Text("查看最近 \(stats.recentPlays.count) 条")
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 10, weight: .semibold))
                         }

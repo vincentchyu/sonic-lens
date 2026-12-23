@@ -57,6 +57,7 @@ func setupLyricsAsyncTestEnv(t *testing.T, providers ...lyrics.Provider) (*servi
 			play_count INTEGER DEFAULT 0,
 			is_apple_music_fav INTEGER DEFAULT 0,
 			is_last_fm_fav INTEGER DEFAULT 0,
+			is_listenbrainz_fav INTEGER DEFAULT 0,
 			created_at DATETIME,
 			updated_at DATETIME,
 			version INTEGER NOT NULL DEFAULT 1

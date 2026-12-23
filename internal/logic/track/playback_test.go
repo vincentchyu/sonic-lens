@@ -9,20 +9,20 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/vincentchyu/sonic-lens/common"
-	"github.com/vincentchyu/sonic-lens/core/lastfm"
+	"github.com/vincentchyu/sonic-lens/core/scrobbleprovider"
 	artworklogic "github.com/vincentchyu/sonic-lens/internal/logic/artwork"
 	"github.com/vincentchyu/sonic-lens/internal/model"
 )
 
 func TestHandleNowPlayingStarted(t *testing.T) {
-	originalTrackUpdate := lastfmTrackUpdateNowPlaying
+	originalTrackUpdate := scrobbleDispatchNowPlaying
 	t.Cleanup(func() {
-		lastfmTrackUpdateNowPlaying = originalTrackUpdate
+		scrobbleDispatchNowPlaying = originalTrackUpdate
 	})
 
-	var captured lastfm.TrackUpdateNowPlayingReq
-	lastfmTrackUpdateNowPlaying = func(ctx context.Context, req *lastfm.TrackUpdateNowPlayingReq) error {
-		captured = *req
+	var captured scrobbleprovider.TrackPayload
+	scrobbleDispatchNowPlaying = func(ctx context.Context, req scrobbleprovider.TrackPayload) error {
+		captured = req
 		return nil
 	}
 
@@ -39,17 +39,17 @@ func TestHandleNowPlayingStarted(t *testing.T) {
 	require.Equal(t, "Album Artist", captured.AlbumArtist)
 	require.Equal(t, "Album", captured.Album)
 	require.Equal(t, "Track", captured.Track)
-	require.Equal(t, int64(321), captured.Duration)
+	require.Equal(t, int64(321), captured.DurationSec)
 }
 
 func TestHandleNowPlayingStartedSkipsLastfmForFoobar2000(t *testing.T) {
-	originalTrackUpdate := lastfmTrackUpdateNowPlaying
+	originalTrackUpdate := scrobbleDispatchNowPlaying
 	t.Cleanup(func() {
-		lastfmTrackUpdateNowPlaying = originalTrackUpdate
+		scrobbleDispatchNowPlaying = originalTrackUpdate
 	})
 
 	called := false
-	lastfmTrackUpdateNowPlaying = func(ctx context.Context, req *lastfm.TrackUpdateNowPlayingReq) error {
+	scrobbleDispatchNowPlaying = func(ctx context.Context, req scrobbleprovider.TrackPayload) error {
 		called = true
 		return nil
 	}
@@ -67,14 +67,14 @@ func TestHandleNowPlayingStartedSkipsLastfmForFoobar2000(t *testing.T) {
 }
 
 func TestHandleTrackPlaybackThresholdProcessesRecord(t *testing.T) {
-	originalPush := lastfmPushTrackScrobble
+	originalPush := scrobbleDispatchScrobble
 	originalIsDup := modelIsDuplicateTrackPlayRecord
 	originalInsert := modelInsertTrackPlayRecord
 	originalBatchUpdate := modelBatchUpdateScrobbledStatus
 	originalProcess := modelProcessTrackPlayRecord
 	originalAppleSet := appleMusicSetFavorite
 	originalModelAppleSet := modelSetAppleMusicFavorite
-	originalLastfmSet := lastfmSetFavorite
+	originalLastfmSet := scrobbleDispatchSetFavorites
 	originalModelLastSet := modelSetLastFmFavorite
 	originalGetApple := modelGetAppleMusicFavoriteByIdentity
 	originalGetLast := modelGetLastFmFavoriteByIdentity
@@ -84,14 +84,14 @@ func TestHandleTrackPlaybackThresholdProcessesRecord(t *testing.T) {
 	originalGetTrackPlayRecordByID := modelGetTrackPlayRecordByID
 	originalUpdateAlbumTitleMetadataByID := modelUpdateAlbumTitleMetadataByID
 	t.Cleanup(func() {
-		lastfmPushTrackScrobble = originalPush
+		scrobbleDispatchScrobble = originalPush
 		modelIsDuplicateTrackPlayRecord = originalIsDup
 		modelInsertTrackPlayRecord = originalInsert
 		modelBatchUpdateScrobbledStatus = originalBatchUpdate
 		modelProcessTrackPlayRecord = originalProcess
 		appleMusicSetFavorite = originalAppleSet
 		modelSetAppleMusicFavorite = originalModelAppleSet
-		lastfmSetFavorite = originalLastfmSet
+		scrobbleDispatchSetFavorites = originalLastfmSet
 		modelSetLastFmFavorite = originalModelLastSet
 		modelGetAppleMusicFavoriteByIdentity = originalGetApple
 		modelGetLastFmFavoriteByIdentity = originalGetLast
@@ -103,11 +103,11 @@ func TestHandleTrackPlaybackThresholdProcessesRecord(t *testing.T) {
 	})
 
 	var steps []string
-	var capturedReq lastfm.PushTrackScrobbleReq
-	lastfmPushTrackScrobble = func(ctx context.Context, req *lastfm.PushTrackScrobbleReq) (string, error) {
+	var capturedReq scrobbleprovider.TrackPayload
+	scrobbleDispatchScrobble = func(ctx context.Context, req scrobbleprovider.TrackPayload) error {
 		steps = append(steps, "lastfm_push")
-		capturedReq = *req
-		return "ok", nil
+		capturedReq = req
+		return nil
 	}
 	modelIsDuplicateTrackPlayRecord = func(ctx context.Context, record *model.TrackPlayRecord, window time.Duration) (bool, error) {
 		return false, nil
@@ -187,7 +187,7 @@ func TestHandleTrackPlaybackThresholdProcessesRecord(t *testing.T) {
 	require.Equal(t, "Album Artist", capturedReq.AlbumArtist)
 	require.Equal(t, "Album Artist", insertedRecord.AlbumArtist)
 	require.Equal(t, "Track", capturedReq.Track)
-	require.Equal(t, int64(1700000000), capturedReq.Timestamp)
+	require.Equal(t, int64(1700000000), capturedReq.PlayedAt.Unix())
 	require.Equal(t, "0123456789abcdef0123456789abcdef", insertedRecord.TraceID)
 	require.Equal(t, "89abcdef01234567", insertedRecord.RootSpanID)
 	require.True(t, insertedRecord.TraceSampled)
@@ -195,7 +195,7 @@ func TestHandleTrackPlaybackThresholdProcessesRecord(t *testing.T) {
 }
 
 func TestHandleTrackPlaybackThresholdSkipsLastfmForFoobar2000ButStillPersistsRecord(t *testing.T) {
-	originalPush := lastfmPushTrackScrobble
+	originalPush := scrobbleDispatchScrobble
 	originalIsDup := modelIsDuplicateTrackPlayRecord
 	originalInsert := modelInsertTrackPlayRecord
 	originalBatchUpdate := modelBatchUpdateScrobbledStatus
@@ -204,7 +204,7 @@ func TestHandleTrackPlaybackThresholdSkipsLastfmForFoobar2000ButStillPersistsRec
 	originalBroadcastRecentPlaysUpdated := websocketBroadcastRecentPlaysUpdated
 	originalGetTrackPlayRecordByID := modelGetTrackPlayRecordByID
 	t.Cleanup(func() {
-		lastfmPushTrackScrobble = originalPush
+		scrobbleDispatchScrobble = originalPush
 		modelIsDuplicateTrackPlayRecord = originalIsDup
 		modelInsertTrackPlayRecord = originalInsert
 		modelBatchUpdateScrobbledStatus = originalBatchUpdate
@@ -215,9 +215,9 @@ func TestHandleTrackPlaybackThresholdSkipsLastfmForFoobar2000ButStillPersistsRec
 	})
 
 	lastfmCalled := false
-	lastfmPushTrackScrobble = func(ctx context.Context, req *lastfm.PushTrackScrobbleReq) (string, error) {
+	scrobbleDispatchScrobble = func(ctx context.Context, req scrobbleprovider.TrackPayload) error {
 		lastfmCalled = true
-		return "ok", nil
+		return nil
 	}
 	modelIsDuplicateTrackPlayRecord = func(ctx context.Context, record *model.TrackPlayRecord, window time.Duration) (bool, error) {
 		return false, nil
@@ -276,7 +276,7 @@ func TestHandleTrackPlaybackThresholdSkipsLastfmForFoobar2000ButStillPersistsRec
 }
 
 func TestHandleTrackPlaybackThresholdUpdatesAlbumTitleMetadata(t *testing.T) {
-	originalPush := lastfmPushTrackScrobble
+	originalPush := scrobbleDispatchScrobble
 	originalIsDup := modelIsDuplicateTrackPlayRecord
 	originalInsert := modelInsertTrackPlayRecord
 	originalBatchUpdate := modelBatchUpdateScrobbledStatus
@@ -287,7 +287,7 @@ func TestHandleTrackPlaybackThresholdUpdatesAlbumTitleMetadata(t *testing.T) {
 	originalGoSafe := telemetryGoOnlySafe
 	originalBroadcastRecentPlaysUpdated := websocketBroadcastRecentPlaysUpdated
 	t.Cleanup(func() {
-		lastfmPushTrackScrobble = originalPush
+		scrobbleDispatchScrobble = originalPush
 		modelIsDuplicateTrackPlayRecord = originalIsDup
 		modelInsertTrackPlayRecord = originalInsert
 		modelBatchUpdateScrobbledStatus = originalBatchUpdate
@@ -299,8 +299,8 @@ func TestHandleTrackPlaybackThresholdUpdatesAlbumTitleMetadata(t *testing.T) {
 		websocketBroadcastRecentPlaysUpdated = originalBroadcastRecentPlaysUpdated
 	})
 
-	lastfmPushTrackScrobble = func(ctx context.Context, req *lastfm.PushTrackScrobbleReq) (string, error) {
-		return "ok", nil
+	scrobbleDispatchScrobble = func(ctx context.Context, req scrobbleprovider.TrackPayload) error {
+		return nil
 	}
 	modelIsDuplicateTrackPlayRecord = func(ctx context.Context, record *model.TrackPlayRecord, window time.Duration) (bool, error) {
 		return false, nil
@@ -370,10 +370,10 @@ func TestHandleTrackPlaybackThresholdUpdatesAlbumTitleMetadata(t *testing.T) {
 func TestProbeAndSyncTrackFavoriteAppliesAppleMusicFavorite(t *testing.T) {
 	originalGetTrack := modelGetTrackByIdentity
 	originalGetTrackWithSubtitle := modelGetTrackByIdentityWithSubtitle
-	originalIsFavorite := lastfmIsFavorite
+	originalIsFavorite := scrobbleDispatchProbeFavs
 	originalAppleSet := appleMusicSetFavorite
 	originalModelAppleSet := modelSetAppleMusicFavorite
-	originalLastfmSet := lastfmSetFavorite
+	originalLastfmSet := scrobbleDispatchSetFavorites
 	originalModelLastSet := modelSetLastFmFavorite
 	originalGetApple := modelGetAppleMusicFavoriteByIdentity
 	originalGetLast := modelGetLastFmFavoriteByIdentity
@@ -381,10 +381,10 @@ func TestProbeAndSyncTrackFavoriteAppliesAppleMusicFavorite(t *testing.T) {
 	t.Cleanup(func() {
 		modelGetTrackByIdentity = originalGetTrack
 		modelGetTrackByIdentityWithSubtitle = originalGetTrackWithSubtitle
-		lastfmIsFavorite = originalIsFavorite
+		scrobbleDispatchProbeFavs = originalIsFavorite
 		appleMusicSetFavorite = originalAppleSet
 		modelSetAppleMusicFavorite = originalModelAppleSet
-		lastfmSetFavorite = originalLastfmSet
+		scrobbleDispatchSetFavorites = originalLastfmSet
 		modelSetLastFmFavorite = originalModelLastSet
 		modelGetAppleMusicFavoriteByIdentity = originalGetApple
 		modelGetLastFmFavoriteByIdentity = originalGetLast
@@ -418,8 +418,8 @@ func TestProbeAndSyncTrackFavoriteAppliesAppleMusicFavorite(t *testing.T) {
 			IsLastFmFav:     lastApplied,
 		}, nil
 	}
-	lastfmIsFavorite = func(ctx context.Context, artist, track string) (bool, error) {
-		return false, nil
+	scrobbleDispatchProbeFavs = func(ctx context.Context, req scrobbleprovider.TrackPayload) map[scrobbleprovider.ProviderName]scrobbleprovider.FavoriteProbeResult {
+		return map[scrobbleprovider.ProviderName]scrobbleprovider.FavoriteProbeResult{scrobbleprovider.ProviderLastFM: {Provider: scrobbleprovider.ProviderLastFM, Known: true, Favorited: false}}
 	}
 	appleCalls := 0
 	lastfmCalls := 0
@@ -432,10 +432,12 @@ func TestProbeAndSyncTrackFavoriteAppliesAppleMusicFavorite(t *testing.T) {
 		appleApplied = params.IsFavorite
 		return nil
 	}
-	lastfmSetFavorite = func(ctx context.Context, artist, track string, favorited bool) error {
+	scrobbleDispatchSetFavorites = func(ctx context.Context, req scrobbleprovider.TrackPayload, favorited bool) map[scrobbleprovider.ProviderName]scrobbleprovider.FavoriteOpResult {
 		lastfmCalls++
 		require.True(t, favorited)
-		return nil
+		return map[scrobbleprovider.ProviderName]scrobbleprovider.FavoriteOpResult{
+			scrobbleprovider.ProviderLastFM: {Provider: scrobbleprovider.ProviderLastFM, Attempted: true, Succeeded: true},
+		}
 	}
 	modelSetLastFmFavorite = func(params model.SetFavoriteParams) error {
 		lastApplied = params.IsFavorite
@@ -480,12 +482,12 @@ func TestProbeAndSyncTrackFavoriteAppliesAppleMusicFavorite(t *testing.T) {
 func TestProbeAndSyncTrackFavoriteSkipsUnsafeLookup(t *testing.T) {
 	originalGetTrack := modelGetTrackByIdentity
 	originalGetTrackWithSubtitle := modelGetTrackByIdentityWithSubtitle
-	originalIsFavorite := lastfmIsFavorite
+	originalIsFavorite := scrobbleDispatchProbeFavs
 	originalGetPending := modelGetPendingTrackFavoriteSnapshot
 	t.Cleanup(func() {
 		modelGetTrackByIdentity = originalGetTrack
 		modelGetTrackByIdentityWithSubtitle = originalGetTrackWithSubtitle
-		lastfmIsFavorite = originalIsFavorite
+		scrobbleDispatchProbeFavs = originalIsFavorite
 		modelGetPendingTrackFavoriteSnapshot = originalGetPending
 	})
 
@@ -497,8 +499,10 @@ func TestProbeAndSyncTrackFavoriteSkipsUnsafeLookup(t *testing.T) {
 	) (*model.Track, error) {
 		return nil, errors.New("should not be called")
 	}
-	lastfmIsFavorite = func(ctx context.Context, artist, track string) (bool, error) {
-		return false, errors.New("should not be called")
+	scrobbleDispatchProbeFavs = func(ctx context.Context, req scrobbleprovider.TrackPayload) map[scrobbleprovider.ProviderName]scrobbleprovider.FavoriteProbeResult {
+		return map[scrobbleprovider.ProviderName]scrobbleprovider.FavoriteProbeResult{
+			scrobbleprovider.ProviderLastFM: {Provider: scrobbleprovider.ProviderLastFM, Err: errors.New("should not be called")},
+		}
 	}
 	modelGetPendingTrackFavoriteSnapshot = func(ctx context.Context, identity model.TrackIdentity) (*model.TrackFavoritePendingSnapshot, error) {
 		return &model.TrackFavoritePendingSnapshot{}, nil
@@ -521,14 +525,14 @@ func TestProbeAndSyncTrackFavoriteSkipsUnsafeLookup(t *testing.T) {
 func TestProbeAndSyncTrackFavoriteReusesProjectionCacheWhenProbeUnchanged(t *testing.T) {
 	originalGetTrack := modelGetTrackByIdentity
 	originalGetTrackWithSubtitle := modelGetTrackByIdentityWithSubtitle
-	originalIsFavorite := lastfmIsFavorite
+	originalIsFavorite := scrobbleDispatchProbeFavs
 	originalGetPending := modelGetPendingTrackFavoriteSnapshot
 	originalVersion := favoriteProjectionVersion.Load()
 	favoriteProjectionVersion.Store(0)
 	t.Cleanup(func() {
 		modelGetTrackByIdentity = originalGetTrack
 		modelGetTrackByIdentityWithSubtitle = originalGetTrackWithSubtitle
-		lastfmIsFavorite = originalIsFavorite
+		scrobbleDispatchProbeFavs = originalIsFavorite
 		modelGetPendingTrackFavoriteSnapshot = originalGetPending
 		favoriteProjectionVersion.Store(originalVersion)
 	})
@@ -558,8 +562,8 @@ func TestProbeAndSyncTrackFavoriteReusesProjectionCacheWhenProbeUnchanged(t *tes
 			DiscNumber:    discNumber,
 		}, nil
 	}
-	lastfmIsFavorite = func(ctx context.Context, artist, track string) (bool, error) {
-		return false, nil
+	scrobbleDispatchProbeFavs = func(ctx context.Context, req scrobbleprovider.TrackPayload) map[scrobbleprovider.ProviderName]scrobbleprovider.FavoriteProbeResult {
+		return map[scrobbleprovider.ProviderName]scrobbleprovider.FavoriteProbeResult{scrobbleprovider.ProviderLastFM: {Provider: scrobbleprovider.ProviderLastFM, Known: true, Favorited: false}}
 	}
 	modelGetPendingTrackFavoriteSnapshot = func(ctx context.Context, identity model.TrackIdentity) (*model.TrackFavoritePendingSnapshot, error) {
 		pendingLookups++
@@ -596,14 +600,14 @@ func TestProbeAndSyncTrackFavoriteReusesProjectionCacheWhenProbeUnchanged(t *tes
 func TestProbeAndSyncTrackFavoriteInvalidatesProjectionCacheOnVersionChange(t *testing.T) {
 	originalGetTrack := modelGetTrackByIdentity
 	originalGetTrackWithSubtitle := modelGetTrackByIdentityWithSubtitle
-	originalIsFavorite := lastfmIsFavorite
+	originalIsFavorite := scrobbleDispatchProbeFavs
 	originalGetPending := modelGetPendingTrackFavoriteSnapshot
 	originalVersion := favoriteProjectionVersion.Load()
 	favoriteProjectionVersion.Store(0)
 	t.Cleanup(func() {
 		modelGetTrackByIdentity = originalGetTrack
 		modelGetTrackByIdentityWithSubtitle = originalGetTrackWithSubtitle
-		lastfmIsFavorite = originalIsFavorite
+		scrobbleDispatchProbeFavs = originalIsFavorite
 		modelGetPendingTrackFavoriteSnapshot = originalGetPending
 		favoriteProjectionVersion.Store(originalVersion)
 	})
@@ -633,8 +637,8 @@ func TestProbeAndSyncTrackFavoriteInvalidatesProjectionCacheOnVersionChange(t *t
 			DiscNumber:    discNumber,
 		}, nil
 	}
-	lastfmIsFavorite = func(ctx context.Context, artist, track string) (bool, error) {
-		return false, nil
+	scrobbleDispatchProbeFavs = func(ctx context.Context, req scrobbleprovider.TrackPayload) map[scrobbleprovider.ProviderName]scrobbleprovider.FavoriteProbeResult {
+		return map[scrobbleprovider.ProviderName]scrobbleprovider.FavoriteProbeResult{scrobbleprovider.ProviderLastFM: {Provider: scrobbleprovider.ProviderLastFM, Known: true, Favorited: false}}
 	}
 	modelGetPendingTrackFavoriteSnapshot = func(ctx context.Context, identity model.TrackIdentity) (*model.TrackFavoritePendingSnapshot, error) {
 		pendingLookups++
@@ -671,7 +675,7 @@ func TestProbeAndSyncTrackFavoriteInvalidatesProjectionCacheOnVersionChange(t *t
 func TestProbeAndSyncTrackFavoriteUsesLastfmHotCacheAndBackoff(t *testing.T) {
 	originalGetTrack := modelGetTrackByIdentity
 	originalGetTrackWithSubtitle := modelGetTrackByIdentityWithSubtitle
-	originalIsFavorite := lastfmIsFavorite
+	originalIsFavorite := scrobbleDispatchProbeFavs
 	originalGetPending := modelGetPendingTrackFavoriteSnapshot
 	originalNow := timeNow
 	originalVersion := favoriteProjectionVersion.Load()
@@ -681,7 +685,7 @@ func TestProbeAndSyncTrackFavoriteUsesLastfmHotCacheAndBackoff(t *testing.T) {
 	t.Cleanup(func() {
 		modelGetTrackByIdentity = originalGetTrack
 		modelGetTrackByIdentityWithSubtitle = originalGetTrackWithSubtitle
-		lastfmIsFavorite = originalIsFavorite
+		scrobbleDispatchProbeFavs = originalIsFavorite
 		modelGetPendingTrackFavoriteSnapshot = originalGetPending
 		timeNow = originalNow
 		favoriteProjectionVersion.Store(originalVersion)
@@ -713,9 +717,9 @@ func TestProbeAndSyncTrackFavoriteUsesLastfmHotCacheAndBackoff(t *testing.T) {
 	}
 
 	lastfmCalls := 0
-	lastfmIsFavorite = func(ctx context.Context, artist, track string) (bool, error) {
+	scrobbleDispatchProbeFavs = func(ctx context.Context, req scrobbleprovider.TrackPayload) map[scrobbleprovider.ProviderName]scrobbleprovider.FavoriteProbeResult {
 		lastfmCalls++
-		return false, nil
+		return map[scrobbleprovider.ProviderName]scrobbleprovider.FavoriteProbeResult{scrobbleprovider.ProviderLastFM: {Provider: scrobbleprovider.ProviderLastFM, Known: true, Favorited: false}}
 	}
 
 	service := NewTrackService().(*TrackServiceImpl)
@@ -757,7 +761,7 @@ func TestProbeAndSyncTrackFavoriteUsesLastfmHotCacheAndBackoff(t *testing.T) {
 func TestProbeAndSyncTrackFavoriteInvalidatesLastfmHotCacheOnVersionChange(t *testing.T) {
 	originalGetTrack := modelGetTrackByIdentity
 	originalGetTrackWithSubtitle := modelGetTrackByIdentityWithSubtitle
-	originalIsFavorite := lastfmIsFavorite
+	originalIsFavorite := scrobbleDispatchProbeFavs
 	originalGetPending := modelGetPendingTrackFavoriteSnapshot
 	originalNow := timeNow
 	originalVersion := favoriteProjectionVersion.Load()
@@ -767,7 +771,7 @@ func TestProbeAndSyncTrackFavoriteInvalidatesLastfmHotCacheOnVersionChange(t *te
 	t.Cleanup(func() {
 		modelGetTrackByIdentity = originalGetTrack
 		modelGetTrackByIdentityWithSubtitle = originalGetTrackWithSubtitle
-		lastfmIsFavorite = originalIsFavorite
+		scrobbleDispatchProbeFavs = originalIsFavorite
 		modelGetPendingTrackFavoriteSnapshot = originalGetPending
 		timeNow = originalNow
 		favoriteProjectionVersion.Store(originalVersion)
@@ -799,9 +803,9 @@ func TestProbeAndSyncTrackFavoriteInvalidatesLastfmHotCacheOnVersionChange(t *te
 	}
 
 	lastfmCalls := 0
-	lastfmIsFavorite = func(ctx context.Context, artist, track string) (bool, error) {
+	scrobbleDispatchProbeFavs = func(ctx context.Context, req scrobbleprovider.TrackPayload) map[scrobbleprovider.ProviderName]scrobbleprovider.FavoriteProbeResult {
 		lastfmCalls++
-		return false, nil
+		return map[scrobbleprovider.ProviderName]scrobbleprovider.FavoriteProbeResult{scrobbleprovider.ProviderLastFM: {Provider: scrobbleprovider.ProviderLastFM, Known: true, Favorited: false}}
 	}
 
 	service := NewTrackService().(*TrackServiceImpl)
@@ -865,7 +869,7 @@ func TestBuildAppleMusicPlaybackEventInput(t *testing.T) {
 		IsAppleMusicFav: &fav,
 	})
 
-	require.Equal(t, "Another Brick in the Wall, Part 2", eventInput.Track)
+	require.Equal(t, "Another Brick In the Wall, Pt. 2", eventInput.Track)
 	require.Equal(t, "万能青年旅店", eventInput.Artist)
 	require.Equal(t, "万能青年旅店", eventInput.AlbumArtist)
 	require.Equal(t, "Omnipotent Youth", eventInput.Album)
@@ -885,7 +889,7 @@ func TestBuildAppleMusicPlaybackEventInput(t *testing.T) {
 }
 
 func TestIngestAppleMusicPlaybackBatch(t *testing.T) {
-	originalPush := lastfmPushTrackScrobble
+	originalPush := scrobbleDispatchScrobble
 	originalIsDup := modelIsDuplicateTrackPlayRecord
 	originalInsert := modelInsertTrackPlayRecord
 	originalBatchUpdate := modelBatchUpdateScrobbledStatus
@@ -894,7 +898,7 @@ func TestIngestAppleMusicPlaybackBatch(t *testing.T) {
 	originalGoSafe := telemetryGoOnlySafe
 	originalBroadcast := websocketBroadcastRecentPlaysUpdated
 	t.Cleanup(func() {
-		lastfmPushTrackScrobble = originalPush
+		scrobbleDispatchScrobble = originalPush
 		modelIsDuplicateTrackPlayRecord = originalIsDup
 		modelInsertTrackPlayRecord = originalInsert
 		modelBatchUpdateScrobbledStatus = originalBatchUpdate
@@ -906,10 +910,10 @@ func TestIngestAppleMusicPlaybackBatch(t *testing.T) {
 
 	var pushedTimestamps []int64
 	var pushedTracks []string
-	lastfmPushTrackScrobble = func(ctx context.Context, req *lastfm.PushTrackScrobbleReq) (string, error) {
-		pushedTimestamps = append(pushedTimestamps, req.Timestamp)
+	scrobbleDispatchScrobble = func(ctx context.Context, req scrobbleprovider.TrackPayload) error {
+		pushedTimestamps = append(pushedTimestamps, req.PlayedAt.Unix())
 		pushedTracks = append(pushedTracks, req.Track)
-		return "ok", nil
+		return nil
 	}
 
 	insertedCount := 0
@@ -1004,7 +1008,7 @@ func TestParseAppleMusicAlbumMetadataNormalizesFullwidthAndSimplified(t *testing
 }
 
 func TestHandleTrackPlaybackThresholdPrefersStoredNormalizedGenre(t *testing.T) {
-	originalPush := lastfmPushTrackScrobble
+	originalPush := scrobbleDispatchScrobble
 	originalIsDup := modelIsDuplicateTrackPlayRecord
 	originalInsert := modelInsertTrackPlayRecord
 	originalBatchUpdate := modelBatchUpdateScrobbledStatus
@@ -1015,7 +1019,7 @@ func TestHandleTrackPlaybackThresholdPrefersStoredNormalizedGenre(t *testing.T) 
 	originalGoSafe := telemetryGoOnlySafe
 	originalBroadcast := websocketBroadcastRecentPlaysUpdated
 	t.Cleanup(func() {
-		lastfmPushTrackScrobble = originalPush
+		scrobbleDispatchScrobble = originalPush
 		modelIsDuplicateTrackPlayRecord = originalIsDup
 		modelInsertTrackPlayRecord = originalInsert
 		modelBatchUpdateScrobbledStatus = originalBatchUpdate
@@ -1027,8 +1031,8 @@ func TestHandleTrackPlaybackThresholdPrefersStoredNormalizedGenre(t *testing.T) 
 		websocketBroadcastRecentPlaysUpdated = originalBroadcast
 	})
 
-	lastfmPushTrackScrobble = func(ctx context.Context, req *lastfm.PushTrackScrobbleReq) (string, error) {
-		return "ok", nil
+	scrobbleDispatchScrobble = func(ctx context.Context, req scrobbleprovider.TrackPayload) error {
+		return nil
 	}
 	modelIsDuplicateTrackPlayRecord = func(ctx context.Context, record *model.TrackPlayRecord, window time.Duration) (bool, error) {
 		return false, nil
@@ -1091,7 +1095,7 @@ func TestHandleTrackPlaybackThresholdPrefersStoredNormalizedGenre(t *testing.T) 
 }
 
 func TestHandleTrackPlaybackThresholdPersistsRecordWhenLastfmFails(t *testing.T) {
-	originalPush := lastfmPushTrackScrobble
+	originalPush := scrobbleDispatchScrobble
 	originalIsDup := modelIsDuplicateTrackPlayRecord
 	originalInsert := modelInsertTrackPlayRecord
 	originalBatchUpdate := modelBatchUpdateScrobbledStatus
@@ -1100,7 +1104,7 @@ func TestHandleTrackPlaybackThresholdPersistsRecordWhenLastfmFails(t *testing.T)
 	originalGoSafe := telemetryGoOnlySafe
 	originalBroadcast := websocketBroadcastRecentPlaysUpdated
 	t.Cleanup(func() {
-		lastfmPushTrackScrobble = originalPush
+		scrobbleDispatchScrobble = originalPush
 		modelIsDuplicateTrackPlayRecord = originalIsDup
 		modelInsertTrackPlayRecord = originalInsert
 		modelBatchUpdateScrobbledStatus = originalBatchUpdate
@@ -1110,8 +1114,8 @@ func TestHandleTrackPlaybackThresholdPersistsRecordWhenLastfmFails(t *testing.T)
 		websocketBroadcastRecentPlaysUpdated = originalBroadcast
 	})
 
-	lastfmPushTrackScrobble = func(ctx context.Context, req *lastfm.PushTrackScrobbleReq) (string, error) {
-		return "", errors.New("lastfm timeout")
+	scrobbleDispatchScrobble = func(ctx context.Context, req scrobbleprovider.TrackPayload) error {
+		return errors.New("lastfm timeout")
 	}
 	modelIsDuplicateTrackPlayRecord = func(ctx context.Context, record *model.TrackPlayRecord, window time.Duration) (bool, error) {
 		return false, nil
@@ -1162,7 +1166,7 @@ func TestHandleTrackPlaybackThresholdPersistsRecordWhenLastfmFails(t *testing.T)
 }
 
 func TestHandleTrackPlaybackThresholdRetriesInsertOnTransientError(t *testing.T) {
-	originalPush := lastfmPushTrackScrobble
+	originalPush := scrobbleDispatchScrobble
 	originalIsDup := modelIsDuplicateTrackPlayRecord
 	originalInsert := modelInsertTrackPlayRecord
 	originalBatchUpdate := modelBatchUpdateScrobbledStatus
@@ -1172,7 +1176,7 @@ func TestHandleTrackPlaybackThresholdRetriesInsertOnTransientError(t *testing.T)
 	originalBroadcast := websocketBroadcastRecentPlaysUpdated
 	originalDelays := playbackInsertRetryDelays
 	t.Cleanup(func() {
-		lastfmPushTrackScrobble = originalPush
+		scrobbleDispatchScrobble = originalPush
 		modelIsDuplicateTrackPlayRecord = originalIsDup
 		modelInsertTrackPlayRecord = originalInsert
 		modelBatchUpdateScrobbledStatus = originalBatchUpdate
@@ -1208,8 +1212,8 @@ func TestHandleTrackPlaybackThresholdRetriesInsertOnTransientError(t *testing.T)
 		fn(ctx)
 	}
 	websocketBroadcastRecentPlaysUpdated = func(ctx context.Context) {}
-	lastfmPushTrackScrobble = func(ctx context.Context, req *lastfm.PushTrackScrobbleReq) (string, error) {
-		return "ok", nil
+	scrobbleDispatchScrobble = func(ctx context.Context, req scrobbleprovider.TrackPayload) error {
+		return nil
 	}
 	batchUpdated := false
 	modelBatchUpdateScrobbledStatus = func(ctx context.Context, ids []int64, scrobbled bool) error {
@@ -1238,4 +1242,10 @@ func TestNormalizeAppleMusicAlbumArtistNormalizesCompilationAliases(t *testing.T
 	require.Equal(t, common.CompilationAlbumArtist, NormalizeAppleMusicAlbumArtist("群星", "Low Roar"))
 	require.Equal(t, common.CompilationAlbumArtist, NormalizeAppleMusicAlbumArtist("various artists", "SILENT POETS"))
 	require.Equal(t, "Low Roar", NormalizeAppleMusicAlbumArtist("", "Low Roar"))
+}
+
+func TestNormalizeAppleMusicAlbumArtistCustomFit(t *testing.T) {
+	require.Equal(t, "David Gilmour", NormalizeAppleMusicAlbumArtist("David Gilmour & Romany Gilmour", "Other Artist"))
+	require.Equal(t, "David Gilmour", NormalizeAppleMusicAlbumArtist("", "David Gilmour & Romany Gilmour"))
+	require.Equal(t, "David Gilmour", NormalizeAppleMusicAlbumArtist("", "David Gilmour with Romany Gilmour"))
 }

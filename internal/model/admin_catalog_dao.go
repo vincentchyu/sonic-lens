@@ -1,0 +1,516 @@
+package model
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"gorm.io/gorm"
+)
+
+// parsePositiveID 将纯数字关键字解析为正整数 ID，用于在列表搜索中精准命中主键或外键。
+func parsePositiveID(raw string) (int64, bool) {
+	v, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if err != nil || v <= 0 {
+		return 0, false
+	}
+	return v, true
+}
+
+// resolveSortExpr 基于严格白名单映射构造 ORDER BY 表达式，杜绝 SQL 注入。
+func resolveSortExpr(allowed map[string]string, sortBy, sortOrder, defaultExpr string) string {
+	col, ok := allowed[strings.TrimSpace(sortBy)]
+	if !ok {
+		return defaultExpr
+	}
+	dir := "DESC"
+	if strings.EqualFold(strings.TrimSpace(sortOrder), "asc") {
+		dir = "ASC"
+	}
+	return col + " " + dir + ", id DESC"
+}
+
+func normalizeAdminPage(limit, offset int) (int, int) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	return limit, offset
+}
+
+// AdminAlbumFilter 定义专辑管理列表筛选条件。
+type AdminAlbumFilter struct {
+	Keyword      string
+	SyncStatus   *int
+	ReleaseType  string
+	Genre        string
+	MissingCover bool
+	MissingGenre bool
+	SortBy       string
+	SortOrder    string
+	Limit        int
+	Offset       int
+}
+
+var albumSortWhitelist = map[string]string{
+	"id":           "id",
+	"name":         "name",
+	"artist":       "artist",
+	"release_date": "release_date",
+	"play_count":   "play_count",
+	"sync_status":  "sync_status",
+	"updated_at":   "updated_at",
+	"created_at":   "created_at",
+}
+
+// AdminListAlbums 分页多维查询专辑列表。
+func AdminListAlbums(ctx context.Context, filter AdminAlbumFilter) ([]*Album, int64, error) {
+	limit, offset := normalizeAdminPage(filter.Limit, filter.Offset)
+	q := GetDB().WithContext(ctx).Model(&Album{})
+	if kw := strings.TrimSpace(filter.Keyword); kw != "" {
+		like := "%" + kw + "%"
+		if idVal, ok := parsePositiveID(kw); ok {
+			q = q.Where("id = ? OR name LIKE ? OR artist LIKE ? OR name_subtitle LIKE ? OR genre LIKE ?", idVal, like, like, like, like)
+		} else {
+			q = q.Where("name LIKE ? OR artist LIKE ? OR name_subtitle LIKE ? OR genre LIKE ?", like, like, like, like)
+		}
+	}
+	if filter.SyncStatus != nil {
+		q = q.Where("sync_status = ?", *filter.SyncStatus)
+	}
+	if rt := strings.TrimSpace(filter.ReleaseType); rt != "" {
+		q = q.Where("release_type = ?", rt)
+	}
+	if g := strings.TrimSpace(filter.Genre); g != "" {
+		q = q.Where("genre = ?", g)
+	}
+	if filter.MissingCover {
+		q = q.Where("(cover_art_url = '' OR cover_art_url IS NULL) AND (cover_art_object_key = '' OR cover_art_object_key IS NULL)")
+	}
+	if filter.MissingGenre {
+		q = q.Where("genre = '' OR genre IS NULL")
+	}
+
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, fmt.Errorf("统计专辑数量失败: %w", err)
+	}
+	orderExpr := resolveSortExpr(albumSortWhitelist, filter.SortBy, filter.SortOrder, "play_count DESC, id DESC")
+	rows := make([]*Album, 0)
+	if err := q.Order(orderExpr).Limit(limit).Offset(offset).Find(&rows).Error; err != nil {
+		return nil, 0, fmt.Errorf("查询专辑列表失败: %w", err)
+	}
+	return rows, total, nil
+}
+
+// AdminCreateAlbum 手工新建专辑记录并自动写入变更日志（由 AfterCreate Hook 触发）。
+func AdminCreateAlbum(ctx context.Context, album *Album) error {
+	if album == nil {
+		return errors.New("album is nil")
+	}
+	return GetDB().WithContext(ctx).Create(album).Error
+}
+
+// isUnlockingAlbum 判断本次更新请求是否显式将 sync_status 从 4 解锁为非 4。
+func isUnlockingAlbum(fields map[string]any) bool {
+	raw, ok := fields["sync_status"]
+	if !ok {
+		return false
+	}
+	switch v := raw.(type) {
+	case int:
+		return v != 4
+	case int64:
+		return v != 4
+	case float64:
+		return int(v) != 4
+	default:
+		return false
+	}
+}
+
+// AdminUpdateAlbumFields 按受控字段 map 更新专辑并触发 LibraryChangeLog。
+func AdminUpdateAlbumFields(ctx context.Context, id int64, fields map[string]any) (*Album, error) {
+	if id <= 0 || len(fields) == 0 {
+		return nil, errors.New("无效的专辑 ID 或空更新字段")
+	}
+	var updated Album
+	err := InTx(ctx, func(tx *gorm.DB) error {
+		if err := tx.First(&updated, id).Error; err != nil {
+			return err
+		}
+		if updated.SyncStatus == 4 && !isUnlockingAlbum(fields) {
+			return errors.New("专辑已锁定 (sync_status=4)，请先解锁后再修改")
+		}
+		if err := tx.Model(&updated).Updates(fields).Error; err != nil {
+			return err
+		}
+		return tx.First(&updated, id).Error
+	})
+	if err != nil {
+		return nil, fmt.Errorf("更新专辑 %d 失败: %w", id, err)
+	}
+	return &updated, nil
+}
+
+// AdminTrackFilter 定义曲目管理列表筛选条件。
+type AdminTrackFilter struct {
+	Keyword      string
+	Source       string
+	Genre        string
+	OrphanOnly   bool
+	MissingGenre bool
+	FavoriteOnly bool
+	AlbumID      int64
+	SortBy       string
+	SortOrder    string
+	Limit        int
+	Offset       int
+}
+
+var trackSortWhitelist = map[string]string{
+	"id":           "id",
+	"track":        "track",
+	"artist":       "artist",
+	"album":        "album",
+	"play_count":   "play_count",
+	"track_number": "track_number",
+	"disc_number":  "disc_number",
+	"duration":     "duration",
+	"created_at":   "created_at",
+	"updated_at":   "updated_at",
+}
+
+// AdminListTracks 分页多维查询曲目列表。
+func AdminListTracks(ctx context.Context, filter AdminTrackFilter) ([]*Track, int64, error) {
+	limit, offset := normalizeAdminPage(filter.Limit, filter.Offset)
+	q := GetDB().WithContext(ctx).Model(&Track{})
+	if kw := strings.TrimSpace(filter.Keyword); kw != "" {
+		like := "%" + kw + "%"
+		if idVal, ok := parsePositiveID(kw); ok {
+			q = q.Where("id = ? OR track LIKE ? OR artist LIKE ? OR album LIKE ? OR album_subtitle LIKE ? OR genre LIKE ?", idVal, like, like, like, like, like)
+		} else {
+			q = q.Where("track LIKE ? OR artist LIKE ? OR album LIKE ? OR album_subtitle LIKE ? OR genre LIKE ?", like, like, like, like, like)
+		}
+	}
+	if src := strings.TrimSpace(filter.Source); src != "" {
+		q = q.Where("source = ?", src)
+	}
+	if g := strings.TrimSpace(filter.Genre); g != "" {
+		q = q.Where("genre = ?", g)
+	}
+	if filter.MissingGenre {
+		q = q.Where("genre = '' OR genre IS NULL")
+	}
+	if filter.FavoriteOnly {
+		q = q.Where("is_apple_music_fav = 1 OR is_last_fm_fav = 1 OR is_listenbrainz_fav = 1")
+	}
+	if filter.OrphanOnly {
+		q = q.Where("NOT EXISTS (SELECT 1 FROM track_album ta WHERE ta.track_id = track.id)")
+	}
+	if filter.AlbumID > 0 {
+		q = q.Where("EXISTS (SELECT 1 FROM track_album ta WHERE ta.track_id = track.id AND ta.album_id = ?)", filter.AlbumID)
+	}
+
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, 0, fmt.Errorf("统计曲目数量失败: %w", err)
+	}
+	orderExpr := resolveSortExpr(trackSortWhitelist, filter.SortBy, filter.SortOrder, "play_count DESC, id DESC")
+	rows := make([]*Track, 0)
+	if err := q.Order(orderExpr).Limit(limit).Offset(offset).Find(&rows).Error; err != nil {
+		return nil, 0, fmt.Errorf("查询曲目列表失败: %w", err)
+	}
+	return rows, total, nil
+}
+
+// AdminGetTrackByID 根据主键读取曲目。
+func AdminGetTrackByID(ctx context.Context, id int64) (*Track, error) {
+	var row Track
+	if err := GetDB().WithContext(ctx).First(&row, id).Error; err != nil {
+		return nil, err
+	}
+	return &row, nil
+}
+
+// AdminCreateTrack 手工新建曲目记录。
+func AdminCreateTrack(ctx context.Context, track *Track) error {
+	if track == nil {
+		return errors.New("track is nil")
+	}
+	if track.DiscNumber <= 0 {
+		track.DiscNumber = 1
+	}
+	return GetDB().WithContext(ctx).Create(track).Error
+}
+
+// AdminUpdateTrackFields 按受控字段更新曲目。
+func AdminUpdateTrackFields(ctx context.Context, id int64, fields map[string]any) (*Track, error) {
+	if id <= 0 || len(fields) == 0 {
+		return nil, errors.New("无效的曲目 ID 或空更新字段")
+	}
+	var updated Track
+	err := InTx(ctx, func(tx *gorm.DB) error {
+		if err := tx.First(&updated, id).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&updated).Updates(fields).Error; err != nil {
+			return err
+		}
+		return tx.First(&updated, id).Error
+	})
+	if err != nil {
+		return nil, fmt.Errorf("更新曲目 %d 失败: %w", id, err)
+	}
+	return &updated, nil
+}
+
+// AdminBatchUpdateTracks 批量更新曲目受控字段（如统一流派/来源）。
+func AdminBatchUpdateTracks(ctx context.Context, ids []int64, fields map[string]any) (int64, error) {
+	if len(ids) == 0 || len(fields) == 0 {
+		return 0, errors.New("ids 与更新字段不能为空")
+	}
+	res := GetDB().WithContext(ctx).Model(&Track{}).Where("id IN ?", ids).Updates(fields)
+	if res.Error != nil {
+		return 0, fmt.Errorf("批量更新曲目失败: %w", res.Error)
+	}
+	return res.RowsAffected, nil
+}
+
+// AdminTrackAlbumRow 附带专辑与曲目展示名称的关联行。
+type AdminTrackAlbumRow struct {
+	ID                     int64  `gorm:"column:id" json:"id"`
+	TrackID                int64  `gorm:"column:track_id" json:"track_id"`
+	AlbumID                int64  `gorm:"column:album_id" json:"album_id"`
+	DiscNumber             int8   `gorm:"column:disc_number" json:"disc_number"`
+	TrackNumber            int8   `gorm:"column:track_number" json:"track_number"`
+	Track                  string `gorm:"column:track" json:"track"`
+	MusicBrainzRecordingID string `gorm:"column:mb_recording_id" json:"mb_recording_id"`
+	TrackTitle             string `gorm:"column:track_title" json:"track_title"`
+	TrackArtist            string `gorm:"column:track_artist" json:"track_artist"`
+	AlbumName              string `gorm:"column:album_name" json:"album_name"`
+	AlbumArtist            string `gorm:"column:album_artist" json:"album_artist"`
+	CreatedAt              string `gorm:"column:created_at" json:"created_at"`
+	UpdatedAt              string `gorm:"column:updated_at" json:"updated_at"`
+}
+
+var trackAlbumSortWhitelist = map[string]string{
+	"id":         "ta.id",
+	"album_id":   "ta.album_id",
+	"track_id":   "ta.track_id",
+	"created_at": "ta.created_at",
+	"updated_at": "ta.updated_at",
+}
+
+// AdminListTrackAlbums 按 album_id / track_id / keyword 联表分页检索曲目专辑关联。
+func AdminListTrackAlbums(ctx context.Context, albumID, trackID int64, keyword string, limit, offset int, sortBy ...string) ([]AdminTrackAlbumRow, int64, error) {
+	limit, offset = normalizeAdminPage(limit, offset)
+	base := GetDB().WithContext(ctx).Table("track_album ta").
+		Joins("LEFT JOIN track t ON t.id = ta.track_id").
+		Joins("LEFT JOIN album a ON a.id = ta.album_id")
+	if albumID > 0 {
+		base = base.Where("ta.album_id = ?", albumID)
+	}
+	if trackID > 0 {
+		base = base.Where("ta.track_id = ?", trackID)
+	}
+	if kw := strings.TrimSpace(keyword); kw != "" {
+		like := "%" + kw + "%"
+		if idVal, ok := parsePositiveID(kw); ok {
+			base = base.Where("ta.id = ? OR ta.album_id = ? OR ta.track_id = ? OR ta.track LIKE ? OR t.track LIKE ? OR t.artist LIKE ? OR a.name LIKE ?", idVal, idVal, idVal, like, like, like, like)
+		} else {
+			base = base.Where("ta.track LIKE ? OR t.track LIKE ? OR t.artist LIKE ? OR a.name LIKE ?", like, like, like, like)
+		}
+	}
+	var total int64
+	if err := base.Count(&total).Error; err != nil {
+		return nil, 0, fmt.Errorf("统计曲目专辑关联失败: %w", err)
+	}
+	orderExpr := "ta.album_id DESC, ta.disc_number ASC, ta.track_number ASC, ta.id ASC"
+	if len(sortBy) > 0 {
+		sb := strings.TrimSpace(sortBy[0])
+		so := "DESC"
+		if len(sortBy) > 1 && strings.EqualFold(strings.TrimSpace(sortBy[1]), "asc") {
+			so = "ASC"
+		}
+		if col, ok := trackAlbumSortWhitelist[sb]; ok {
+			orderExpr = col + " " + so + ", ta.id DESC"
+		}
+	}
+	rows := make([]AdminTrackAlbumRow, 0)
+	err := base.Select(`
+		ta.id, ta.track_id, ta.album_id, ta.disc_number, ta.track_number,
+		ta.track, ta.mb_recording_id,
+		COALESCE(t.track, '') AS track_title,
+		COALESCE(t.artist, '') AS track_artist,
+		COALESCE(a.name, '') AS album_name,
+		COALESCE(a.artist, '') AS album_artist,
+		ta.created_at, ta.updated_at
+	`).Order(orderExpr).
+		Limit(limit).Offset(offset).Scan(&rows).Error
+	if err != nil {
+		return nil, 0, fmt.Errorf("查询曲目专辑关联列表失败: %w", err)
+	}
+	return rows, total, nil
+}
+
+// AdminCreateTrackAlbum 新建曲目专辑关联。
+func AdminCreateTrackAlbum(ctx context.Context, link *TrackAlbum) error {
+	if link == nil || link.TrackID <= 0 || link.AlbumID <= 0 {
+		return errors.New("track_id 与 album_id 必须为正整数")
+	}
+	if link.DiscNumber <= 0 {
+		link.DiscNumber = 1
+	}
+	return InTx(ctx, func(tx *gorm.DB) error {
+		if err := tx.Create(link).Error; err != nil {
+			return err
+		}
+		return appendLibraryChangeTx(tx, LibraryEntityAlbum, link.AlbumID, LibraryOpUpsert)
+	})
+}
+
+// AdminUpdateTrackAlbum 更新曲目专辑关联位置或冗余字段。
+func AdminUpdateTrackAlbum(ctx context.Context, id int64, fields map[string]any) (*TrackAlbum, error) {
+	if id <= 0 || len(fields) == 0 {
+		return nil, errors.New("无效的关联 ID 或空更新字段")
+	}
+	var updated TrackAlbum
+	err := InTx(ctx, func(tx *gorm.DB) error {
+		if err := tx.First(&updated, id).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&updated).Updates(fields).Error; err != nil {
+			return err
+		}
+		if err := tx.First(&updated, id).Error; err != nil {
+			return err
+		}
+		return appendLibraryChangeTx(tx, LibraryEntityAlbum, updated.AlbumID, LibraryOpUpsert)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("更新曲目专辑关联 %d 失败: %w", id, err)
+	}
+	return &updated, nil
+}
+
+// AdminDeleteTrackAlbumByID 解除单条曲目专辑关联（Tier 2 关系表允许解绑）。
+func AdminDeleteTrackAlbumByID(ctx context.Context, id int64) error {
+	return InTx(ctx, func(tx *gorm.DB) error {
+		var link TrackAlbum
+		if err := tx.First(&link, id).Error; err != nil {
+			return err
+		}
+		if err := tx.Delete(&link).Error; err != nil {
+			return err
+		}
+		return appendLibraryChangeTx(tx, LibraryEntityAlbum, link.AlbumID, LibraryOpUpsert)
+	})
+}
+
+// GenreMergeReport 描述流派安全合并结果。
+type GenreMergeReport struct {
+	SourceID           int64  `json:"source_id"`
+	TargetID           int64  `json:"target_id"`
+	SourceName         string `json:"source_name"`
+	TargetName         string `json:"target_name"`
+	AlbumsUpdated      int64  `json:"albums_updated"`
+	TracksUpdated      int64  `json:"tracks_updated"`
+	PlayRecordsUpdated int64  `json:"play_records_updated"`
+}
+
+// MergeGenres 在不物理 DELETE 源流派的前提下，将冗余流派引用合并至标准流派并归零源流派播放数。
+func MergeGenres(ctx context.Context, sourceID, targetID int64) (*GenreMergeReport, error) {
+	if sourceID <= 0 || targetID <= 0 || sourceID == targetID {
+		return nil, errors.New("source_id 与 target_id 必须为不同的正整数")
+	}
+	var report *GenreMergeReport
+	err := InTx(ctx, func(tx *gorm.DB) error {
+		var src, dst Genre
+		if err := tx.First(&src, sourceID).Error; err != nil {
+			return fmt.Errorf("查询源流派失败: %w", err)
+		}
+		if err := tx.First(&dst, targetID).Error; err != nil {
+			return fmt.Errorf("查询目标流派失败: %w", err)
+		}
+		report = &GenreMergeReport{
+			SourceID:   sourceID,
+			TargetID:   targetID,
+			SourceName: src.Name,
+			TargetName: dst.Name,
+		}
+		dstCanonical := cmp.Or(strings.TrimSpace(dst.Name), src.Name)
+		resA := tx.Model(&Album{}).Where("genre = ?", src.Name).Update("genre", dstCanonical)
+		if resA.Error != nil {
+			return resA.Error
+		}
+		report.AlbumsUpdated = resA.RowsAffected
+
+		resT := tx.Model(&Track{}).Where("genre = ?", src.Name).Update("genre", dstCanonical)
+		if resT.Error != nil {
+			return resT.Error
+		}
+		report.TracksUpdated = resT.RowsAffected
+
+		resP := tx.Model(&TrackPlayRecord{}).Where("genre = ?", src.Name).Update("genre", dstCanonical)
+		if resP.Error != nil {
+			return resP.Error
+		}
+		report.PlayRecordsUpdated = resP.RowsAffected
+
+		if err := tx.Model(&Genre{}).Where("id = ?", sourceID).Update("play_count", 0).Error; err != nil {
+			return err
+		}
+		return tx.Model(&Genre{}).Where("id = ?", targetID).Update("play_count", dst.PlayCount+src.PlayCount).Error
+	})
+	if err != nil {
+		return nil, fmt.Errorf("合并流派失败: %w", err)
+	}
+	return report, nil
+}
+
+// AdminCreateArtistProfile 新建艺术家资料。
+func AdminCreateArtistProfile(ctx context.Context, p *ArtistProfile) error {
+	if p == nil || strings.TrimSpace(p.ArtistName) == "" {
+		return errors.New("artist_name 不能为空")
+	}
+	p.ArtistName = strings.TrimSpace(p.ArtistName)
+	if strings.TrimSpace(p.NormalizedArtistKey) == "" {
+		p.NormalizedArtistKey = NormalizeArtistProfileKey(p.ArtistName)
+	}
+	return GetDB().WithContext(ctx).Create(p).Error
+}
+
+// AdminUpdateArtistProfile 更新艺术家资料。
+func AdminUpdateArtistProfile(ctx context.Context, id int64, fields map[string]any) (*ArtistProfile, error) {
+	if id <= 0 || len(fields) == 0 {
+		return nil, errors.New("无效的艺术家资料 ID 或空更新字段")
+	}
+	var updated ArtistProfile
+	err := InTx(ctx, func(tx *gorm.DB) error {
+		if err := tx.First(&updated, id).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&updated).Updates(fields).Error; err != nil {
+			return err
+		}
+		return tx.First(&updated, id).Error
+	})
+	if err != nil {
+		return nil, fmt.Errorf("更新艺术家资料 %d 失败: %w", id, err)
+	}
+	return &updated, nil
+}
+
+// AdminDeleteArtistProfile 删除艺术家资料（Tier 2 资料表）。
+func AdminDeleteArtistProfile(ctx context.Context, id int64) error {
+	return GetDB().WithContext(ctx).Delete(&ArtistProfile{}, id).Error
+}

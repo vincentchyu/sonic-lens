@@ -610,13 +610,16 @@ func ProcessTrackPlayRecord(ctx context.Context, recordID int64, metadata TrackM
 			if err != nil {
 				return err
 			}
-			// 检查流水的情况 有没有条件 对track 更新？
-
-			applied, err := applyTrackPlayMutationTx(
-				tx, buildIncrementTrackPlayCountParamsFromRecord(ctx, record, metadata),
-			)
-			if err != nil {
-				return err
+			// 若流水已入库，或此前已完成曲目归因（仅缺专辑绑定），禁止重复调用 applyTrackPlayMutationTx 累加 track.play_count。
+			var mutation trackPlayMutationResult
+			if !record.LibraryApplied && record.ResolvedTrackID == 0 {
+				var mutErr error
+				mutation, mutErr = applyTrackPlayMutationTx(
+					tx, buildIncrementTrackPlayCountParamsFromRecord(ctx, record, metadata),
+				)
+				if mutErr != nil {
+					return mutErr
+				}
 			}
 			// 更新PlayRecord
 			resolvedTrack, status, confidence, err := resolveTrackForPlayRecord(
@@ -626,7 +629,7 @@ func ProcessTrackPlayRecord(ctx context.Context, recordID int64, metadata TrackM
 				return err
 			}
 
-			fields := map[string]interface{}{
+			fields := map[string]any{
 				"resolution_status":     status,
 				"resolution_confidence": confidence,
 			}
@@ -635,19 +638,22 @@ func ProcessTrackPlayRecord(ctx context.Context, recordID int64, metadata TrackM
 				if err := ResolvePendingTrackFavoriteEventsByTrackTx(tx, resolvedTrack, confidence); err != nil {
 					return err
 				}
-				albumID := getAlbumIDByTrackInfoTx(
-					tx,
-					resolvedTrack.Artist,
-					resolvedTrack.Album,
-					resolvedTrack.AlbumSubtitle,
-					resolvedTrack.Track,
-					resolvedTrack.TrackNumber,
-					resolvedTrack.DiscNumber,
-				)
+				albumID := mutation.AlbumID
+				if albumID <= 0 {
+					albumID = getAlbumIDByTrackInfoTx(
+						tx,
+						resolvedTrack.Artist,
+						resolvedTrack.Album,
+						resolvedTrack.AlbumSubtitle,
+						resolvedTrack.Track,
+						resolvedTrack.TrackNumber,
+						resolvedTrack.DiscNumber,
+					)
+				}
 				for key, value := range buildTrackPlayRecordResolvedFields(tx, record, resolvedTrack, albumID) {
 					fields[key] = value
 				}
-				if applied && albumID > 0 {
+				if !record.LibraryApplied && albumID > 0 && (mutation.Applied || record.ResolvedTrackID > 0) {
 					fields["library_applied"] = true
 					if err := IncrementAlbumPlayCountTx(tx, albumID); err != nil {
 						return err

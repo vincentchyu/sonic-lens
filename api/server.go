@@ -25,9 +25,11 @@ import (
 	"github.com/vincentchyu/sonic-lens/core/artwork"
 	"github.com/vincentchyu/sonic-lens/core/log"
 	coreredis "github.com/vincentchyu/sonic-lens/core/redis"
+	"github.com/vincentchyu/sonic-lens/core/scrobbleprovider"
 	"github.com/vincentchyu/sonic-lens/core/telemetry"
 	"github.com/vincentchyu/sonic-lens/core/websocket"
 	"github.com/vincentchyu/sonic-lens/internal/cache"
+	"github.com/vincentchyu/sonic-lens/internal/logic/admin"
 	artistprofilelogic "github.com/vincentchyu/sonic-lens/internal/logic/artistprofile"
 	artworklogic "github.com/vincentchyu/sonic-lens/internal/logic/artwork"
 	"github.com/vincentchyu/sonic-lens/internal/logic/genre"
@@ -99,7 +101,13 @@ func setupRouter(name string) *gin.Engine {
 	r.StaticFile("/static/logo_black.svg", "./static/logo_black.svg")
 	r.StaticFile("/static/logo_all.svg", "./static/logo_all.svg")
 	r.StaticFile("/static/logo_all_black.svg", "./static/logo_all_black.svg")
-	r.Static("/static/admin", "./static/admin")
+	// Admin 采用零构建原生 ES Modules，返回 no-cache 确保浏览器每次普通刷新都能协商获取最新脚本与样式。
+	adminStatic := r.Group("/static/admin")
+	adminStatic.Use(func(c *gin.Context) {
+		c.Header("Cache-Control", "no-cache")
+		c.Next()
+	})
+	adminStatic.Static("/", "./static/admin")
 
 	artworkService := artworklogic.NewService()
 	artistProfileService := artistprofilelogic.NewService()
@@ -223,6 +231,17 @@ func setupRouter(name string) *gin.Engine {
 	}
 	registerInsightFeedbackRoutes(r, insightService)
 	registerAlbumNeoDBRoutes(r, neodbService)
+	adminService := admin.NewService(admin.Dependencies{
+		TrackService:         trackService,
+		GenreService:         genreService,
+		InsightService:       insightService,
+		PendingAlbumService:  pendingAlbumService,
+		MusicBrainzService:   musicbrainzService,
+		NeoDBService:         neodbService,
+		ArtistProfileService: artistProfileService,
+		InvalidateCache:      invalidateRedisCachePatterns,
+	})
+	registerAdminRoutes(r, adminService)
 	r.GET(
 		"/api/track-play-counts", func(c *gin.Context) {
 			limit, _ := strconv.Atoi(c.DefaultQuery("limit", "10"))
@@ -412,8 +431,9 @@ func setupRouter(name string) *gin.Engine {
 					"track_number":       record.TrackNumber,
 					"disc_number":        record.DiscNumber,
 					"genre":              record.Genre,
-					"is_apple_music_fav": record.IsAppleMusicFav,
-					"is_last_fm_fav":     record.IsLastFmFav,
+					"is_apple_music_fav":  record.IsAppleMusicFav,
+					"is_last_fm_fav":      record.IsLastFmFav,
+					"is_listenbrainz_fav": record.IsListenBrainzFav,
 					"source":             record.Source,
 					"updated_at":         record.UpdatedAt,
 				},
@@ -815,6 +835,26 @@ func setupRouter(name string) *gin.Engine {
 			workItemID, _ := strconv.ParseInt(c.Param("id"), 10, 64)
 			if workItemID <= 0 {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid work item id"})
+				return
+			}
+			cacheOnly := c.Query("cache_only") == "1" || strings.EqualFold(c.Query("cache_only"), "true")
+			force := c.Query("force") == "1" || strings.EqualFold(c.Query("force"), "true")
+			if cacheOnly {
+				res, err := pendingAlbumService.GetCachedPendingAlbumMBReleases(c.Request.Context(), workItemID)
+				if err != nil {
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, res)
+				return
+			}
+			if force {
+				res, err := pendingAlbumService.SearchPendingAlbumMBReleasesWithOptions(c.Request.Context(), workItemID, true)
+				if err != nil {
+					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+					return
+				}
+				c.JSON(http.StatusOK, res)
 				return
 			}
 			candidates, err := pendingAlbumService.SearchPendingAlbumMBReleases(c.Request.Context(), workItemID)
@@ -1282,20 +1322,28 @@ func setupRouter(name string) *gin.Engine {
 		},
 	)
 
-	// 获取热门艺术家候选，用作资料源选择
+	// 获取热门艺术家候选，用作资料源选择（同时返回带头像状态与统计的 candidates，并保留 items 兼容旧调用方）
 	r.GET(
 		"/api/artist-profiles/top-artists", func(c *gin.Context) {
 			ctx := c.Request.Context()
-			limit, _ := strconv.Atoi(c.DefaultQuery("limit", "20"))
+			limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100"))
 
-			items, err := artistProfileService.ListTopArtistSources(ctx, limit)
+			candidates, err := artistProfileService.ListTopArtistCandidates(ctx, limit)
 			if err != nil {
 				log.Error(ctx, "获取热门艺术家候选失败", zap.Error(err))
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "获取热门艺术家候选失败"})
 				return
 			}
 
-			c.JSON(http.StatusOK, gin.H{"items": items})
+			items := make([]string, 0, len(candidates))
+			for _, cand := range candidates {
+				items = append(items, cand.ArtistName)
+			}
+
+			c.JSON(http.StatusOK, gin.H{
+				"items":      items,
+				"candidates": candidates,
+			})
 		},
 	)
 
@@ -2326,11 +2374,14 @@ func setupRouter(name string) *gin.Engine {
 
 			c.JSON(
 				http.StatusOK, gin.H{
-					"apple_music":       favoriteProjection.AppleMusic,
-					"lastfm":            favoriteProjection.LastFM,
-					"apple_music_state": favoriteProjection.AppleMusicState,
-					"lastfm_state":      favoriteProjection.LastFMState,
-					"favorite_state":    favoriteProjection.FavoriteState,
+					"apple_music":        favoriteProjection.AppleMusic,
+					"lastfm":             favoriteProjection.LastFM,
+					"listenbrainz":       favoriteProjection.ListenBrainz,
+					"apple_music_state":  favoriteProjection.AppleMusicState,
+					"lastfm_state":       favoriteProjection.LastFMState,
+					"listenbrainz_state": favoriteProjection.ListenBrainzState,
+					"provider_favorites": favoriteProjection.ProviderFavorites,
+					"favorite_state":     favoriteProjection.FavoriteState,
 				},
 			)
 		},
@@ -2371,14 +2422,27 @@ func setupRouter(name string) *gin.Engine {
 		"/health", func(c *gin.Context) {
 			c.JSON(
 				http.StatusOK, gin.H{
-					"status":          "ok",
-					"scrobbler_async": scrobbler.GetAsyncHealthSnapshots(),
+					"status":             "ok",
+					"scrobbler_async":    scrobbler.GetAsyncHealthSnapshots(),
+					"scrobble_providers": scrobbleprovider.DefaultDispatcher().HealthSnapshots(),
+					"scrobble_outbox":    getScrobbleOutboxHealth(c.Request.Context()),
 				},
 			)
 		},
 	)
 
 	return r
+}
+
+func getScrobbleOutboxHealth(ctx context.Context) map[string]model.ScrobbleOutboxStat {
+	if model.GetDB() == nil {
+		return map[string]model.ScrobbleOutboxStat{}
+	}
+	stats, err := model.GetScrobbleOutboxStats(ctx)
+	if err != nil {
+		return map[string]model.ScrobbleOutboxStat{}
+	}
+	return stats
 }
 
 func parseInt8Query(c *gin.Context, key string) int8 {
@@ -2865,60 +2929,7 @@ func registerAIRoutes(r gin.IRoutes, insightService aiRouteService) {
 		},
 	)
 
-	// 管理后台：播放统计与一致性对账 API
-	r.GET(
-		"/api/admin/stats/reconcile/status", func(c *gin.Context) {
-			ctx := c.Request.Context()
-			var totalAlbums int64
-			var totalPlayRecords int64
-			_ = model.GetDB().WithContext(ctx).Model(&model.Album{}).Count(&totalAlbums).Error
-			_ = model.GetDB().WithContext(ctx).Model(&model.TrackPlayRecord{}).Count(&totalPlayRecords).Error
-			c.JSON(
-				http.StatusOK, gin.H{
-					"status":             "ok",
-					"total_albums":       totalAlbums,
-					"total_play_records": totalPlayRecords,
-					"updated_at":         time.Now().Format(time.RFC3339),
-				},
-			)
-		},
-	)
-
-	r.POST(
-		"/api/admin/stats/reconcile", func(c *gin.Context) {
-			ctx := c.Request.Context()
-			log.Info(ctx, "开始执行 Web 管理后台播放数据一致性对账与修复")
-
-			if err := model.ReconcileTrackPlayCounts(ctx); err != nil {
-				log.Error(ctx, "Web 管理后台单曲播放数对账失败", zap.Error(err))
-				c.JSON(http.StatusInternalServerError, gin.H{"error": "单曲播放数对账失败: " + err.Error()})
-				return
-			}
-			if err := model.ReconcileAlbumPlayCounts(ctx); err != nil {
-				log.Error(ctx, "Web 管理后台专辑播放数对账失败", zap.Error(err))
-				c.JSON(http.StatusInternalServerError, gin.H{"error": "专辑播放数对账失败: " + err.Error()})
-				return
-			}
-			if err := model.ReconcileGenrePlayCounts(ctx); err != nil {
-				log.Error(ctx, "Web 管理后台流派播放数对账失败", zap.Error(err))
-				c.JSON(http.StatusInternalServerError, gin.H{"error": "流派播放数对账失败: " + err.Error()})
-				return
-			}
-			if err := model.RefreshDashboardStats(ctx); err != nil {
-				log.Error(ctx, "Web 管理后台 Dashboard Stats 刷写失败", zap.Error(err))
-				c.JSON(http.StatusInternalServerError, gin.H{"error": "Dashboard Stats 刷写失败: " + err.Error()})
-				return
-			}
-
-			c.JSON(
-				http.StatusOK, gin.H{
-					"status":    "success",
-					"message":   "播放统计与一致性全量对账执行完成",
-					"timestamp": time.Now().Format(time.RFC3339),
-				},
-			)
-		},
-	)
+	// /api/admin/stats/reconcile/* 已统一收口至 api/admin_governance.go (registerAdminGovernanceRoutes)
 
 	// GET /api/track-insight-stream (SSE) 已废弃，统一升级为 POST /api/insight-jobs 异步任务机制与 WebSocket
 	r.GET(

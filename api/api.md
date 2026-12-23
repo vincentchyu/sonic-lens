@@ -62,7 +62,7 @@
 | 热门艺人（播放） | GET | `/api/dashboard/top-artists/plays` | `limit`, 可选 `days`(0=全历史/7/30/90/365) | 艺人榜（含 `rank`、`play_count`，可选 `avatar_url/avatar_object_key/avatar_mime`） | `GetTopArtistsByPlayCountByDays` |
 | 热门艺人（曲目数） | GET | `/api/dashboard/top-artists/tracks` | `limit`, 可选 `days`(0=全历史/7/30/90/365) | 艺人榜（含 `rank`、`track_count`，可选 `avatar_url/avatar_object_key/avatar_mime`） | `GetTopArtistsByTrackCountByDays` |
 | 艺术家资料列表 | GET | `/api/artist-profiles` | `limit`, `offset`, `keyword` | `items`, `total` | `artistprofilelogic.Service.ListProfiles` |
-| 热门艺术家候选 | GET | `/api/artist-profiles/top-artists` | `limit` | `items[]` | `artistprofilelogic.Service.ListTopArtistSources` |
+| 热门艺术家候选 | GET | `/api/artist-profiles/top-artists` | `limit`(默认100，最大500) | `items[]`（兼容名称数组）与 `candidates[]`（含 `artist_name`/`play_count`/`track_count`/`has_avatar`/`avatar_url`，未上传优先） | `artistprofilelogic.Service.ListTopArtistCandidates` |
 | 艺术家头像上传 | POST | `/api/artist-profiles/avatar` | `artist_name`, `data`(data URL/base64) | `profile` | `artistprofilelogic.Service.UploadAvatar` + `objectstorage` |
 | 来源播放占比 | GET | `/api/dashboard/play-counts-by-source` | 可选 `days`(0=全历史/7/30/90/365) | source->count | `GetPlayCountsBySourceByDays` |
 | 热门专辑 | GET | `/api/dashboard/top-albums` | `days`(7/30/90/365), `limit` | 专辑榜（含 `album_id`、封面字段） | `GetTopAlbumsByPlayCount` |
@@ -147,7 +147,7 @@
 | 未 scrobble 数量 | GET | `/api/unscrobbled-records/count` | 无 | `count` | `trackService.GetUnscrobbledRecordsCount` |
 | 批量补同步 | POST | `/api/unscrobbled-records/sync` | `ids` | `success_count`, `failed_*` | `trackService.SyncSelectedUnscrobbledRecords` -> `core/lastfm.PushTrackScrobble` + `model.BatchUpdateScrobbledStatus` |
 | 移动端离线播放批量补录 | POST | `/api/scrobbler/mobile/batch` | `device_id`, `device_name`, `records[]`（`idempotency_key`, `title`, `artist`, `album_artist`, `album`, `genre`, `composer`, `track_number`, `disc_number`, `duration`, `played_at`, `unique_id`） | `status`, `accepted_count`, `duplicate_count`, `scrobbled_count`, `failed_count`, `accepted_keys`, `failed_keys` | `trackService.IngestAppleMusicPlaybackBatch` -> 60s 窗口去重 -> `HandleTrackPlaybackThreshold`（Last.fm 历史时间戳补推 + `track_play_records` 落库 + 归因 + WS 广播） |
-| 收藏双写 | POST | `/api/favorite` | `artist`, `album`, `track`, `source`, `favorite`（可带曲目位置信息） | `apple_music`, `lastfm`, `apple_music_state`, `lastfm_state`, `favorite_state` | `trackService.SetTrackFavorite` -> AppleMusic + Last.fm + favorite projection（稳定态 + pending 事件态） |
+| 收藏双写 | POST | `/api/favorite` | `artist`, `album`, `track`, `source`, `favorite`（可带曲目位置信息） | `apple_music`, `lastfm`, `listenbrainz`, `apple_music_state`, `lastfm_state`, `listenbrainz_state`, `provider_favorites`, `favorite_state` | `trackService.SetTrackFavorite` -> AppleMusic + `scrobbleprovider.Dispatcher`（ListenBrainz / Last.fm 并行）+ favorite projection（稳定态 + pending 事件态） |
 | 播放器远程控制 | POST | `/api/player/control` | `action`（`play` / `pause` / `toggle_play_pause`，默认 `toggle_play_pause`），`source`（可选监听源名） | 200: `controlled`, `source`, `action`, `state`, `message`；409: `controlled=false`, `reason`（`no_active_player`/`not_running`/`focus_mismatch`/`unsupported`）, `active_bundle_id`, `error` | `scrobbler.ControlPlayback` -> 多源目标裁决 + Apple Music / Audirvana / `media-control`（带 `bundleIdentifier` 焦点守卫）+ 检查器即时唤醒 |
 
 ## 2.9 实时连接与运维
@@ -251,7 +251,7 @@ graph TD
 - 待归因深度维护：`POST /api/pending-albums/work-items/:id/deep-maintenance` -> `pendingalbum.DeepMaintainPendingAlbumWorkItem` -> `model.InTx` 事务中维护 `album/release_mb/track/track_album`，事务后 `ReplayTrackPlayRecords` + `ApplyTrackFavoriteEventsByIDs`。
 - 待归因手动维护：`POST /api/pending-albums/work-items/:id/manual-maintenance` -> `pendingalbum.ManualMaintainPendingAlbumWorkItem` -> 统一草稿结构维护 `album/track/track_album`，事务后 `ReplayTrackPlayRecords` + `ApplyTrackFavoriteEventsByIDs`。
 - MB 专辑维护：`POST /api/musicbrainz/deep-maintenance/:album_id` -> `musicbrainz.DeepingMaintenance` -> MB 拉取+本地 `album/track_album` 修正。
-- 收藏双写：`POST /api/favorite` -> `trackService.SetTrackFavorite` -> AppleMusic/Last.fm API + `model.SetAppleMusicFavorite/SetLastFmFavorite` -> `buildFavoriteProjection` 统一返回稳定收藏态与 pending 收藏态。
+- 收藏多端同步：`POST /api/favorite` -> `trackService.SetTrackFavorite` -> AppleMusic + `scrobbleprovider.Dispatcher`（ListenBrainz / Last.fm 并行，Last.fm Pro 限制与 ListenBrainz 缺 MBID 均自动降级）+ `model.SetAppleMusicFavorite/SetLastFmFavorite/SetListenBrainzFavorite` -> `buildFavoriteProjection` 统一返回稳定收藏态、pending 收藏态及通用 `provider_favorites` 映射。
 - 播放器远程控制：`POST /api/player/control` -> `scrobbler.ControlPlayback` -> 多源目标裁决 + Apple Music / Audirvana / `media-control`（带 `bundleIdentifier` 焦点守卫）+ `BasePlayerChecker.TriggerImmediateCheck`。
 - 未上报补同步：`POST /api/unscrobbled-records/sync` -> `trackService.SyncSelectedUnscrobbledRecords` -> `lastfm.PushTrackScrobble` -> `model.BatchUpdateScrobbledStatus`。
 - 移动端离线播放补录：`POST /api/scrobbler/mobile/batch` -> `trackService.IngestAppleMusicPlaybackBatch` -> `BuildAppleMusicPlaybackEventInput` -> 60 秒窗口去重 -> `HandleTrackPlaybackThreshold`（按原始播放时间戳推送 Last.fm + 写入 `track_play_records` + 归因 + 广播 `recent_plays_updated`）。
@@ -270,6 +270,42 @@ graph TD
 ## 6. 收藏态协议补充
 
 - `apple_music`、`lastfm`：面向兼容客户端的有效布尔态；`favorited` 与 `favorite_pending` 都会表现为 `true`。
-- `apple_music_state`、`lastfm_state`：按 source 暴露统一收藏枚举，取值为 `not_favorited`、`favorited`、`favorite_pending`、`unfavorite_pending`。
+- `apple_music_state`、`lastfm_state`、`listenbrainz_state`：按 source 暴露统一收藏枚举，取值为 `not_favorited`、`favorited`、`favorite_pending`、`unfavorite_pending`；同时通过 `provider_favorites`（`map[string]TrackFavoriteState`，键为 `apple_music` / `lastfm` / `listenbrainz`）提供通用扩展映射；曲目行返回同步透出 `is_listenbrainz_fav`。
 - `favorite_state`：当前歌曲的聚合收藏态；优先级为 `unfavorite_pending` > `favorite_pending` > `favorited` > `not_favorited`。
 - `track` 表只表示已归因后的稳定事实；`track_favorite_event` 只表示待归因意图；API 与 WS 都必须走同一套 projection 逻辑，禁止客户端再自行混合判断。
+
+
+## 2.10 Admin 数据治理控制台（`/api/admin/*`）
+
+> 面向运维与数据治理的专业后台控制台，**100% 覆盖全部 28 张 MySQL 业务表**；所有写操作均不走 Redis 读缓存并主动失效关联缓存键。
+> - **Tier 1 核心事实表（严禁物理 DELETE）**：`album`、`track`、`track_play_records`、`genre`、`track_favorite_event`（仅提供编辑、批量修正、重放/应用与事务安全合并）。
+> - **Tier 4 派生统计快照表（严格白名单只读）**：8 张 `*_stat` 表仅支持分页浏览与一键触发全量对账重算。
+
+| 域 | 方法 | 路径 | 用途 |
+|---|---|---|---|
+| 总览与体检 | GET | `/api/admin/overview` | 28 张表实时行数统计、异常待办计数与最新变更版本号 |
+| 总览与体检 | GET | `/api/admin/health-check` | 全库一致性体检（孤儿流水/孤儿曲目/专辑播放数偏差等） |
+| 曲库主数据 | GET/POST/PUT | `/api/admin/albums`、`/api/admin/albums/:id` | 专辑多维检索、新建、全字段修订（禁 DELETE） |
+| 曲库主数据 | POST | `/api/admin/albums/merge` | 专辑事务安全合并（`dry_run: true\|false`，源专辑 `play_count=0` 不物理删） |
+| 曲库主数据 | GET/POST/PUT | `/api/admin/tracks`、`/api/admin/tracks/:id` | 曲目多维检索（含孤儿/缺流派/收藏）、新建、修订（禁 DELETE） |
+| 曲库主数据 | POST | `/api/admin/tracks/batch-update`、`/api/admin/tracks/merge` | 曲目批量修正、事务安全合并（`dry_run`） |
+| 曲库主数据 | GET/POST/PUT/DELETE | `/api/admin/track-albums`、`/api/admin/track-albums/:id` | 曲目-专辑关联增改解绑 |
+| 曲库主数据 | POST | `/api/admin/genres/merge` | 流派安全合并并刷新 `GenreCache` |
+| 曲库主数据 | GET/POST/PUT/DELETE | `/api/admin/artist-profiles`、`/api/admin/artist-profiles/:id` | 艺术家资料全量 CRUD |
+| 流水与同步 | GET/PUT | `/api/admin/play-records`、`/api/admin/play-records/:id` | 全量播放流水 (SST) 多维检索与编辑（禁 DELETE） |
+| 流水与同步 | POST | `/api/admin/play-records/batch-update`、`/api/admin/play-records/replay` | 批量修正流水、复用 `ReplayTrackPlayRecords` 重放归因 |
+| 流水与同步 | GET/PUT/POST | `/api/admin/favorite-events`、`/api/admin/favorite-events/:id`、`/api/admin/favorite-events/apply` | 收藏意图事件检索、修订与批量重放应用 |
+| 流水与同步 | GET/POST/DELETE | `/api/admin/scrobble-outbox`、`/{retry,dismiss,drain}`、`/cleanup` | 外发队列排查、死信重试、忽略、立即排空补推与清理已完成记录 |
+| 运行健康 | POST | `/api/admin/health/providers/:name/{probe,reset-circuit}` | 外部上报端一键重检鉴权（通过自动复位熔断）与手动重置熔断器 |
+| 流水与同步 | GET/POST | `/api/admin/library-change-logs`、`/bump` | 增量变更日志审计与手动推送同步信号 |
+| 外部元数据 | PUT/POST | `/api/admin/pending-work-items/:id`、`/reset` | 待归因工单底层字段/草稿修复与状态重置 |
+| 外部元数据 | GET/POST/DELETE | `/api/admin/release-mbs`、`/:id`、`/:id/refresh`、`/lookup` | MusicBrainz 发行缓存检索、JSON 查看、刷新、按 MBID 拉取完整曲目详情与删除 |
+| 外部元数据 | GET/POST/PUT/DELETE | `/api/admin/album-release-mbs`、`/:id` | 专辑与 MB 绑定关系全局管理 |
+| 外部元数据 | GET/PUT | `/api/admin/album-neodbs`、`/:id` | NeoDB 绑定资料全局检索与编辑 |
+| 歌词与音眸 | GET/POST/PUT/DELETE | `/api/admin/lyrics`、`/:id`、`/:id/refetch` | 歌词全量检索、在线编辑 LRC、手工新建、强制重抓与删除 |
+| 歌词与音眸 | PUT | `/api/admin/insights/:id` | 曲目/专辑音眸正文在线修订（`analysis_target_type`） |
+| 歌词与音眸 | GET/DELETE | `/api/admin/insight-feedbacks`、`/:id` | 全局音眸反馈收件箱查询与删除 |
+| 歌词与音眸 | GET/POST | `/api/admin/llm-call-logs`、`/:id`、`/cleanup` | 全局 LLM 调用日志检索、详情 JSON 与按天预演清理 |
+| 治理与快照 | GET | `/api/admin/stats-tables`、`/api/admin/stats-tables/:table` | 白名单 8 张 `*_stat` 派生快照表只读分页查询 |
+| 治理与快照 | GET/POST | `/api/admin/stats/reconcile/status`、`/api/admin/stats/reconcile` | 收口至 `internal/logic/admin` 的全量播放/统计对账 |
+| 治理与快照 | POST | `/api/admin/governance/clean-album-suffix` | 专辑发行后缀清洗（复用 `CleanAlbumReleaseTypeSuffixes`，支持 `apply: false\|true`） |

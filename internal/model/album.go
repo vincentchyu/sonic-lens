@@ -23,24 +23,24 @@ type Album struct {
 	Artist              string                  `gorm:"column:artist;type:varchar(180);not null;uniqueIndex:uidx_album_artist_name_subtitle_release_date" json:"artist"`
 	ReleaseDate         string                  `gorm:"column:release_date;type:varchar(50);uniqueIndex:uidx_album_artist_name_subtitle_release_date" json:"release_date"`
 	OriginalReleaseDate string                  `gorm:"column:original_release_date;type:varchar(50)" json:"original_release_date"`
-	Genre               string                  `gorm:"column:genre;type:varchar(255)" json:"genre"`
+	Genre               string                  `gorm:"column:genre;type:varchar(255);index:idx_album_genre" json:"genre"`
 	Country             string                  `gorm:"column:country;type:varchar(50)" json:"country"`
 	Status              string                  `gorm:"column:status;type:varchar(50)" json:"status"`
 	Packaging           string                  `gorm:"column:packaging;type:varchar(50)" json:"packaging"`
 	Barcode             string                  `gorm:"column:barcode;type:varchar(255)" json:"barcode"`
 	TotalDiscs          int                     `gorm:"column:total_discs;type:int;default:1" json:"total_discs"`              // 总碟数
 	DiscInfos           string                  `gorm:"column:disc_infos;type:varchar(255)" json:"disc_infos"`                 // 各碟信息(如 track counts)
-	SyncStatus          int                     `gorm:"column:sync_status;type:tinyint;not null;default:0" json:"sync_status"` // 0:默认, 1:初选搜索完成, 2:初选关联完成, 3:精选维护完成, 4:精选锁定完成
+	SyncStatus          int                     `gorm:"column:sync_status;type:tinyint;not null;default:0;index:idx_album_sync_status" json:"sync_status"` // 0:默认, 1:初选搜索完成, 2:初选关联完成, 3:精选维护完成, 4:精选锁定完成
 	// ReleaseType 承载专辑发行类型枚举（ep / single / lp / album 等），
 	// 从 Apple Music " - EP" 等连字符后缀自动提取，也可由 MusicBrainz 同步写入。
 	// 与 NameSubtitle（Deluxe/Remaster 等版本说明）语义完全独立，存储在独立列。
-	ReleaseType       string    `gorm:"column:release_type;type:varchar(20)" json:"release_type"`
+	ReleaseType       string    `gorm:"column:release_type;type:varchar(20);index:idx_album_release_type" json:"release_type"`
 	CoverArtURL       string    `gorm:"column:cover_art_url;type:varchar(1024)" json:"cover_art_url"`
 	CoverArtMime      string    `gorm:"column:cover_art_mime;type:varchar(128)" json:"cover_art_mime"`
 	CoverArtObjectKey string    `gorm:"column:cover_art_object_key;type:varchar(512);index:idx_album_cover_art_object_key" json:"cover_art_object_key"`
 	PlayCount         int64     `gorm:"column:play_count;type:bigint;default:0;index:idx_album_play_count" json:"play_count"` // 持久化播放次数
-	CreatedAt         time.Time `gorm:"column:created_at;type:timestamp;default:CURRENT_TIMESTAMP" json:"created_at"`
-	UpdatedAt         time.Time `gorm:"column:updated_at;type:timestamp;default:CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP" json:"updated_at"`
+	CreatedAt         time.Time `gorm:"column:created_at;type:timestamp;default:CURRENT_TIMESTAMP;index:idx_album_created_at" json:"created_at"`
+	UpdatedAt         time.Time `gorm:"column:updated_at;type:timestamp;default:CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP;index:idx_album_updated_at" json:"updated_at"`
 }
 
 // AlbumCoverUpdate 用于更新专辑封面存储信息。
@@ -791,9 +791,9 @@ func ReconcileAlbumPlayCountsTx(tx *gorm.DB, targetAlbumIDs ...int64) error {
 		}
 	}
 
-	// 3. 更新 album.play_count 物理列
+	// 3. 更新 album.play_count 物理列（仅当数值有偏差时写入，避免无意义刷新 updated_at）
 	for albumID, maxPlay := range albumMaxPlayMap {
-		if err := tx.Model(&Album{}).Where("id = ?", albumID).Update("play_count", maxPlay).Error; err != nil {
+		if err := tx.Model(&Album{}).Where("id = ? AND play_count != ?", albumID, maxPlay).Update("play_count", maxPlay).Error; err != nil {
 			return err
 		}
 	}

@@ -261,6 +261,7 @@ func TestBindRefreshUnbindAndBuildContextPreview(t *testing.T) {
 
 	boundView, err := svc.BindAlbum(t.Context(), 101, "https://neodb.social/album/2JijjtZBJhIH8uahKKKQtz/", true)
 	require.NoError(t, err)
+	require.Greater(t, boundView.ID, int64(0))
 	require.Equal(t, "2JijjtZBJhIH8uahKKKQtz", boundView.NeoDBUUID)
 	require.Equal(t, "Parlophone / Capitol", boundView.Company)
 	require.Equal(t, 512, boundView.RatingCount)
@@ -268,6 +269,7 @@ func TestBindRefreshUnbindAndBuildContextPreview(t *testing.T) {
 	gotView, err := svc.GetAlbumNeoDB(t.Context(), 101)
 	require.NoError(t, err)
 	require.NotNil(t, gotView)
+	require.Equal(t, boundView.ID, gotView.ID)
 	require.Equal(t, "OK Computer", gotView.Title)
 
 	refreshed, err := svc.RefreshAlbum(t.Context(), 101)

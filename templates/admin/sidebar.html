@@ -1,0 +1,108 @@
+{{ define "admin/sidebar" }}
+<aside class="console-sidebar" id="consoleSidebar">
+    <div class="sidebar-brand">
+        <a href="#/overview" class="brand-link">
+            <span class="brand-mark">SL</span>
+            <span class="brand-text">
+                <strong>SonicLens</strong>
+                <small>Data Console</small>
+            </span>
+        </a>
+        <button class="icon-btn sidebar-toggle" id="sidebarToggleBtn" title="折叠侧边栏">⇄</button>
+    </div>
+
+    <nav class="sidebar-nav" id="sidebarNav">
+        <div class="nav-section">
+            <div class="nav-section-title">总览</div>
+            <a class="nav-link" data-route="/overview" href="#/overview">
+                <span class="nav-icon">◫</span><span class="nav-label">运维总览</span>
+            </a>
+            <a class="nav-link" data-route="/health" href="#/health">
+                <span class="nav-icon">♥</span><span class="nav-label">运行健康</span>
+                <span class="nav-badge danger" id="badgeHealthIssues" hidden>0</span>
+            </a>
+        </div>
+
+        <div class="nav-section">
+            <div class="nav-section-title">曲库主数据</div>
+            <a class="nav-link" data-route="/albums" href="#/albums">
+                <span class="nav-icon">◎</span><span class="nav-label">专辑</span>
+            </a>
+            <a class="nav-link" data-route="/tracks" href="#/tracks">
+                <span class="nav-icon">♪</span><span class="nav-label">曲目</span>
+                <span class="nav-badge" id="badgeOrphanTracks" hidden>0</span>
+            </a>
+            <a class="nav-link" data-route="/track-albums" href="#/track-albums">
+                <span class="nav-icon">⊞</span><span class="nav-label">曲目专辑关联</span>
+            </a>
+            <a class="nav-link" data-route="/genres" href="#/genres">
+                <span class="nav-icon">◇</span><span class="nav-label">流派权威库</span>
+            </a>
+            <a class="nav-link" data-route="/artists" href="#/artists">
+                <span class="nav-icon">◉</span><span class="nav-label">艺术家资料</span>
+            </a>
+        </div>
+
+        <div class="nav-section">
+            <div class="nav-section-title">流水与同步</div>
+            <a class="nav-link" data-route="/play-records" href="#/play-records">
+                <span class="nav-icon">≡</span><span class="nav-label">播放流水 (SST)</span>
+                <span class="nav-badge warn" id="badgeUnattributed" hidden>0</span>
+            </a>
+            <a class="nav-link" data-route="/favorite-events" href="#/favorite-events">
+                <span class="nav-icon">★</span><span class="nav-label">收藏意图事件</span>
+                <span class="nav-badge warn" id="badgePendingFav" hidden>0</span>
+            </a>
+            <a class="nav-link" data-route="/scrobble-outbox" href="#/scrobble-outbox">
+                <span class="nav-icon">⇅</span><span class="nav-label">上报外发队列</span>
+                <span class="nav-badge danger" id="badgeOutboxDead" hidden>0</span>
+            </a>
+            <a class="nav-link" data-route="/change-logs" href="#/change-logs">
+                <span class="nav-icon">Δ</span><span class="nav-label">增量变更日志</span>
+            </a>
+        </div>
+
+        <div class="nav-section">
+            <div class="nav-section-title">归因与外部库</div>
+            <a class="nav-link" data-route="/pending-albums" href="#/pending-albums">
+                <span class="nav-icon">⚑</span><span class="nav-label">待归因工单</span>
+                <span class="nav-badge warn" id="badgePendingWork" hidden>0</span>
+            </a>
+            <a class="nav-link" data-route="/external-meta" href="#/external-meta">
+                <span class="nav-icon">◈</span><span class="nav-label">外部元数据</span>
+            </a>
+        </div>
+
+        <div class="nav-section">
+            <div class="nav-section-title">歌词与音眸</div>
+            <a class="nav-link" data-route="/lyrics" href="#/lyrics">
+                <span class="nav-icon">¶</span><span class="nav-label">曲目歌词</span>
+            </a>
+            <a class="nav-link" data-route="/insights" href="#/insights">
+                <span class="nav-icon">✦</span><span class="nav-label">音眸解析</span>
+            </a>
+            <a class="nav-link" data-route="/insight-feedbacks" href="#/insight-feedbacks">
+                <span class="nav-icon">✉</span><span class="nav-label">反馈收件箱</span>
+            </a>
+            <a class="nav-link" data-route="/insight-jobs" href="#/insight-jobs">
+                <span class="nav-icon">◌</span><span class="nav-label">音眸任务队列</span>
+                <span class="nav-badge" id="badgeInsightJobs" hidden>0</span>
+            </a>
+            <a class="nav-link" data-route="/llm-logs" href="#/llm-logs">
+                <span class="nav-icon">⌘</span><span class="nav-label">LLM 调用日志</span>
+            </a>
+        </div>
+
+        <div class="nav-section">
+            <div class="nav-section-title">治理与快照</div>
+            <a class="nav-link" data-route="/governance" href="#/governance">
+                <span class="nav-icon">⚙</span><span class="nav-label">数据治理与快照</span>
+            </a>
+        </div>
+    </nav>
+
+    <div class="sidebar-footer">
+        <a href="/lyrics-live" target="_blank" class="sidebar-ext-link">打开歌词页 ↗</a>
+    </div>
+</aside>
+{{ end }}

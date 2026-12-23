@@ -40,11 +40,8 @@ func (m *MediaControlTrackInfoWrapper) GetAlbumTitleMetadata() *common.AlbumTitl
 }
 
 func (m *MediaControlTrackInfoWrapper) GetArtist() string {
-	splits := strings.Split(m.Artist, ",")
-	if len(splits) > 0 {
-		return m.baseWrapper.ConversionSimplified(splits[0])
-	}
-	return m.baseWrapper.ConversionSimplified(m.Artist)
+	first, _, _ := strings.Cut(m.Artist, ",")
+	return common.NormalizeArtist(first)
 }
 
 func (m *MediaControlTrackInfoWrapper) GetPosition() float64 {
@@ -64,7 +61,7 @@ func (m *MediaControlTrackInfoWrapper) GetUrl() string {
 }
 
 func (m *MediaControlTrackInfoWrapper) GetAlbumArtist() string {
-	return m.baseWrapper.ConversionSimplified(preferredAlbumArtist("", m.GetArtist()))
+	return preferredAlbumArtist("", m.GetArtist())
 }
 
 func (m *MediaControlTrackInfoWrapper) GetTrackNumber() int64 {

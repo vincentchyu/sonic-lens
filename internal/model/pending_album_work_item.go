@@ -484,9 +484,9 @@ func ListPendingAlbumWorkItems(ctx context.Context, limit, offset int, keyword s
 	}
 
 	if statusGroup == "completed" {
-		db = db.Where("status = ?", PendingAlbumWorkItemStatusCompleted)
-	} else if statusGroup == "open" {
-		db = db.Where("status IN ?", pendingAlbumOpenStatuses)
+		db = db.Where("status = ? OR resolved_album_id > 0", PendingAlbumWorkItemStatusCompleted)
+	} else if statusGroup == "open" || statusGroup == "working" {
+		db = db.Where("status IN ? AND resolved_album_id = 0", pendingAlbumOpenStatuses)
 	}
 
 	var total int64

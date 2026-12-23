@@ -24,6 +24,7 @@ func newTrackBackfillTestDB(t *testing.T, name string) *gorm.DB {
 			play_count INTEGER DEFAULT 0,
 			is_apple_music_fav BOOLEAN DEFAULT 0,
 			is_last_fm_fav BOOLEAN DEFAULT 0,
+			is_listenbrainz_fav BOOLEAN DEFAULT 0,
 			version INTEGER DEFAULT 1,
 			album_artist TEXT DEFAULT '',
 			track_number INTEGER DEFAULT 0,

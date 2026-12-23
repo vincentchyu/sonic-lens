@@ -37,6 +37,11 @@ func TestLinkAlbumToMBIDTx(t *testing.T) {
 
 	rows := sqlmock.NewRows([]string{"id", "album_id", "release_mb_id", "mbid", "confirmed", "created_at"})
 
+	mock.ExpectExec(regexp.QuoteMeta(
+		"UPDATE `album_release_mb` SET `confirmed`=? WHERE album_id = ? AND release_mb_id <> ? AND confirmed = ?",
+	)).
+		WithArgs(false, int64(30), int64(40), true).
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(regexp.QuoteMeta(
 		"SELECT * FROM `album_release_mb` WHERE album_id = ? AND release_mb_id = ? ORDER BY `album_release_mb`.`id` LIMIT ?",
 	)).
@@ -67,6 +72,11 @@ func TestLinkAlbumToMBIDUsesContextDB(t *testing.T) {
 	rows := sqlmock.NewRows([]string{"id", "album_id", "release_mb_id", "mbid", "confirmed", "created_at"})
 
 	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta(
+		"UPDATE `album_release_mb` SET `confirmed`=? WHERE album_id = ? AND release_mb_id <> ? AND confirmed = ?",
+	)).
+		WithArgs(false, int64(31), int64(41), true).
+		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(regexp.QuoteMeta(
 		"SELECT * FROM `album_release_mb` WHERE album_id = ? AND release_mb_id = ? ORDER BY `album_release_mb`.`id` LIMIT ?",
 	)).
@@ -88,5 +98,48 @@ func TestLinkAlbumToMBIDUsesContextDB(t *testing.T) {
 	mock.ExpectCommit()
 
 	require.NoError(t, LinkAlbumToMBID(ctx, 31, 41, "mbid-31"))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestLinkAlbumToMBIDTxRejectsInvalidIDs(t *testing.T) {
+	db, mock := newModelTestDB(t)
+
+	err := LinkAlbumToMBIDTx(db, 30, 0, "mbid-30")
+	require.ErrorContains(t, err, "release_mb_id")
+
+	err = LinkAlbumToMBIDTx(db, 0, 40, "mbid-30")
+	require.ErrorContains(t, err, "album_id")
+
+	err = LinkAlbumToMBIDTx(db, 30, 40, "   ")
+	require.ErrorContains(t, err, "mbid")
+
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestSaveReleaseMBTxBackfillsExistingID(t *testing.T) {
+	db, mock := newModelTestDB(t)
+
+	rows := sqlmock.NewRows([]string{"id", "mbid", "album_id", "name", "json_data"}).
+		AddRow(int64(88), "mbid-88", int64(4798), "Old Name", "{}")
+
+	mock.ExpectQuery(regexp.QuoteMeta(
+		"SELECT * FROM `release_mb` WHERE mbid = ? AND album_id = ? ORDER BY `release_mb`.`id` LIMIT ?",
+	)).
+		WithArgs("mbid-88", int64(4798), 1).
+		WillReturnRows(rows)
+	mock.ExpectExec(regexp.QuoteMeta(
+		"UPDATE `release_mb` SET `json_data`=?,`name`=?,`updated_at`=? WHERE `id` = ?",
+	)).
+		WithArgs(`{"title":"Cut Off!"}`, "Cut Off!", modelTestNow, int64(88)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	item := &ReleaseMB{
+		MBID:     "mbid-88",
+		AlbumID:  4798,
+		Name:     "Cut Off!",
+		JSONData: `{"title":"Cut Off!"}`,
+	}
+	require.NoError(t, SaveReleaseMBTx(db, item))
+	require.Equal(t, int64(88), item.ID)
 	require.NoError(t, mock.ExpectationsWereMet())
 }

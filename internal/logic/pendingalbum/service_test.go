@@ -33,6 +33,7 @@ func newPendingAlbumServiceTestDB(t *testing.T, name string) *gorm.DB {
 				play_count INTEGER DEFAULT 0,
 				is_apple_music_fav BOOLEAN DEFAULT 0,
 				is_last_fm_fav BOOLEAN DEFAULT 0,
+				is_listenbrainz_fav BOOLEAN DEFAULT 0,
 				version INTEGER DEFAULT 1,
 				album_artist TEXT,
 				track_number INTEGER,
@@ -767,7 +768,7 @@ func TestApplyAlbumMBMaintenanceUpdatesTrackAlbumMBRecordingID(t *testing.T) {
 	track := &model.Track{
 		ID:          6006,
 		Artist:      "张悬",
-		AlbumArtist: "张悬",
+		AlbumArtist: "Old Album Artist",
 		Track:       "Scream",
 		Album:       "My Life Will",
 		Genre:       "C-Pop",
@@ -797,9 +798,15 @@ func TestApplyAlbumMBMaintenanceUpdatesTrackAlbumMBRecordingID(t *testing.T) {
 				DiscNumber:    1,
 				TrackNumber:   1,
 				Title:         "Scream",
-				Artist:        "张悬",
+				Artist:        "Guest Artist",
 				Genre:         "C-Pop",
 				MusicBrainzID: "b72e4585-c536-4a4f-969e-8067c4b5bb99",
+			},
+			{
+				DiscNumber:  2,
+				TrackNumber: 3,
+				Title:       "New Track",
+				Artist:      "张悬",
 			},
 		},
 	}
@@ -814,6 +821,20 @@ func TestApplyAlbumMBMaintenanceUpdatesTrackAlbumMBRecordingID(t *testing.T) {
 	var updatedTrack model.Track
 	require.NoError(t, db.Where("id = ?", 6006).First(&updatedTrack).Error)
 	require.Equal(t, "b72e4585-c536-4a4f-969e-8067c4b5bb99", updatedTrack.MusicBrainzID)
+	require.Equal(t, "Guest Artist", updatedTrack.Artist)
+	require.Equal(t, "张悬", updatedTrack.AlbumArtist)
+	require.EqualValues(t, 1, updatedTrack.TrackNumber)
+	require.EqualValues(t, 1, updatedTrack.DiscNumber)
+
+	var createdTrack model.Track
+	require.NoError(t, db.Where("track = ?", "New Track").First(&createdTrack).Error)
+	require.EqualValues(t, 3, createdTrack.TrackNumber)
+	require.EqualValues(t, 2, createdTrack.DiscNumber)
+	require.Equal(t, "张悬", createdTrack.AlbumArtist)
+	var createdTA model.TrackAlbum
+	require.NoError(t, db.Where("album_id = ? AND track_id = ?", 4743, createdTrack.ID).First(&createdTA).Error)
+	require.EqualValues(t, 3, createdTA.TrackNumber)
+	require.EqualValues(t, 2, createdTA.DiscNumber)
 }
 
 func TestManualMaintainPendingAlbumWorkItemPreservesAlbumSubtitleAndReleaseType(t *testing.T) {

@@ -73,6 +73,7 @@ func TestBuildInsightJobNormalizesTrackIdentityFromLibrary(t *testing.T) {
 			play_count INTEGER DEFAULT 0,
 			is_apple_music_fav INTEGER DEFAULT 0,
 			is_last_fm_fav INTEGER DEFAULT 0,
+			is_listenbrainz_fav INTEGER DEFAULT 0,
 			version INTEGER DEFAULT 1,
 			album_artist TEXT DEFAULT '',
 			track_number INTEGER NOT NULL DEFAULT 0,

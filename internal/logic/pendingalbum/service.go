@@ -67,6 +67,7 @@ type ManualPendingAlbumTrackInput struct {
 	DiscNumber     int8     `json:"disc_number"`
 	TrackNumber    int8     `json:"track_number"`
 	Title          string   `json:"title"`
+	MBTitle        string   `json:"mb_title"`
 	Artist         string   `json:"artist"`
 	Genre          string   `json:"genre"`
 	Duration       int64    `json:"duration"`
@@ -136,6 +137,8 @@ type Service interface {
 	GetPendingAlbumWorkItemDetail(ctx context.Context, workItemID int64) (*model.PendingAlbumWorkItemDetail, error)
 	RefreshPendingAlbumWorkItemContext(ctx context.Context, workItemID int64) (*model.PendingAlbumWorkItem, error)
 	SearchPendingAlbumMBReleases(ctx context.Context, workItemID int64) ([]*model.ReleaseMB, error)
+	GetCachedPendingAlbumMBReleases(ctx context.Context, workItemID int64) (*PendingMBCandidatesResult, error)
+	SearchPendingAlbumMBReleasesWithOptions(ctx context.Context, workItemID int64, force bool) (*PendingMBCandidatesResult, error)
 	LinkPendingAlbumMBRelease(ctx context.Context, workItemID, releaseMBID int64, mbid string) error
 	PreviewPendingAlbumMBMaintenance(
 		ctx context.Context, workItemID, releaseMBID int64, mbid string, forceRefresh bool,
@@ -175,6 +178,7 @@ type pendingEvidence struct {
 
 type pendingAlbumTrackDraft struct {
 	Title          string
+	MBTitle        string
 	TrackArtist    string
 	AlbumArtist    string
 	DiscNumber     int8
@@ -236,6 +240,7 @@ func (s *serviceImpl) RefreshPendingAlbumWorkItemContext(
 		log.Error(ctx, "刷新待归因专辑冻结上下文失败", zap.Int64("work_item_id", workItemID), zap.Error(err))
 		return nil, err
 	}
+	InvalidatePendingAlbumMBReleasesCache(ctx, workItemID)
 	log.Info(ctx, "待归因专辑冻结上下文刷新完成", zap.Int64("work_item_id", workItemID))
 	return item, nil
 }
@@ -309,6 +314,14 @@ func extractPendingEvidenceReleaseType(detail *model.PendingAlbumWorkItemDetail)
 }
 
 func (s *serviceImpl) SearchPendingAlbumMBReleases(ctx context.Context, workItemID int64) ([]*model.ReleaseMB, error) {
+	res, err := s.SearchPendingAlbumMBReleasesWithOptions(ctx, workItemID, false)
+	if err != nil {
+		return nil, err
+	}
+	return res.Candidates, nil
+}
+
+func (s *serviceImpl) searchPendingAlbumMBReleasesLive(ctx context.Context, workItemID int64) ([]*model.ReleaseMB, error) {
 	log.Info(ctx, "搜索待归因专辑的 MB Releases", zap.Int64("work_item_id", workItemID))
 	item, err := model.GetPendingAlbumWorkItemByID(ctx, workItemID)
 	if err != nil {
@@ -330,7 +343,7 @@ func (s *serviceImpl) SearchPendingAlbumMBReleases(ctx context.Context, workItem
 
 	results := make([]*model.ReleaseMB, 0, len(searchRes.Releases)+1)
 	foundSelected := false
-	for idx, release := range searchRes.Releases {
+	for _, release := range searchRes.Releases {
 		if string(release.ID) == item.SelectedMBID {
 			foundSelected = true
 		}
@@ -338,7 +351,7 @@ func (s *serviceImpl) SearchPendingAlbumMBReleases(ctx context.Context, workItem
 		results = append(
 			results,
 			&model.ReleaseMB{
-				ID:       int64(idx + 1),
+				ID:       0,
 				MBID:     string(release.ID),
 				AlbumID:  0,
 				Name:     release.Title,
@@ -850,10 +863,12 @@ func (s *serviceImpl) resolveMusicBrainzMaterial(
 				common.UnityFixAll(coremusicbrainz.TrackPrimaryArtist(releaseTrack)),
 				detail.WorkItem.Artist,
 			)
+			mbTitle := common.UnityFixAll(coremusicbrainz.TrackTitleWithFeat(releaseTrack))
 			material.TrackDrafts = append(
 				material.TrackDrafts,
 				pendingAlbumTrackDraft{
-					Title:         common.UnityFixAll(coremusicbrainz.TrackTitleWithFeat(releaseTrack)),
+					Title:         mbTitle,
+					MBTitle:       mbTitle,
 					TrackArtist:   trackArtist,
 					AlbumArtist:   pendingAlbumOwner(detail.WorkItem),
 					DiscNumber:    int8(medium.Position),
@@ -876,6 +891,32 @@ func buildAlbumDiscInfosFromRelease(release musicbrainzws2.Release) (int, string
 	}
 	raw, _ := json.Marshal(discInfosMap)
 	return totalDiscs, string(raw)
+}
+
+// fillDraftMBTitlesFromRelease 按 (disc_number, track_number) 从权威 MusicBrainz 发行信息中
+// 兜底补全 trackDrafts 的 MBTitle，确保即使前端缓存旧脚本或历史草稿缺字段时 track_album.track 仍落 MB 规范曲名。
+func fillDraftMBTitlesFromRelease(trackDrafts []pendingAlbumTrackDraft, release musicbrainzws2.Release) {
+	if len(trackDrafts) == 0 || len(release.Media) == 0 {
+		return
+	}
+	mbTitlesByPos := make(map[string]string)
+	for _, medium := range release.Media {
+		for _, releaseTrack := range medium.Tracks {
+			key := fmt.Sprintf("%d-%d", medium.Position, releaseTrack.Position)
+			if title := common.UnityFixAll(coremusicbrainz.TrackTitleWithFeat(releaseTrack)); title != "" {
+				mbTitlesByPos[key] = title
+			}
+		}
+	}
+	for i := range trackDrafts {
+		if trackDrafts[i].MBTitle != "" {
+			continue
+		}
+		key := fmt.Sprintf("%d-%d", trackDrafts[i].DiscNumber, trackDrafts[i].TrackNumber)
+		if title := mbTitlesByPos[key]; title != "" {
+			trackDrafts[i].MBTitle = title
+		}
+	}
 }
 
 func extractPendingAlbumOriginalReleaseDate(release musicbrainzws2.Release) string {
@@ -973,6 +1014,7 @@ func (s *serviceImpl) resolveManualMaterial(
 			trackDrafts,
 			pendingAlbumTrackDraft{
 				Title:          title,
+				MBTitle:        common.UnityFixAll(strings.TrimSpace(track.MBTitle)),
 				TrackArtist:    trackArtist,
 				AlbumArtist:    albumArtist,
 				DiscNumber:     discNumber,
@@ -1001,6 +1043,7 @@ func (s *serviceImpl) resolveManualMaterial(
 			},
 		)
 		if lookupErr == nil {
+			fillDraftMBTitlesFromRelease(trackDrafts, rel)
 			if candidateReleaseType == "" {
 				candidateReleaseType = extractReleaseTypeFromRelease(rel)
 			}
@@ -1020,6 +1063,10 @@ func (s *serviceImpl) resolveManualMaterial(
 				ctx, 0, targetMBID,
 			); getErr == nil && existingReleaseMB.ID > 0 {
 				releaseMB = existingReleaseMB
+				var cachedRel musicbrainzws2.Release
+				if jsonErr := json.Unmarshal([]byte(existingReleaseMB.JSONData), &cachedRel); jsonErr == nil {
+					fillDraftMBTitlesFromRelease(trackDrafts, cachedRel)
+				}
 			} else {
 				releaseMB = &model.ReleaseMB{
 					MBID:     targetMBID,
@@ -1250,7 +1297,7 @@ func applyPendingAlbumStructureTx(
 				AlbumID:                resolvedAlbum.ID,
 				TrackNumber:            draft.TrackNumber,
 				DiscNumber:             draft.DiscNumber,
-				Track:                  draft.Title,
+				Track:                  cmp.Or(strings.TrimSpace(draft.MBTitle), draft.Title),
 				MusicBrainzRecordingID: draft.MusicBrainzID,
 			},
 			true,
@@ -1672,6 +1719,10 @@ func (s *serviceImpl) PreviewAlbumMBMaintenance(
 			}
 
 			chosenTitle := mbTitle
+			trackArtist := cmp.Or(
+				coremusicbrainz.TrackPrimaryArtist(track),
+				albumDetail.Album.Artist,
+			)
 			mbidStr := string(track.ID)
 			if string(track.Recording.ID) != "" {
 				mbidStr = string(track.Recording.ID)
@@ -1681,7 +1732,7 @@ func (s *serviceImpl) PreviewAlbumMBMaintenance(
 				DiscNumber:     discNum,
 				TrackNumber:    trackNum,
 				Title:          chosenTitle,
-				Artist:         albumDetail.Album.Artist,
+				Artist:         trackArtist,
 				Genre:          evidenceGenreTrack,
 				EvidenceGenre:  evidenceGenreTrack,
 				Duration:       int64(track.Length.Seconds()),
@@ -1698,7 +1749,7 @@ func (s *serviceImpl) PreviewAlbumMBMaintenance(
 					DiscNumber:     discNum,
 					TrackNumber:    trackNum,
 					Title:          chosenTitle,
-					Artist:         albumDetail.Album.Artist,
+					Artist:         trackArtist,
 					Genre:          evidenceGenreTrack,
 					Duration:       int64(track.Length.Seconds()),
 					MusicBrainzID:  mbidStr,
@@ -1750,6 +1801,9 @@ func (s *serviceImpl) ApplyAlbumMBMaintenance(
 	if err != nil || albumDetail == nil || albumDetail.Album.ID <= 0 {
 		return errors.New("album not found")
 	}
+	if albumDetail.Album.SyncStatus == 4 {
+		return errors.New("专辑已锁定 (sync_status=4)，请先解锁后再应用精选维护")
+	}
 
 	return model.InTx(
 		ctx, func(tx *gorm.DB) error {
@@ -1771,6 +1825,18 @@ func (s *serviceImpl) ApplyAlbumMBMaintenance(
 				candidateSubtitle = albumDetail.Album.NameSubtitle
 			}
 
+			mbTitlesByPos := make(map[string]string)
+			fillMBMap := func(rel musicbrainzws2.Release) {
+				for _, medium := range rel.Media {
+					for _, releaseTrack := range medium.Tracks {
+						key := fmt.Sprintf("%d-%d", medium.Position, releaseTrack.Position)
+						if t := common.UnityFixAll(coremusicbrainz.TrackTitleWithFeat(releaseTrack)); t != "" {
+							mbTitlesByPos[key] = t
+						}
+					}
+				}
+			}
+
 			targetMBID := strings.TrimSpace(input.MBID)
 			if targetMBID == "" && albumDetail.ReleaseMB != nil {
 				targetMBID = strings.TrimSpace(albumDetail.ReleaseMB.MBID)
@@ -1787,6 +1853,7 @@ func (s *serviceImpl) ApplyAlbumMBMaintenance(
 				)
 				var releaseMB *model.ReleaseMB
 				if lookupErr == nil {
+					fillMBMap(rel)
 					if candidateReleaseType == "" {
 						candidateReleaseType = extractReleaseTypeFromRelease(rel)
 					}
@@ -1806,6 +1873,10 @@ func (s *serviceImpl) ApplyAlbumMBMaintenance(
 						ctx, albumID, targetMBID,
 					); getErr == nil && existingReleaseMB.ID > 0 {
 						releaseMB = existingReleaseMB
+						var cachedRel musicbrainzws2.Release
+						if jsonErr := json.Unmarshal([]byte(existingReleaseMB.JSONData), &cachedRel); jsonErr == nil {
+							fillMBMap(cachedRel)
+						}
 					} else {
 						releaseMB = &model.ReleaseMB{
 							MBID:     targetMBID,
@@ -1837,7 +1908,13 @@ func (s *serviceImpl) ApplyAlbumMBMaintenance(
 				"release_date":          strings.TrimSpace(input.ManualAlbum.ReleaseDate),
 				"original_release_date": strings.TrimSpace(input.ManualAlbum.OriginalReleaseDate),
 				"country":               strings.TrimSpace(input.ManualAlbum.Country),
+				"status":                strings.TrimSpace(input.ManualAlbum.Status),
+				"packaging":             strings.TrimSpace(input.ManualAlbum.Packaging),
+				"barcode":               strings.TrimSpace(input.ManualAlbum.Barcode),
 				"sync_status":           3, // SyncStatusCuratedMaintenanceCompleted
+			}
+			if coverURL := strings.TrimSpace(input.ManualAlbum.CoverArtURL); coverURL != "" {
+				fields["cover_art_url"] = coverURL
 			}
 			if updateErr := model.UpdateAlbumFieldsTx(tx, albumID, fields); updateErr != nil {
 				return fmt.Errorf("update album fields tx error: %w", updateErr)
@@ -1878,6 +1955,11 @@ func (s *serviceImpl) ApplyAlbumMBMaintenance(
 					trackFields := map[string]interface{}{
 						"track":           title,
 						"artist":          strings.TrimSpace(manualTrack.Artist),
+						"album":           cleanedAlbumName,
+						"album_subtitle":  candidateSubtitle,
+						"album_artist":    strings.TrimSpace(input.ManualAlbum.AlbumArtist),
+						"track_number":    trackNum,
+						"disc_number":     discNum,
 						"genre":           genre,
 						"music_brainz_id": manualTrack.MusicBrainzID,
 					}
@@ -1894,7 +1976,10 @@ func (s *serviceImpl) ApplyAlbumMBMaintenance(
 						Artist:        strings.TrimSpace(manualTrack.Artist),
 						AlbumArtist:   strings.TrimSpace(input.ManualAlbum.AlbumArtist),
 						Track:         title,
-						Album:         strings.TrimSpace(input.ManualAlbum.Name),
+						TrackNumber:   trackNum,
+						DiscNumber:    discNum,
+						Album:         cleanedAlbumName,
+						AlbumSubtitle: candidateSubtitle,
 						Genre:         genre,
 						Duration:      manualTrack.Duration,
 						MusicBrainzID: manualTrack.MusicBrainzID,
@@ -1905,6 +1990,12 @@ func (s *serviceImpl) ApplyAlbumMBMaintenance(
 					targetTrackID = newTrack.ID
 				}
 
+				posKey := fmt.Sprintf("%d-%d", discNum, trackNum)
+				canonicalTATrack := cmp.Or(
+					common.UnityFixAll(strings.TrimSpace(manualTrack.MBTitle)),
+					mbTitlesByPos[posKey],
+					title,
+				)
 				var ta model.TrackAlbum
 				if err := tx.Where(
 					"album_id = ? AND track_id = ?", albumID, targetTrackID,
@@ -1913,7 +2004,7 @@ func (s *serviceImpl) ApplyAlbumMBMaintenance(
 						map[string]interface{}{
 							"disc_number":     discNum,
 							"track_number":    trackNum,
-							"track":           title,
+							"track":           canonicalTATrack,
 							"mb_recording_id": manualTrack.MusicBrainzID,
 						},
 					)
@@ -1923,7 +2014,7 @@ func (s *serviceImpl) ApplyAlbumMBMaintenance(
 						AlbumID:                albumID,
 						DiscNumber:             discNum,
 						TrackNumber:            trackNum,
-						Track:                  title,
+						Track:                  canonicalTATrack,
 						MusicBrainzRecordingID: manualTrack.MusicBrainzID,
 					}
 					_ = tx.Create(&newTA).Error

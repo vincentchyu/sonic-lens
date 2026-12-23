@@ -98,7 +98,30 @@ func TestNormalizeAlbumArtistAndCompilation(t *testing.T) {
 	assert.Equal(t, CompilationAlbumArtist, NormalizeAlbumArtist("various artists"))
 	assert.Equal(t, CompilationAlbumArtist, NormalizeAlbumArtist("群星 (Various Artists)"))
 	assert.Equal(t, "万能青年旅店", NormalizeAlbumArtist(" 萬能青年旅店 "))
+	assert.Equal(t, "Évelyne Brochu", NormalizeAlbumArtist("艾芙琳·布荷許"))
 	assert.Equal(t, "", NormalizeAlbumArtist("   "))
+}
+
+func TestNormalizeArtist(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{name: "繁体输入命中简体键_艾芙琳", input: "艾芙琳·布荷許", expected: "Évelyne Brochu"},
+		{name: "繁体输入命中简体键_重塑雕像的权利", input: "重塑雕像的權利", expected: "Re-TROS"},
+		{name: "含空白繁体输入", input: " 艾芙琳·布荷許 ", expected: "Évelyne Brochu"},
+		{name: "简体键直接命中", input: "艾芙琳·布荷许", expected: "Évelyne Brochu"},
+		{name: "英文别名映射", input: "Omnipotent Youth Society", expected: "万能青年旅店"},
+		{name: "普通艺术家与重音字符原样保留", input: "Évelyne Brochu", expected: "Évelyne Brochu"},
+		{name: "空字符串", input: "   ", expected: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, NormalizeArtist(tt.input))
+		})
+	}
 }
 
 func TestTrackCustomFit(t *testing.T) {
@@ -107,27 +130,16 @@ func TestTrackCustomFit(t *testing.T) {
 		input    string
 		expected string
 	}{
-		// 精确映射（含修复前会因先替换 Pt. 1 而漏掉小写的 In -> in）
-		{name: "The Wall Pt. 1", input: "Another Brick In the Wall, Pt. 1", expected: "Another Brick in the Wall, Part 1"},
-		{name: "The Wall Pt. 2", input: "Another Brick In the Wall, Pt. 2", expected: "Another Brick in the Wall, Part 2"},
-		{name: "The Wall Pt. 3", input: "Another Brick In the Wall, Pt. 3", expected: "Another Brick in the Wall, Part 3"},
-		{name: "What God Wants Pt. I", input: "What God Wants, Pt. I", expected: "What God Wants, Part I"},
-		{name: "What God Wants Pt. II", input: "What God Wants, Pt. II", expected: "What God Wants, Part II"},
-		{name: "What God Wants Pt. III", input: "What God Wants, Pt. III", expected: "What God Wants, Part III"},
-		{name: "Late Home Tonight Pt. I", input: "Late Home Tonight, Pt. I", expected: "Late Home Tonight, Part I"},
-		{name: "Late Home Tonight Pt. II", input: "Late Home Tonight, Pt. II", expected: "Late Home Tonight, Part II"},
-		{name: "Perfect Sense Pt. I", input: "Perfect Sense, Pt. I", expected: "Perfect Sense, Part I"},
-		{name: "Perfect Sense Pt. II", input: "Perfect Sense, Pt. II", expected: "Perfect Sense, Part II"},
-		{name: "Al-Akhtal Rhapsody Pt. I", input: "Al-Akhtal Rhapsody, Pt. I", expected: "Al-Akhtal Rhapsody, Part I"},
-		{name: "Al-Akhtal Rhapsody Pt. II", input: "Al-Akhtal Rhapsody, Pt. II", expected: "Al-Akhtal Rhapsody, Part II"},
-		{name: "Al-Akhtal Rhapsody Pt. III", input: "Al-Akhtal Rhapsody, Pt. III", expected: "Al-Akhtal Rhapsody, Part III"},
+		// 仅保留非规则拼写特例
 		{name: "蚂蚁 蚂蚁对齐库内", input: "蚂蚁 蚂蚁", expected: "蚂蚁蚂蚁"},
 		{name: "蚂蚁蚂蚁保持原样", input: "蚂蚁蚂蚁", expected: "蚂蚁蚂蚁"},
 		{name: "Leave It A Capella", input: "Leave It (A Capella Version)", expected: `Leave It ("a cappella" version)`},
-		{name: "Leave It Single Remix", input: "Leave It (Single Remix)", expected: "Leave It (single remix)"},
-		{name: "Shine On I-V", input: "Shine On You Crazy Diamond, Parts I–V", expected: "Shine On You Crazy Diamond, Pts. 1-5"},
-		{name: "Shine On VI-IX", input: "Shine On You Crazy Diamond, Parts VI–IX", expected: "Shine On You Crazy Diamond, Pts. 6-9"},
-		// 原生就是 Pt. 的曲目保持原样，不误伤 Apple Music 主力流水
+		// 已交由 NormalizeForIdentity 消化的跨源差异不再改写展示名
+		{name: "The Wall Pt. 1 原样保留", input: "Another Brick In the Wall, Pt. 1", expected: "Another Brick In the Wall, Pt. 1"},
+		{name: "Late Home Tonight Pt. I 原样保留", input: "Late Home Tonight, Pt. I", expected: "Late Home Tonight, Pt. I"},
+		{name: "Shine On I-V 原样保留", input: "Shine On You Crazy Diamond, Parts I–V", expected: "Shine On You Crazy Diamond, Parts I–V"},
+		{name: "Leave It Single Remix 原样保留", input: "Leave It (Single Remix)", expected: "Leave It (Single Remix)"},
+		// 原生就是 Pt. 的曲目保持原样
 		{name: "BALTHVS Pt. 1", input: "Sun Colored Eyes, Pt. 1", expected: "Sun Colored Eyes, Pt. 1"},
 		{name: "L'Eclair Pt. 2", input: "Taishi Koto, Pt. 2", expected: "Taishi Koto, Pt. 2"},
 		{name: "Squarepusher Pt. 13", input: "Male Pill, Pt. 13", expected: "Male Pill, Pt. 13"},
@@ -139,4 +151,78 @@ func TestTrackCustomFit(t *testing.T) {
 			assert.Equal(t, tt.expected, TrackCustomFit(tt.input))
 		})
 	}
+}
+
+func TestNormalizeForIdentity(t *testing.T) {
+	equalPairs := []struct {
+		name string
+		a    string
+		b    string
+	}{
+		{
+			name: "Late Home Tonight Pt. I vs Part I",
+			a:    "Late Home Tonight, Pt. I",
+			b:    "Late Home Tonight, Part I",
+		},
+		{
+			name: "Late Home Tonight Pt. I vs Part 1",
+			a:    "Late Home Tonight, Pt. I",
+			b:    "Late Home Tonight, Part 1",
+		},
+		{
+			name: "Another Brick Pt. 1 vs Part 1 大小写",
+			a:    "Another Brick In the Wall, Pt. 1",
+			b:    "Another Brick in the Wall, Part 1",
+		},
+		{
+			name: "What God Wants Pt. III vs Part III",
+			a:    "What God Wants, Pt. III",
+			b:    "What God Wants, Part III",
+		},
+		{
+			name: "Al-Akhtal Rhapsody Pt. II vs Part II",
+			a:    "Al-Akhtal Rhapsody, Pt. II",
+			b:    "Al-Akhtal Rhapsody, Part II",
+		},
+		{
+			name: "Shine On Parts I–V vs Pts. 1-5",
+			a:    "Shine On You Crazy Diamond, Parts I–V",
+			b:    "Shine On You Crazy Diamond, Pts. 1-5",
+		},
+		{
+			name: "Shine On Parts I–V vs (Pts. 1-5)",
+			a:    "Shine On You Crazy Diamond, Parts I–V",
+			b:    "Shine On You Crazy Diamond (Pts. 1-5)",
+		},
+		{
+			name: "Shine On Parts VI–IX vs Pts. 6-9",
+			a:    "Shine On You Crazy Diamond, Parts VI–IX",
+			b:    "Shine On You Crazy Diamond, Pts. 6-9",
+		},
+		{
+			name: "Leave It Single Remix 大小写",
+			a:    "Leave It (Single Remix)",
+			b:    "Leave It (single remix)",
+		},
+		{
+			name: "Funky Skull Pt. 1 & 2 vs Part I and II",
+			a:    "Funky Skull (Pt. 1 & 2)",
+			b:    "Funky Skull (Part I and II)",
+		},
+		{
+			name: "Symphony Vol. II vs Volume 2",
+			a:    "Symphony, Vol. II",
+			b:    "Symphony Volume 2",
+		},
+	}
+
+	for _, tc := range equalPairs {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, NormalizeForIdentity(tc.a), NormalizeForIdentity(tc.b))
+		})
+	}
+
+	// 防误伤校验
+	assert.Equal(t, "i want you", NormalizeForIdentity("I Want You"))
+	assert.NotEqual(t, NormalizeForIdentity("Late Home Tonight, Part I"), NormalizeForIdentity("Late Home Tonight, Part II"))
 }

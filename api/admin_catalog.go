@@ -1,0 +1,381 @@
+package api
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+
+	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+
+	"github.com/vincentchyu/sonic-lens/internal/logic/admin"
+	"github.com/vincentchyu/sonic-lens/internal/model"
+)
+
+type adminMergeRequest struct {
+	SourceID int64 `json:"source_id"`
+	TargetID int64 `json:"target_id"`
+	DryRun   bool  `json:"dry_run"`
+}
+
+type adminBatchUpdateRequest struct {
+	IDs           []int64        `json:"ids"`
+	Fields        map[string]any `json:"fields"`
+	SkipNormalize bool           `json:"skip_normalize"`
+}
+
+func registerAdminCatalogRoutes(r gin.IRoutes, adminService *admin.Service) {
+	// 1. album 管理（Tier 1：严禁物理 DELETE）
+	r.GET("/api/admin/albums", func(c *gin.Context) {
+		limit, offset := parseAdminPagination(c)
+		filter := model.AdminAlbumFilter{
+			Keyword:      c.Query("keyword"),
+			SyncStatus:   parseOptionalIntQuery(c, "sync_status"),
+			ReleaseType:  c.Query("release_type"),
+			Genre:        c.Query("genre"),
+			MissingCover: c.Query("missing_cover") == "1" || c.Query("missing_cover") == "true",
+			MissingGenre: c.Query("missing_genre") == "1" || c.Query("missing_genre") == "true",
+			SortBy:       c.Query("sort_by"),
+			SortOrder:    c.Query("sort_order"),
+			Limit:        limit,
+			Offset:       offset,
+		}
+		items, total, err := adminService.ListAlbums(c.Request.Context(), filter)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		respondAdminList(c, items, total, limit, offset)
+	})
+
+	r.GET("/api/admin/albums/:id", func(c *gin.Context) {
+		id, ok := parseAdminIDParam(c, "id")
+		if !ok {
+			return
+		}
+		item, err := adminService.GetAlbum(c.Request.Context(), id)
+		if err != nil {
+			status := http.StatusInternalServerError
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				status = http.StatusNotFound
+			}
+			c.JSON(status, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, item)
+	})
+
+	r.POST("/api/admin/albums", func(c *gin.Context) {
+		var req struct {
+			model.Album
+			SkipNormalize bool `json:"skip_normalize"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数格式错误"})
+			return
+		}
+		created, err := adminService.CreateAlbum(c.Request.Context(), &req.Album, req.SkipNormalize)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusCreated, created)
+	})
+
+	r.PUT("/api/admin/albums/:id", func(c *gin.Context) {
+		id, ok := parseAdminIDParam(c, "id")
+		if !ok {
+			return
+		}
+		var fields map[string]any
+		if err := c.ShouldBindJSON(&fields); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数格式错误"})
+			return
+		}
+		skip := extractSkipNormalize(fields)
+		updated, err := adminService.UpdateAlbum(c.Request.Context(), id, fields, skip)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, updated)
+	})
+
+	r.POST("/api/admin/albums/merge", func(c *gin.Context) {
+		var req adminMergeRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数格式错误"})
+			return
+		}
+		report, err := adminService.MergeAlbums(c.Request.Context(), req.SourceID, req.TargetID, req.DryRun)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, report)
+	})
+
+	// 2. track 管理（Tier 1：严禁物理 DELETE）
+	r.GET("/api/admin/tracks", func(c *gin.Context) {
+		limit, offset := parseAdminPagination(c)
+		albumID, _ := strconv.ParseInt(c.Query("album_id"), 10, 64)
+		filter := model.AdminTrackFilter{
+			Keyword:      c.Query("keyword"),
+			Source:       c.Query("source"),
+			Genre:        c.Query("genre"),
+			OrphanOnly:   c.Query("orphan") == "1" || c.Query("orphan") == "true",
+			MissingGenre: c.Query("missing_genre") == "1" || c.Query("missing_genre") == "true",
+			FavoriteOnly: c.Query("favorite") == "1" || c.Query("favorite") == "true",
+			AlbumID:      albumID,
+			SortBy:       c.Query("sort_by"),
+			SortOrder:    c.Query("sort_order"),
+			Limit:        limit,
+			Offset:       offset,
+		}
+		items, total, err := adminService.ListTracks(c.Request.Context(), filter)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		respondAdminList(c, items, total, limit, offset)
+	})
+
+	r.GET("/api/admin/tracks/:id", func(c *gin.Context) {
+		id, ok := parseAdminIDParam(c, "id")
+		if !ok {
+			return
+		}
+		item, err := adminService.GetTrack(c.Request.Context(), id)
+		if err != nil {
+			status := http.StatusInternalServerError
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				status = http.StatusNotFound
+			}
+			c.JSON(status, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, item)
+	})
+
+	r.POST("/api/admin/tracks", func(c *gin.Context) {
+		var req struct {
+			model.Track
+			SkipNormalize bool `json:"skip_normalize"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数格式错误"})
+			return
+		}
+		created, err := adminService.CreateTrack(c.Request.Context(), &req.Track, req.SkipNormalize)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusCreated, created)
+	})
+
+	r.PUT("/api/admin/tracks/:id", func(c *gin.Context) {
+		id, ok := parseAdminIDParam(c, "id")
+		if !ok {
+			return
+		}
+		var fields map[string]any
+		if err := c.ShouldBindJSON(&fields); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数格式错误"})
+			return
+		}
+		skip := extractSkipNormalize(fields)
+		updated, err := adminService.UpdateTrack(c.Request.Context(), id, fields, skip)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, updated)
+	})
+
+	r.POST("/api/admin/tracks/batch-update", func(c *gin.Context) {
+		var req adminBatchUpdateRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数格式错误"})
+			return
+		}
+		affected, err := adminService.BatchUpdateTracks(c.Request.Context(), req.IDs, req.Fields, req.SkipNormalize)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "ok", "affected": affected})
+	})
+
+	r.POST("/api/admin/tracks/merge", func(c *gin.Context) {
+		var req adminMergeRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数格式错误"})
+			return
+		}
+		report, err := adminService.MergeTracks(c.Request.Context(), req.SourceID, req.TargetID, req.DryRun)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, report)
+	})
+
+	r.POST("/api/admin/tracks/:id/favorite-sync", func(c *gin.Context) {
+		id, ok := parseAdminIDParam(c, "id")
+		if !ok {
+			return
+		}
+		var req struct {
+			Providers  []string `json:"providers"`
+			IsFavorite bool     `json:"is_favorite"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数格式错误"})
+			return
+		}
+		updatedTrack, results, err := adminService.SyncTrackFavorite(c.Request.Context(), id, req.Providers, req.IsFavorite)
+		if err != nil {
+			status := http.StatusBadRequest
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				status = http.StatusNotFound
+			}
+			c.JSON(status, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"track":   updatedTrack,
+			"results": results,
+		})
+	})
+
+	// 3. track_album 关联表管理（Tier 2：允许增改解绑）
+	r.GET("/api/admin/track-albums", func(c *gin.Context) {
+		limit, offset := parseAdminPagination(c)
+		albumID, _ := strconv.ParseInt(c.Query("album_id"), 10, 64)
+		trackID, _ := strconv.ParseInt(c.Query("track_id"), 10, 64)
+		items, total, err := adminService.ListTrackAlbums(
+			c.Request.Context(), albumID, trackID, c.Query("keyword"), limit, offset,
+			c.Query("sort_by"), c.Query("sort_order"),
+		)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		respondAdminList(c, items, total, limit, offset)
+	})
+
+	r.POST("/api/admin/track-albums", func(c *gin.Context) {
+		var item model.TrackAlbum
+		if err := c.ShouldBindJSON(&item); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数格式错误"})
+			return
+		}
+		created, err := adminService.CreateTrackAlbum(c.Request.Context(), &item)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusCreated, created)
+	})
+
+	r.PUT("/api/admin/track-albums/:id", func(c *gin.Context) {
+		id, ok := parseAdminIDParam(c, "id")
+		if !ok {
+			return
+		}
+		var fields map[string]any
+		if err := c.ShouldBindJSON(&fields); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数格式错误"})
+			return
+		}
+		updated, err := adminService.UpdateTrackAlbum(c.Request.Context(), id, fields)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, updated)
+	})
+
+	r.DELETE("/api/admin/track-albums/:id", func(c *gin.Context) {
+		id, ok := parseAdminIDParam(c, "id")
+		if !ok {
+			return
+		}
+		if err := adminService.DeleteTrackAlbum(c.Request.Context(), id); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+	})
+
+	// 4. genre 安全合并（补充现有 /api/genres*）
+	r.POST("/api/admin/genres/merge", func(c *gin.Context) {
+		var req adminMergeRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数格式错误"})
+			return
+		}
+		report, err := adminService.MergeGenres(c.Request.Context(), req.SourceID, req.TargetID)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, report)
+	})
+
+	// 5. artist_profile 全量 CRUD
+	r.GET("/api/admin/artist-profiles", func(c *gin.Context) {
+		limit, offset := parseAdminPagination(c)
+		items, total, err := adminService.ListArtistProfiles(c.Request.Context(), limit, offset, c.Query("keyword"))
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		respondAdminList(c, items, total, limit, offset)
+	})
+
+	r.POST("/api/admin/artist-profiles", func(c *gin.Context) {
+		var item model.ArtistProfile
+		if err := c.ShouldBindJSON(&item); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数格式错误"})
+			return
+		}
+		created, err := adminService.CreateArtistProfile(c.Request.Context(), &item)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusCreated, created)
+	})
+
+	r.PUT("/api/admin/artist-profiles/:id", func(c *gin.Context) {
+		id, ok := parseAdminIDParam(c, "id")
+		if !ok {
+			return
+		}
+		var fields map[string]any
+		if err := c.ShouldBindJSON(&fields); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数格式错误"})
+			return
+		}
+		updated, err := adminService.UpdateArtistProfile(c.Request.Context(), id, fields)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, updated)
+	})
+
+	r.DELETE("/api/admin/artist-profiles/:id", func(c *gin.Context) {
+		id, ok := parseAdminIDParam(c, "id")
+		if !ok {
+			return
+		}
+		if err := adminService.DeleteArtistProfile(c.Request.Context(), id); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+	})
+}

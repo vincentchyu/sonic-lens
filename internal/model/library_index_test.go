@@ -101,7 +101,7 @@ func TestGetTrackIndexRowsIncludesHasInsight(t *testing.T) {
 	mock.ExpectQuery(
 		regexp.QuoteMeta(
 			"SELECT t.id, t.artist, t.album, t.album_subtitle, t.track, t.play_count, t.track_number, t.disc_number, t.duration,\n" +
-				"t.is_apple_music_fav, t.is_last_fm_fav,\n" +
+				"t.is_apple_music_fav, t.is_last_fm_fav, t.is_listenbrainz_fav,\n" +
 				"EXISTS(\n" +
 				"    SELECT 1\n" +
 				"    FROM track_insight AS ti\n" +
@@ -115,11 +115,11 @@ func TestGetTrackIndexRowsIncludesHasInsight(t *testing.T) {
 			sqlmock.NewRows(
 				[]string{
 					"id", "artist", "album", "album_subtitle", "track", "play_count", "track_number", "disc_number",
-					"duration", "is_apple_music_fav", "is_last_fm_fav", "has_insight", "created_at", "updated_at",
+					"duration", "is_apple_music_fav", "is_last_fm_fav", "is_listenbrainz_fav", "has_insight", "created_at", "updated_at",
 				},
 			).AddRow(
 				int64(201), "Pink Floyd", "Wish You Were Here", "", "Wish You Were Here", 18, 4, 1,
-				338, true, false, true, modelTestNow, modelTestNow,
+				338, true, false, false, true, modelTestNow, modelTestNow,
 			),
 		)
 
@@ -137,7 +137,7 @@ func TestGetTrackIndexRowsByIDsIncludesHasInsight(t *testing.T) {
 	mock.ExpectQuery(
 		regexp.QuoteMeta(
 			"SELECT t.id, t.artist, t.album, t.album_subtitle, t.track, t.play_count, t.track_number, t.disc_number, t.duration,\n" +
-				"t.is_apple_music_fav, t.is_last_fm_fav,\n" +
+				"t.is_apple_music_fav, t.is_last_fm_fav, t.is_listenbrainz_fav,\n" +
 				"EXISTS(\n" +
 				"    SELECT 1\n" +
 				"    FROM track_insight AS ti\n" +
@@ -152,11 +152,11 @@ func TestGetTrackIndexRowsByIDsIncludesHasInsight(t *testing.T) {
 			sqlmock.NewRows(
 				[]string{
 					"id", "artist", "album", "album_subtitle", "track", "play_count", "track_number", "disc_number",
-					"duration", "is_apple_music_fav", "is_last_fm_fav", "has_insight", "created_at", "updated_at",
+					"duration", "is_apple_music_fav", "is_last_fm_fav", "is_listenbrainz_fav", "has_insight", "created_at", "updated_at",
 				},
 			).AddRow(
 				int64(202), "Pink Floyd", "Wish You Were Here", "", "Have a Cigar", 10, 3, 1,
-				307, false, false, false, modelTestNow, modelTestNow,
+				307, false, false, false, false, modelTestNow, modelTestNow,
 			),
 		)
 

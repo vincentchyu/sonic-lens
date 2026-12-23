@@ -230,14 +230,26 @@ private struct SonicMacSettingsView: View {
                     get: { loginItem.enabled },
                     set: { loginItem.setEnabled($0) }
                 ))
-                if loginItem.status == .requiresApproval {
-                    Text("请在系统设置的登录项中允许 SonicLens 菜单栏。")
+                switch loginItem.status {
+                case .enabled:
+                    Text("已启用：下次登录 macOS 时将自动启动菜单栏。")
                         .font(.caption)
+                        .foregroundStyle(.secondary)
+                case .requiresApproval:
+                    Text("等待系统批准：请在系统设置的登录项中允许 SonicLens 菜单栏。")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
                     Button("打开登录项设置") { loginItem.openSystemSettings() }
-                }
-                if loginItem.status == .notFound {
+                case .notFound:
                     Text("未找到菜单栏进程，请使用完整的 macOS 应用安装包。")
                         .font(.caption)
+                        .foregroundStyle(.secondary)
+                case .notRegistered:
+                    Text("当前未注册为登录项，开启后将在登录 macOS 时自动启动。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                @unknown default:
+                    EmptyView()
                 }
                 if let error = loginItem.errorMessage {
                     Text(error).font(.caption).foregroundStyle(.red)

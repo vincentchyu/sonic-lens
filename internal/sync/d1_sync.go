@@ -34,7 +34,7 @@ const (
 	// D1 单条语句最多支持 100 个参数，保留余量至 84 以兼容各表字段数并提升批大小。
 	d1MaxParamsPerStatement            = 84
 	d1ExecMaxRetries                   = 5
-	d1TrackUpsertFields                = 14
+	d1TrackUpsertFields                = 15
 	d1PlayRecordUpsertFields           = 21
 	d1TopAlbumUpsertFields             = 8
 	d1DriverName                       = "cfd1"
@@ -384,6 +384,15 @@ func (c *D1Client) ensureTracksSchema(ctx context.Context) error {
 		return err
 	}
 	if hasTrackNumber && hasDiscNumber {
+		if hasListenBrainzFav, colErr := c.tableHasColumn(ctx, "tracks", "is_listenbrainz_fav"); colErr != nil {
+			return colErr
+		} else if !hasListenBrainzFav {
+			if _, alterErr := c.execWithRetry(
+				ctx, "ALTER TABLE tracks ADD COLUMN is_listenbrainz_fav INTEGER DEFAULT 0",
+			); alterErr != nil {
+				return fmt.Errorf("failed to add is_listenbrainz_fav column to tracks table: %w", alterErr)
+			}
+		}
 		return c.ensureTracksIndexes(ctx)
 	}
 
@@ -407,6 +416,7 @@ func (c *D1Client) createTracksTable(ctx context.Context) error {
 			disc_number INTEGER DEFAULT 1,
 			is_apple_music_fav INTEGER DEFAULT 0,
 			is_last_fm_fav INTEGER DEFAULT 0,
+			is_listenbrainz_fav INTEGER DEFAULT 0,
 			created_at TEXT NOT NULL,
 			updated_at TEXT NOT NULL,
 			UNIQUE (artist, album, track, disc_number, track_number)
@@ -463,11 +473,11 @@ func (c *D1Client) migrateTracksTable(ctx context.Context, hasTrackNumber, hasDi
 	copySQL := fmt.Sprintf(
 		`INSERT INTO tracks (
 			artist, album, track, album_artist, play_count, genre, duration, source,
-			track_number, disc_number, is_apple_music_fav, is_last_fm_fav, created_at, updated_at
+			track_number, disc_number, is_apple_music_fav, is_last_fm_fav, is_listenbrainz_fav, created_at, updated_at
 		)
 		SELECT
 			artist, album, track, album_artist, COALESCE(play_count, 0), genre, duration, source,
-			%s, %s, COALESCE(is_apple_music_fav, 0), COALESCE(is_last_fm_fav, 0), created_at, updated_at
+			%s, %s, COALESCE(is_apple_music_fav, 0), COALESCE(is_last_fm_fav, 0), 0, created_at, updated_at
 		FROM tracks_legacy_backup`,
 		trackNumberExpr, discNumberExpr,
 	)
@@ -1205,7 +1215,7 @@ func (c *D1Client) upsertTracksBatch(ctx context.Context, tracks []*model.Track)
 	args := make([]any, 0, len(tracks)*numFields)
 
 	for i, track := range tracks {
-		placeholders[i] = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+		placeholders[i] = "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 		args = append(
 			args,
 			track.Artist,
@@ -1220,6 +1230,7 @@ func (c *D1Client) upsertTracksBatch(ctx context.Context, tracks []*model.Track)
 			track.DiscNumber,
 			boolToInt(track.IsAppleMusicFav),
 			boolToInt(track.IsLastFmFav),
+			boolToInt(track.IsListenBrainzFav),
 			track.CreatedAt.Format(time.RFC3339),
 			track.UpdatedAt.Format(time.RFC3339),
 		)
@@ -1229,7 +1240,7 @@ func (c *D1Client) upsertTracksBatch(ctx context.Context, tracks []*model.Track)
 		`
 		INSERT INTO tracks (
 			artist, album, track, album_artist, play_count, genre, duration, source, track_number, disc_number,
-			is_apple_music_fav, is_last_fm_fav, created_at, updated_at
+			is_apple_music_fav, is_last_fm_fav, is_listenbrainz_fav, created_at, updated_at
 		) VALUES %s
 		ON CONFLICT(artist, album, track, disc_number, track_number) DO UPDATE SET
 			album_artist = excluded.album_artist,
@@ -1239,6 +1250,7 @@ func (c *D1Client) upsertTracksBatch(ctx context.Context, tracks []*model.Track)
 			source = excluded.source,
 			is_apple_music_fav = excluded.is_apple_music_fav,
 			is_last_fm_fav = excluded.is_last_fm_fav,
+			is_listenbrainz_fav = excluded.is_listenbrainz_fav,
 			updated_at = excluded.updated_at
 		WHERE tracks.album_artist IS NOT excluded.album_artist
 			OR tracks.play_count IS NOT excluded.play_count
@@ -1247,6 +1259,7 @@ func (c *D1Client) upsertTracksBatch(ctx context.Context, tracks []*model.Track)
 			OR tracks.source IS NOT excluded.source
 			OR tracks.is_apple_music_fav IS NOT excluded.is_apple_music_fav
 			OR tracks.is_last_fm_fav IS NOT excluded.is_last_fm_fav
+			OR tracks.is_listenbrainz_fav IS NOT excluded.is_listenbrainz_fav
 			OR tracks.updated_at IS NOT excluded.updated_at
 	`, strings.Join(placeholders, ", "),
 	)

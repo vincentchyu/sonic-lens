@@ -199,11 +199,14 @@ type WsTrackData struct {
 	AlbumID         int64                     `json:"album_id,omitzero"`
 	AlbumSubtitle   string                    `json:"album_subtitle"`
 	Artist          string                    `json:"artist"`
-	AppleMusic      bool                      `json:"apple_music"`
-	LastFM          bool                      `json:"lastfm"`
-	AppleMusicState common.TrackFavoriteState `json:"apple_music_state"`
-	LastFMState     common.TrackFavoriteState `json:"lastfm_state"`
-	FavoriteState   common.TrackFavoriteState `json:"favorite_state"`
+	AppleMusic        bool                                 `json:"apple_music"`
+	LastFM            bool                                 `json:"lastfm"`
+	ListenBrainz      bool                                 `json:"listenbrainz"`
+	AppleMusicState   common.TrackFavoriteState            `json:"apple_music_state"`
+	LastFMState       common.TrackFavoriteState            `json:"lastfm_state"`
+	ListenBrainzState common.TrackFavoriteState            `json:"listenbrainz_state"`
+	ProviderFavorites map[string]common.TrackFavoriteState `json:"provider_favorites,omitempty"`
+	FavoriteState     common.TrackFavoriteState            `json:"favorite_state"`
 	Duration        int64                     `json:"duration"`     // 歌曲时长，单位秒
 	Position        int64                     `json:"position"`     // 歌曲当前播放位置，单位秒
 	PositionMs      int64                     `json:"position_ms"`  // 歌曲当前播放位置，单位毫秒

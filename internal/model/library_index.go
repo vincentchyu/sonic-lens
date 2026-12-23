@@ -33,8 +33,9 @@ type TrackIndexRow struct {
 	TrackNumber     int8      `json:"track_number"`
 	DiscNumber      int8      `json:"disc_number"`
 	Duration        int64     `json:"duration"`
-	IsAppleMusicFav bool      `json:"is_apple_music_fav"`
-	IsLastFmFav     bool      `json:"is_last_fm_fav"`
+	IsAppleMusicFav   bool      `json:"is_apple_music_fav"`
+	IsLastFmFav       bool      `json:"is_last_fm_fav"`
+	IsListenBrainzFav bool      `json:"is_listenbrainz_fav"`
 	HasInsight      bool      `json:"has_insight"`
 	CreatedAt       time.Time `json:"created_at"`
 	UpdatedAt       time.Time `json:"updated_at"`
@@ -117,7 +118,7 @@ func GetTrackIndexRows(ctx context.Context, since time.Time) ([]*TrackIndexRow, 
 		Table("track AS t").
 		Select(
 			`t.id, t.artist, t.album, t.album_subtitle, t.track, t.play_count, t.track_number, t.disc_number, t.duration,
-t.is_apple_music_fav, t.is_last_fm_fav,
+t.is_apple_music_fav, t.is_last_fm_fav, t.is_listenbrainz_fav,
 EXISTS(
     SELECT 1
     FROM track_insight AS ti
@@ -148,7 +149,7 @@ func GetTrackIndexRowsByIDs(ctx context.Context, ids []int64) ([]*TrackIndexRow,
 		Table("track AS t").
 		Select(
 			`t.id, t.artist, t.album, t.album_subtitle, t.track, t.play_count, t.track_number, t.disc_number, t.duration,
-t.is_apple_music_fav, t.is_last_fm_fav,
+t.is_apple_music_fav, t.is_last_fm_fav, t.is_listenbrainz_fav,
 EXISTS(
     SELECT 1
     FROM track_insight AS ti

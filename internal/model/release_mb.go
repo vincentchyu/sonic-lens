@@ -27,15 +27,19 @@ func SaveReleaseMB(ctx context.Context, r *ReleaseMB) error {
 	return SaveReleaseMBTx(GetDB().WithContext(ctx), r)
 }
 
-// SaveReleaseMBTx 在事务内写入或更新 release_mb 缓存。
+// SaveReleaseMBTx 在事务内写入或更新 release_mb 缓存，命中已有记录时回填 r.ID。
 func SaveReleaseMBTx(tx *gorm.DB, r *ReleaseMB) error {
 	var existing ReleaseMB
 	err := tx.Where("mbid = ? AND album_id = ?", r.MBID, r.AlbumID).First(&existing).Error
 	if err == nil {
-		return tx.Model(&existing).Updates(map[string]interface{}{
+		if err := tx.Model(&existing).Updates(map[string]interface{}{
 			"name":      r.Name,
 			"json_data": r.JSONData,
-		}).Error
+		}).Error; err != nil {
+			return err
+		}
+		r.ID = existing.ID
+		return nil
 	}
 
 	return tx.Create(r).Error

@@ -54,6 +54,7 @@ type RemoteClient interface {
 
 // AlbumNeoDBView 为对外展示与上下文消费提供的结构化专辑 NeoDB 视图。
 type AlbumNeoDBView struct {
+	ID                 int64     `json:"id"`
 	AlbumID            int64     `json:"album_id"`
 	NeoDBUUID          string    `json:"neodb_uuid"`
 	NeoDBURL           string    `json:"neodb_url"`
@@ -833,6 +834,7 @@ func toAlbumNeoDBView(record *model.AlbumNeoDB) *AlbumNeoDBView {
 	}
 
 	return &AlbumNeoDBView{
+		ID:                 record.ID,
 		AlbumID:            record.AlbumID,
 		NeoDBUUID:          record.NeoDBUUID,
 		NeoDBURL:           record.NeoDBURL,

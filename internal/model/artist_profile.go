@@ -45,7 +45,13 @@ func ListArtistProfiles(ctx context.Context, limit, offset int, keyword string) 
 	if keyword != "" {
 		like := "%" + keyword + "%"
 		normalized := NormalizeArtistProfileKey(keyword)
-		if normalized != "" {
+		if idVal, ok := parsePositiveID(keyword); ok {
+			if normalized != "" {
+				db = db.Where("id = ? OR artist_name LIKE ? OR normalized_artist_key LIKE ?", idVal, like, "%"+normalized+"%")
+			} else {
+				db = db.Where("id = ? OR artist_name LIKE ?", idVal, like)
+			}
+		} else if normalized != "" {
 			db = db.Where("artist_name LIKE ? OR normalized_artist_key LIKE ?", like, "%"+normalized+"%")
 		} else {
 			db = db.Where("artist_name LIKE ?", like)
@@ -62,6 +68,89 @@ func ListArtistProfiles(ctx context.Context, limit, offset int, keyword string) 
 		return nil, 0, err
 	}
 	return rows, total, nil
+}
+
+// ArtistCandidateRow 描述从曲库聚合出的热门艺术家候选统计。
+type ArtistCandidateRow struct {
+	ArtistName string `gorm:"column:artist_name" json:"artist_name"`
+	PlayCount  int64  `gorm:"column:play_count" json:"play_count"`
+	TrackCount int64  `gorm:"column:track_count" json:"track_count"`
+}
+
+// ListArtistCandidatesFromTracks 从 track 表按播放量与曲目数双维度聚合候选艺术家，
+// 确保“播放最多”和“收歌最全”两个维度的头部艺人均能进入候选列表，不受 top_artist_stat 快照行数限制。
+func ListArtistCandidatesFromTracks(ctx context.Context, limit int) ([]ArtistCandidateRow, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	db := GetDB().WithContext(ctx)
+
+	var byPlays []ArtistCandidateRow
+	if err := db.Table("track").
+		Select("TRIM(artist) AS artist_name, COALESCE(SUM(play_count), 0) AS play_count, COUNT(*) AS track_count").
+		Where("artist <> '' AND TRIM(artist) <> ''").
+		Group("TRIM(artist)").
+		Order("play_count DESC, track_count DESC, artist_name ASC").
+		Limit(limit).
+		Scan(&byPlays).Error; err != nil {
+		return nil, err
+	}
+
+	var byTracks []ArtistCandidateRow
+	if err := db.Table("track").
+		Select("TRIM(artist) AS artist_name, COALESCE(SUM(play_count), 0) AS play_count, COUNT(*) AS track_count").
+		Where("artist <> '' AND TRIM(artist) <> ''").
+		Group("TRIM(artist)").
+		Order("track_count DESC, play_count DESC, artist_name ASC").
+		Limit(limit).
+		Scan(&byTracks).Error; err != nil {
+		return nil, err
+	}
+
+	merged := make([]ArtistCandidateRow, 0, min(len(byPlays)+len(byTracks), limit))
+	seen := make(map[string]int, len(byPlays)+len(byTracks))
+	appendRows := func(rows []ArtistCandidateRow) {
+		for _, r := range rows {
+			name := strings.TrimSpace(r.ArtistName)
+			key := NormalizeArtistProfileKey(name)
+			if key == "" {
+				continue
+			}
+			if idx, exists := seen[key]; exists {
+				if r.PlayCount > merged[idx].PlayCount {
+					merged[idx].PlayCount = r.PlayCount
+				}
+				if r.TrackCount > merged[idx].TrackCount {
+					merged[idx].TrackCount = r.TrackCount
+				}
+				continue
+			}
+			if len(merged) >= limit {
+				continue
+			}
+			r.ArtistName = name
+			seen[key] = len(merged)
+			merged = append(merged, r)
+		}
+	}
+
+	// 交替插入两个维度的头部，保证播放榜与收歌榜在 limit 内都能完整覆盖。
+	maxLen := max(len(byPlays), len(byTracks))
+	for i := range maxLen {
+		if i < len(byPlays) {
+			appendRows(byPlays[i : i+1])
+		}
+		if i < len(byTracks) {
+			appendRows(byTracks[i : i+1])
+		}
+		if len(merged) >= limit {
+			break
+		}
+	}
+	return merged, nil
 }
 
 // GetArtistProfilesByNames 按艺术家名批量查询资料。
