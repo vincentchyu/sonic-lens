@@ -29,7 +29,24 @@ type Config struct {
 	NeoDB         NeoDBConfig         `yaml:"neodb"`
 	Scrobblers    []string            `yaml:"scrobblers"`
 	IsDev         bool                `yaml:"isDev"`
+	Dev           DevConfig           `yaml:"dev"`
 	Lyrics        LyricsConfig        `yaml:"lyrics"`
+}
+
+// DevConfig 控制开发与首次体验阶段的数据库自动建表与演示数据初始化行为。
+type DevConfig struct {
+	AutoMigrate  bool `yaml:"autoMigrate"`
+	SeedDemoData bool `yaml:"seedDemoData"`
+}
+
+// ShouldAutoMigrate 返回启动时是否应执行 GORM AutoMigrate（兼容顶层 isDev 与 dev.autoMigrate）。
+func (c Config) ShouldAutoMigrate() bool {
+	return c.IsDev || c.Dev.AutoMigrate
+}
+
+// ShouldSeedDemoData 返回启动时是否应在空库场景下导入开发者 Top 10 演示数据。
+func (c Config) ShouldSeedDemoData() bool {
+	return c.Dev.SeedDemoData
 }
 
 type ScrobblerConfig struct {

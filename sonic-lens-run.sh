@@ -37,7 +37,7 @@ case "$1" in
     lsof -i :8082 || echo "8082 端口未在监听"
     ;;
   logs|log)
-    tail -f "$PROJECT_ROOT/.logs/launchd_stdout.log" "$PROJECT_ROOT/.logs/launchd_stderr.log"
+    tail -f "$PROJECT_ROOT/.logs/go_lastfm-scrobbler.log" "$PROJECT_ROOT/.logs/launchd_stderr.log"
     ;;
   client-install|client|install-client)
     echo "=========================================="

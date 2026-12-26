@@ -87,6 +87,7 @@ struct HomeContentView: View {
                             SonicJournalAlbumStage(
                                 items: Array(hotPresentation.albums.prefix(1 + maxCompanions)),
                                 artworkBaseURL: currentServer?.artworkBaseURL,
+                                apiBaseURL: currentServer?.baseURL,
                                 totalAlbumsCount: hotPresentation.totalAlbumsCount,
                                 periodDays: viewModel.topAlbumsDays,
                                 maxCompanions: maxCompanions,
@@ -127,6 +128,7 @@ struct HomeContentView: View {
                         SonicJournalAlbumStage(
                             items: Array(hotPresentation.albums.prefix(1 + maxCompanions)),
                             artworkBaseURL: currentServer?.artworkBaseURL,
+                            apiBaseURL: currentServer?.baseURL,
                             totalAlbumsCount: hotPresentation.totalAlbumsCount,
                             periodDays: viewModel.topAlbumsDays,
                             maxCompanions: maxCompanions,

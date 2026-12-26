@@ -57,6 +57,7 @@ struct PhoneHomeView: View {
                     SonicJournalAlbumStage(
                         items: Array(hotPresentation.albums.prefix(6)),
                         artworkBaseURL: store.currentServer?.artworkBaseURL,
+                        apiBaseURL: store.currentServer?.baseURL,
                         totalAlbumsCount: hotPresentation.totalAlbumsCount,
                         periodDays: viewModel.topAlbumsDays,
                         compact: true,

@@ -21,7 +21,7 @@
 	<key>WorkingDirectory</key>
 	<string>__PROJECT_ROOT__</string>
 	<key>StandardOutPath</key>
-	<string>__PROJECT_ROOT__/.logs/launchd_stdout.log</string>
+	<string>/dev/null</string>
 	<key>StandardErrorPath</key>
 	<string>__PROJECT_ROOT__/.logs/launchd_stderr.log</string>
 	<!-- 在登录时自动启动 -->

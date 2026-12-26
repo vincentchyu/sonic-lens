@@ -244,6 +244,7 @@ struct AlbumListView: View {
 
     var body: some View {
         let artworkBaseURL = store.currentServer?.artworkBaseURL
+        let apiBaseURL = store.currentServer?.baseURL
 
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
@@ -272,7 +273,7 @@ struct AlbumListView: View {
                     LazyVGrid(columns: columns, spacing: 18) {
                         ForEach(Array(viewModel.albums.enumerated()), id: \.element.id) { index, album in
                             NavigationLink(destination: albumDetailDestination(albumID: album.id)) {
-                                AlbumGridCard(album: album, artworkBaseURL: artworkBaseURL)
+                                AlbumGridCard(album: album, artworkBaseURL: artworkBaseURL, apiBaseURL: apiBaseURL)
                             }
                             .buttonStyle(.plain)
                             .onAppear {
@@ -317,11 +318,12 @@ struct AlbumListView: View {
 struct AlbumGridCard: View {
     let album: Album
     let artworkBaseURL: URL?
+    let apiBaseURL: URL?
     @State private var isHovered = false
     @Environment(\.sonicPerformanceModeEnabled) private var performanceModeEnabled
 
     var body: some View {
-        let artworkURL = ArtworkURLResolver.resolveArtworkPath(album.coverArtURL, artworkBaseURL: artworkBaseURL)
+        let artworkURL = ArtworkURLResolver.resolveArtworkPath(album.coverArtURL, artworkBaseURL: artworkBaseURL, apiBaseURL: apiBaseURL)
         let hoverEnabled = !performanceModeEnabled
         let hoverFill = isHovered && hoverEnabled ? Color.primary.opacity(0.04) : Color.clear
 

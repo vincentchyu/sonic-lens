@@ -30,12 +30,15 @@ func ConversionSimplifiedFx(target string) string {
 		return target
 	}
 
-	// 使用unicode包判断字符串是否包含中文字符
+	// 使用 unicode 包判断：若包含日文假名（平假名/片假名），直接原样返回，
+	// 严禁用中文 OpenCC t2s 篡改日文汉字（如 驚異の凡才、君の鼓動は君にしか鳴らせない）。
 	hasChinese := false
 	for _, r := range target {
+		if unicode.Is(unicode.Hiragana, r) || unicode.Is(unicode.Katakana, r) {
+			return target
+		}
 		if unicode.Is(unicode.Han, r) {
 			hasChinese = true
-			break
 		}
 	}
 

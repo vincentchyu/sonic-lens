@@ -49,7 +49,7 @@ export function setMediaBaseURL(base) {
 export function mediaURL(raw) {
     const val = String(raw || '').trim();
     if (!val) return '';
-    if (/^(https?:|data:|blob:)/i.test(val)) return val;
+    if (/^(https?:|data:|blob:)/i.test(val) || val.startsWith('/static/')) return val;
     if (!mediaBaseURL) return val;
     return val.startsWith('/') ? `${mediaBaseURL}${val}` : `${mediaBaseURL}/${val}`;
 }

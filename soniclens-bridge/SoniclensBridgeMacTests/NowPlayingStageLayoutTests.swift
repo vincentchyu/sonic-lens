@@ -423,3 +423,28 @@ final class NowPlayingStageLayoutTests: XCTestCase {
         XCTAssertFalse(vm.generationStatusMessage?.contains("灵动岛") ?? true)
     }
 }
+
+final class NowPlayingStopMessageTests: XCTestCase {
+    @MainActor
+    func testStopWithEmptyFavoriteStatesClearsPausedPlayback() async {
+        let server = ServerConfig(name: "测试服务端", host: "127.0.0.1", port: 8082)
+        let service = NowPlayingService(server: server)
+        let store = PlaybackStore()
+        service.onUpdate = { store.update(nowPlaying: $0, source: $1) }
+
+        service.handle(.string(#"{"type":"paused","source":"Apple Music","data":{"artist":"测试艺人","title":"测试曲目"}}"#))
+        XCTAssertEqual(store.nowPlaying?.track, "测试曲目")
+        XCTAssertTrue(store.isPaused)
+        XCTAssertTrue(store.hasActiveNowPlaying)
+
+        service.handle(.string(#"{"type":"stop","source":"Apple Music","data":{"artist":"","title":"","apple_music_state":"","lastfm_state":"","favorite_state":""}}"#))
+        XCTAssertNil(store.nowPlaying)
+        XCTAssertNil(store.nowPlayingSource)
+        XCTAssertFalse(store.hasActiveNowPlaying)
+
+        // 无曲目数据的暂停帧不能再从缓存恢复已经停止的曲目或来源。
+        service.handle(.string(#"{"type":"paused"}"#))
+        XCTAssertNil(store.nowPlaying)
+        XCTAssertNil(store.nowPlayingSource)
+    }
+}

@@ -316,7 +316,7 @@ func registerAdminCatalogRoutes(r gin.IRoutes, adminService *admin.Service) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数格式错误"})
 			return
 		}
-		report, err := adminService.MergeGenres(c.Request.Context(), req.SourceID, req.TargetID)
+		report, err := adminService.MergeGenres(c.Request.Context(), req.SourceID, req.TargetID, req.DryRun)
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 			return
@@ -373,6 +373,126 @@ func registerAdminCatalogRoutes(r gin.IRoutes, adminService *admin.Service) {
 			return
 		}
 		if err := adminService.DeleteArtistProfile(c.Request.Context(), id); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+	})
+
+	// 6. artist_profile 的 MusicBrainz 搜索、多语言别名拉取与批量导入
+	r.GET("/api/admin/artist-profiles/mb-search", func(c *gin.Context) {
+		candidates, err := adminService.SearchMusicBrainzArtists(c.Request.Context(), c.Query("keyword"))
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"items": candidates})
+	})
+
+	r.GET("/api/admin/artist-profiles/:id/mb-aliases", func(c *gin.Context) {
+		id, ok := parseAdminIDParam(c, "id")
+		if !ok {
+			return
+		}
+		resp, err := adminService.FetchArtistMBAliases(c.Request.Context(), id, c.Query("mbid"))
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, resp)
+	})
+
+	r.POST("/api/admin/artist-profiles/:id/mb-aliases/import", func(c *gin.Context) {
+		id, ok := parseAdminIDParam(c, "id")
+		if !ok {
+			return
+		}
+		var req struct {
+			ArtistMBID    string                       `json:"artist_mbid"`
+			CanonicalName string                       `json:"canonical_name"`
+			Aliases       []admin.ImportArtistAliasItem `json:"aliases"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数格式错误"})
+			return
+		}
+		imported, err := adminService.ImportArtistMBAliases(c.Request.Context(), id, req.ArtistMBID, req.CanonicalName, req.Aliases)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "ok", "imported_count": imported})
+	})
+
+	// 7. artist_alias 全量 CRUD 与待确认审批（写操作即时热刷新内存缓存）
+	r.POST("/api/admin/artist-aliases/backfill", func(c *gin.Context) {
+		var req model.ArtistBackfillRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数格式错误"})
+			return
+		}
+		report, err := adminService.BackfillArtistHistory(c.Request.Context(), req)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, report)
+	})
+
+	r.GET("/api/admin/artist-aliases", func(c *gin.Context) {
+		limit, offset := parseAdminPagination(c)
+		res, err := adminService.ListArtistAliases(c.Request.Context(), c.Query("status"), c.Query("keyword"), limit, offset)
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{
+			"items":         res.Items,
+			"total":         res.Total,
+			"pending_count": res.PendingCount,
+			"limit":         limit,
+			"offset":        offset,
+		})
+	})
+
+	r.POST("/api/admin/artist-aliases", func(c *gin.Context) {
+		var item model.ArtistAlias
+		if err := c.ShouldBindJSON(&item); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数格式错误"})
+			return
+		}
+		saved, err := adminService.CreateArtistAlias(c.Request.Context(), &item)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusCreated, saved)
+	})
+
+	r.PUT("/api/admin/artist-aliases/:id", func(c *gin.Context) {
+		id, ok := parseAdminIDParam(c, "id")
+		if !ok {
+			return
+		}
+		var fields map[string]any
+		if err := c.ShouldBindJSON(&fields); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数格式错误"})
+			return
+		}
+		updated, err := adminService.UpdateArtistAlias(c.Request.Context(), id, fields)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, updated)
+	})
+
+	r.DELETE("/api/admin/artist-aliases/:id", func(c *gin.Context) {
+		id, ok := parseAdminIDParam(c, "id")
+		if !ok {
+			return
+		}
+		if err := adminService.DeleteArtistAlias(c.Request.Context(), id); err != nil {
 			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 			return
 		}

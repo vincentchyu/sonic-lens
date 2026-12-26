@@ -214,7 +214,8 @@ struct GenreAlbumsSheet: View {
                 } label: {
                     AlbumGridCard(
                         album: album,
-                        artworkBaseURL: store.currentServer?.artworkBaseURL
+                        artworkBaseURL: store.currentServer?.artworkBaseURL,
+                        apiBaseURL: store.currentServer?.baseURL
                     )
                 }
                 .buttonStyle(.plain)

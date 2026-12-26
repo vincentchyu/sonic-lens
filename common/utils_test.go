@@ -124,6 +124,17 @@ func TestNormalizeArtist(t *testing.T) {
 	}
 }
 
+func TestConversionSimplifiedFxPreservesJapaneseKanaStrings(t *testing.T) {
+	// 含日文假名的标题严禁用中文 OpenCC t2s 篡改日文汉字
+	assert.Equal(t, "君の鼓動は君にしか鳴らせない", ConversionSimplifiedFx("君の鼓動は君にしか鳴らせない"))
+	assert.Equal(t, "驚異の凡才", ConversionSimplifiedFx("驚異の凡才"))
+	assert.Equal(t, "グロテスク (feat. 安室奈美恵)", ConversionSimplifiedFx("グロテスク (feat. 安室奈美恵)"))
+
+	// 纯中文繁体仍正常转简体
+	assert.Equal(t, "万能青年旅店", ConversionSimplifiedFx("萬能青年旅店"))
+	assert.Equal(t, "发如雪", ConversionSimplifiedFx("髮如雪"))
+}
+
 func TestTrackCustomFit(t *testing.T) {
 	tests := []struct {
 		name     string

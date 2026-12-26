@@ -25,6 +25,11 @@ type AdminTableMeta struct {
 
 // AdminOverviewAlerts 聚合后台需要优先介入处理的异常待办计数。
 type AdminOverviewAlerts struct {
+	UnlockedAlbums          int64 `json:"unlocked_albums"`
+	UnmatchedGenres         int64 `json:"unmatched_genres"`
+	ArtistProfiles          int64 `json:"artist_profiles"`
+	UnappliedPlayRecords    int64 `json:"unapplied_play_records"`
+	OutboxUnfinished        int64 `json:"outbox_unfinished"`
 	UnattributedPlayRecords int64 `json:"unattributed_play_records"`
 	UnscrobbledPlayRecords  int64 `json:"unscrobbled_play_records"`
 	PendingFavoriteEvents   int64 `json:"pending_favorite_events"`
@@ -243,6 +248,11 @@ func GetAdminOverviewAlertsTx(db *gorm.DB) (*AdminOverviewAlerts, error) {
 		return cnt
 	}
 
+	alerts.UnlockedAlbums = safeCount("album", "sync_status <> ?", 4)
+	alerts.UnmatchedGenres = int64(len(GetUnmatchedGenres()))
+	alerts.ArtistProfiles = safeCount("artist_profile", "")
+	alerts.UnappliedPlayRecords = safeCount("track_play_records", "library_applied = 0")
+	alerts.OutboxUnfinished = safeCount("scrobble_outbox", "status <> ?", ScrobbleOutboxStatusDone)
 	alerts.UnattributedPlayRecords = safeCount("track_play_records", "album_id = 0 OR resolved_track_id = 0")
 	alerts.UnscrobbledPlayRecords = safeCount("track_play_records", "scrobbled = 0")
 	alerts.PendingFavoriteEvents = safeCount("track_favorite_event", "applied = 0")
@@ -251,7 +261,7 @@ func GetAdminOverviewAlertsTx(db *gorm.DB) (*AdminOverviewAlerts, error) {
 	alerts.AlbumsMissingCover = safeCount("album", "(cover_art_url = '' OR cover_art_url IS NULL) AND (cover_art_object_key = '' OR cover_art_object_key IS NULL)")
 	alerts.AlbumsMissingGenre = safeCount("album", "genre = '' OR genre IS NULL")
 	alerts.RunningOrFailedJobs = safeCount("insight_job", "status IN ?", []string{"queued", "running", "failed"})
-	alerts.PendingWorkItems = safeCount("pending_album_work_item", "status IN ?", []string{"pending", "working", "failed"})
+	alerts.PendingWorkItems = safeCount("pending_album_work_item", "status IN ? AND resolved_album_id = 0", pendingAlbumOpenStatuses)
 	alerts.LyricsMissingTrackID = safeCount("track_lyrics", "track_id = 0 OR track_id IS NULL")
 
 	var orphanTracks int64

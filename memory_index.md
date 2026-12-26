@@ -1,5 +1,10 @@
 # 记忆索引
 
+## 2026-12-26
+
+- **聚合摘要**：修复 Apple Music 启停状态同步：客户端按消息类型处理 `stop`，不再因空收藏状态拒绝停止帧。
+- **特性清单**：[feature_manifest.md](./memory/2026-12-26/feature_manifest.md)
+
 ## 2026-12-23
 
 - **聚合摘要**：接入 ListenBrainz、可插拔多端上报/收藏抽象中枢（`core/scrobbleprovider`）与 `scrobble_outbox` 熔断批量补推链路：

@@ -50,6 +50,91 @@ type LibrarySyncDelta struct {
 	Version         int64
 }
 
+// hydrateAlbumIndexHasInsight 一次性加载启用中的专辑音眸键并在内存中 O(1) 回填 HasInsight，
+// 避免在 SQL 中使用带 OR 的相关子查询触发 MySQL 逐行扫表。
+func hydrateAlbumIndexHasInsight(ctx context.Context, rows []*AlbumIndexRow) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	var insights []struct {
+		AlbumID int64  `gorm:"column:album_id"`
+		Artist  string `gorm:"column:artist"`
+		Album   string `gorm:"column:album"`
+	}
+	if err := GetDB().WithContext(ctx).
+		Table("album_insight").
+		Select("album_id, artist, album").
+		Where("is_disabled = false").
+		Find(&insights).Error; err != nil {
+		return err
+	}
+	byAlbumID := make(map[int64]struct{}, len(insights))
+	byIdentity := make(map[string]struct{})
+	for _, ai := range insights {
+		if ai.AlbumID > 0 {
+			byAlbumID[ai.AlbumID] = struct{}{}
+			continue
+		}
+		byIdentity[ai.Artist+"\x00"+ai.Album] = struct{}{}
+	}
+	for _, row := range rows {
+		if row == nil {
+			continue
+		}
+		if _, ok := byAlbumID[row.ID]; ok {
+			row.HasInsight = true
+			continue
+		}
+		if _, ok := byIdentity[row.Artist+"\x00"+row.Name]; ok {
+			row.HasInsight = true
+		}
+	}
+	return nil
+}
+
+// hydrateTrackIndexHasInsight 一次性加载启用中的曲目音眸键并在内存中 O(1) 回填 HasInsight，
+// 消除原 SQL EXISTS (... OR (...)) 导致 MySQL 退化为 DEPENDENT SUBQUERY（1.6s+）。
+func hydrateTrackIndexHasInsight(ctx context.Context, rows []*TrackIndexRow) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	var insights []struct {
+		TrackID int64  `gorm:"column:track_id"`
+		Artist  string `gorm:"column:artist"`
+		Album   string `gorm:"column:album"`
+		Track   string `gorm:"column:track"`
+	}
+	if err := GetDB().WithContext(ctx).
+		Table("track_insight").
+		Select("track_id, artist, album, track").
+		Where("is_disabled = false").
+		Find(&insights).Error; err != nil {
+		return err
+	}
+	byTrackID := make(map[int64]struct{}, len(insights))
+	byIdentity := make(map[string]struct{})
+	for _, ti := range insights {
+		if ti.TrackID > 0 {
+			byTrackID[ti.TrackID] = struct{}{}
+			continue
+		}
+		byIdentity[ti.Artist+"\x00"+ti.Album+"\x00"+ti.Track] = struct{}{}
+	}
+	for _, row := range rows {
+		if row == nil {
+			continue
+		}
+		if _, ok := byTrackID[row.ID]; ok {
+			row.HasInsight = true
+			continue
+		}
+		if _, ok := byIdentity[row.Artist+"\x00"+row.Album+"\x00"+row.Track]; ok {
+			row.HasInsight = true
+		}
+	}
+	return nil
+}
+
 // GetAlbumIndexRows 获取专辑索引快照；当 since 非零时，仅返回自身或关联曲目有更新的专辑
 func GetAlbumIndexRows(ctx context.Context, since time.Time) ([]*AlbumIndexRow, error) {
 	var rows []*AlbumIndexRow
@@ -59,12 +144,6 @@ func GetAlbumIndexRows(ctx context.Context, since time.Time) ([]*AlbumIndexRow, 
 		Select(
 			`a.id, a.name, a.name_subtitle, a.artist, a.release_date, a.original_release_date,
 a.cover_art_url, a.cover_art_mime, a.cover_art_object_key,
-EXISTS(
-    SELECT 1
-    FROM album_insight AS ai
-    WHERE ai.is_disabled = false
-      AND (ai.album_id = a.id OR ((ai.album_id = 0 OR ai.album_id IS NULL) AND ai.artist = a.artist AND ai.album = a.name))
-) AS has_insight,
 a.play_count AS play_count,
 a.created_at, a.updated_at`,
 		)
@@ -75,6 +154,9 @@ a.created_at, a.updated_at`,
 
 	err := query.Order("a.id ASC").Scan(&rows).Error
 	if err != nil {
+		return nil, err
+	}
+	if err := hydrateAlbumIndexHasInsight(ctx, rows); err != nil {
 		return nil, err
 	}
 	return rows, nil
@@ -92,12 +174,6 @@ func GetAlbumIndexRowsByIDs(ctx context.Context, ids []int64) ([]*AlbumIndexRow,
 		Select(
 			`a.id, a.name, a.name_subtitle, a.artist, a.release_date, a.original_release_date,
 a.cover_art_url, a.cover_art_mime, a.cover_art_object_key,
-EXISTS(
-    SELECT 1
-    FROM album_insight AS ai
-    WHERE ai.is_disabled = false
-      AND (ai.album_id = a.id OR ((ai.album_id = 0 OR ai.album_id IS NULL) AND ai.artist = a.artist AND ai.album = a.name))
-) AS has_insight,
 a.play_count AS play_count,
 a.created_at, a.updated_at`,
 		).
@@ -105,6 +181,9 @@ a.created_at, a.updated_at`,
 		Order("a.id ASC").
 		Scan(&rows).Error
 	if err != nil {
+		return nil, err
+	}
+	if err := hydrateAlbumIndexHasInsight(ctx, rows); err != nil {
 		return nil, err
 	}
 	return rows, nil
@@ -119,12 +198,6 @@ func GetTrackIndexRows(ctx context.Context, since time.Time) ([]*TrackIndexRow, 
 		Select(
 			`t.id, t.artist, t.album, t.album_subtitle, t.track, t.play_count, t.track_number, t.disc_number, t.duration,
 t.is_apple_music_fav, t.is_last_fm_fav, t.is_listenbrainz_fav,
-EXISTS(
-    SELECT 1
-    FROM track_insight AS ti
-    WHERE ti.is_disabled = false
-      AND (ti.track_id = t.id OR ((ti.track_id = 0 OR ti.track_id IS NULL) AND ti.artist = t.artist AND ti.album = t.album AND ti.track = t.track))
-) AS has_insight,
 t.created_at, t.updated_at`,
 		)
 	if !since.IsZero() {
@@ -133,6 +206,9 @@ t.created_at, t.updated_at`,
 
 	err := query.Order("t.id ASC").Scan(&rows).Error
 	if err != nil {
+		return nil, err
+	}
+	if err := hydrateTrackIndexHasInsight(ctx, rows); err != nil {
 		return nil, err
 	}
 	return rows, nil
@@ -150,18 +226,15 @@ func GetTrackIndexRowsByIDs(ctx context.Context, ids []int64) ([]*TrackIndexRow,
 		Select(
 			`t.id, t.artist, t.album, t.album_subtitle, t.track, t.play_count, t.track_number, t.disc_number, t.duration,
 t.is_apple_music_fav, t.is_last_fm_fav, t.is_listenbrainz_fav,
-EXISTS(
-    SELECT 1
-    FROM track_insight AS ti
-    WHERE ti.is_disabled = false
-      AND (ti.track_id = t.id OR ((ti.track_id = 0 OR ti.track_id IS NULL) AND ti.artist = t.artist AND ti.album = t.album AND ti.track = t.track))
-) AS has_insight,
 t.created_at, t.updated_at`,
 		).
 		Where("t.id IN ?", ids).
 		Order("t.id ASC").
 		Scan(&rows).Error
 	if err != nil {
+		return nil, err
+	}
+	if err := hydrateTrackIndexHasInsight(ctx, rows); err != nil {
 		return nil, err
 	}
 	return rows, nil

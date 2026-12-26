@@ -1466,7 +1466,7 @@ func resolvePendingTrackTx(
 			return nil, false, err
 		}
 	}
-	trackObj, err = model.GetOrCreateTrackByIdentityTx(
+	trackObj, err = model.GetOrCreateCuratedTrackByIdentityTx(
 		tx,
 		&model.Track{
 			Artist:        draft.TrackArtist,

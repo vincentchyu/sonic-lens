@@ -128,7 +128,6 @@ export async function renderLyrics(root, ctx) {
         root.querySelector('#lyEmpty').checked = false;
         load();
     };
-    root.querySelector('#lyKeyword').addEventListener('keydown', (e) => { if (e.key === 'Enter') runSearch(); });
     root.querySelector('#lyCreateBtn').onclick = () => openEditDrawer({
         title: '手工新建歌词', fields, wide: true,
         onSave: async (p) => { await api.post('/api/admin/lyrics', p); showToast('歌词已创建', 'ok'); load(); },

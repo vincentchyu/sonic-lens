@@ -105,6 +105,156 @@ func LookupRelease(
 	return result, nil
 }
 
+// SearchArtists 包装 MusicBrainz Artist 搜索，补齐标准客户端 span。
+func SearchArtists(
+	ctx context.Context, filter musicbrainzws2.SearchFilter, paginator musicbrainzws2.Paginator,
+) (musicbrainzws2.SearchArtistsResult, error) {
+	client := GetClient()
+	if client == nil {
+		return musicbrainzws2.SearchArtistsResult{}, fmt.Errorf("musicbrainz client is not initialized")
+	}
+
+	spanCtx, span := telemetry.StartSpanForTracerName(
+		ctx,
+		tracerName,
+		"musicbrainz.search_artists",
+		trace.WithSpanKind(trace.SpanKindClient),
+	)
+	span.SetAttributes(
+		attribute.String("external.system", "musicbrainz"),
+		attribute.String("musicbrainz.operation", "search_artists"),
+		attribute.Int("page.limit", paginator.Limit),
+		attribute.Int("page.offset", paginator.Offset),
+	)
+	defer span.End()
+
+	result, err := client.SearchArtists(spanCtx, filter, paginator)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		return musicbrainzws2.SearchArtistsResult{}, err
+	}
+
+	span.SetAttributes(attribute.Int("musicbrainz.result_count", len(result.Artists)))
+	return result, nil
+}
+
+// LookupArtistWithAliases 查询指定 MBID 的艺术家详情及多语言 aliases，补齐标准客户端 span。
+func LookupArtistWithAliases(
+	ctx context.Context, id mbtypes.MBID,
+) (musicbrainzws2.Artist, error) {
+	client := GetClient()
+	if client == nil {
+		return musicbrainzws2.Artist{}, fmt.Errorf("musicbrainz client is not initialized")
+	}
+
+	spanCtx, span := telemetry.StartSpanForTracerName(
+		ctx,
+		tracerName,
+		"musicbrainz.lookup_artist_aliases",
+		trace.WithSpanKind(trace.SpanKindClient),
+	)
+	span.SetAttributes(
+		attribute.String("external.system", "musicbrainz"),
+		attribute.String("musicbrainz.operation", "lookup_artist_aliases"),
+		attribute.String("musicbrainz.artist_mbid", string(id)),
+	)
+	defer span.End()
+
+	result, err := client.LookupArtist(spanCtx, id, musicbrainzws2.IncludesFilter{
+		Includes: []string{"aliases"},
+	})
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		return musicbrainzws2.Artist{}, err
+	}
+
+	span.SetAttributes(attribute.Int("musicbrainz.alias_count", len(result.Aliases)))
+	return result, nil
+}
+
+// SearchReleaseGroups 包装 MusicBrainz Release Group 搜索，补齐标准客户端 span。
+func SearchReleaseGroups(
+	ctx context.Context, filter musicbrainzws2.SearchFilter, paginator musicbrainzws2.Paginator,
+) (musicbrainzws2.SearchReleaseGroupsResult, error) {
+	client := GetClient()
+	if client == nil {
+		return musicbrainzws2.SearchReleaseGroupsResult{}, fmt.Errorf("musicbrainz client is not initialized")
+	}
+
+	spanCtx, span := telemetry.StartSpanForTracerName(
+		ctx,
+		tracerName,
+		"musicbrainz.search_release_groups",
+		trace.WithSpanKind(trace.SpanKindClient),
+	)
+	span.SetAttributes(
+		attribute.String("external.system", "musicbrainz"),
+		attribute.String("musicbrainz.operation", "search_release_groups"),
+		attribute.Int("page.limit", paginator.Limit),
+		attribute.Int("page.offset", paginator.Offset),
+	)
+	defer span.End()
+
+	result, err := client.SearchReleaseGroups(spanCtx, filter, paginator)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		return musicbrainzws2.SearchReleaseGroupsResult{}, err
+	}
+
+	span.SetAttributes(attribute.Int("musicbrainz.result_count", len(result.ReleaseGroups)))
+	return result, nil
+}
+
+// BrowseReleasesByReleaseGroup 按 Release Group MBID 浏览其全部发行版（含介质、厂牌与作品组信息）。
+func BrowseReleasesByReleaseGroup(
+	ctx context.Context, releaseGroupMBID mbtypes.MBID, limit int,
+) (musicbrainzws2.BrowseReleasesResult, error) {
+	client := GetClient()
+	if client == nil {
+		return musicbrainzws2.BrowseReleasesResult{}, fmt.Errorf("musicbrainz client is not initialized")
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 100 {
+		limit = 100
+	}
+
+	spanCtx, span := telemetry.StartSpanForTracerName(
+		ctx,
+		tracerName,
+		"musicbrainz.browse_releases_by_group",
+		trace.WithSpanKind(trace.SpanKindClient),
+	)
+	span.SetAttributes(
+		attribute.String("external.system", "musicbrainz"),
+		attribute.String("musicbrainz.operation", "browse_releases_by_group"),
+		attribute.String("musicbrainz.release_group_mbid", string(releaseGroupMBID)),
+		attribute.Int("page.limit", limit),
+	)
+	defer span.End()
+
+	result, err := client.BrowseReleases(
+		spanCtx,
+		musicbrainzws2.ReleaseFilter{
+			ReleaseGroupMBID: releaseGroupMBID,
+			Includes:         []string{"media", "labels", "release-groups"},
+		},
+		musicbrainzws2.Paginator{Limit: limit, Offset: 0},
+	)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+		return musicbrainzws2.BrowseReleasesResult{}, err
+	}
+
+	span.SetAttributes(attribute.Int("musicbrainz.result_count", len(result.Releases)))
+	return result, nil
+}
+
 // Close
 func Close(ctx context.Context) {
 	if musicbrainzClient != nil {

@@ -186,7 +186,6 @@ export async function renderPendingAlbums(root, ctx) {
     root.querySelector('#paSearchBtn').onclick = runSearch;
     root.querySelector('#paRefreshBtn').onclick = load;
     root.querySelector('#paSortSelect').onchange = runSearch;
-    root.querySelector('#paKeyword').addEventListener('keydown', (e) => { if (e.key === 'Enter') runSearch(); });
     root.querySelector('#paResetBtn').onclick = () => {
         state.keyword = ''; state.sort = 'priority'; state.offset = 0;
         root.querySelector('#paKeyword').value = '';

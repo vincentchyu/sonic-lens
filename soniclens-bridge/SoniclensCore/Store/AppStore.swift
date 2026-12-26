@@ -1379,7 +1379,7 @@ actor ArtworkResolveService {
                 guard response.exists else {
                     return nil
                 }
-                let remoteURL = ArtworkURLResolver.resolveArtworkPath(response.coverArtURL, artworkBaseURL: server.artworkBaseURL)
+                let remoteURL = ArtworkURLResolver.resolveArtworkPath(response.coverArtURL, artworkBaseURL: server.artworkBaseURL, apiBaseURL: server.baseURL)
                 return ResolvedArtworkResource(remoteURL: remoteURL, coverArtObjectKey: response.coverArtObjectKey)
             } catch {
                 return nil

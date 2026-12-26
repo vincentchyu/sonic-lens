@@ -72,6 +72,13 @@ export async function renderOverview(root, ctx) {
             `;
         }).join('');
 
+        const demoSeedBannerHTML = overview.demo_seed?.active
+            ? `<div style="margin-bottom:14px;padding:12px 16px;border-radius:10px;border:1px solid rgba(229,169,60,0.42);background:rgba(229,169,60,0.09);display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:13px;line-height:1.6;">
+                <span><strong style="color:#f0bc5e;">♪ ${esc(overview.demo_seed.source || 'Developer Top 10')}</strong> · ${esc(overview.demo_seed.message || '当前包含开发者精选演示数据，希望你会喜欢。')}</span>
+                <span class="chip" style="flex-shrink:0;">${fmtNum(overview.demo_seed.albums || 0)} 张唱片 · ${fmtNum(overview.demo_seed.play_records || 0)} 条流水</span>
+            </div>`
+            : '';
+
         // 数据库总览保持纯净：运行态异常仅以极简 1 行警示条呈现，详情下沉至独立 #/health 页面
         const healthStripHTML = healthReport.level !== 'ok'
             ? `<a class="health-alert-strip ${esc(healthReport.level)}" href="#/health">
@@ -93,6 +100,7 @@ export async function renderOverview(root, ctx) {
                 </div>
             </div>
 
+            ${demoSeedBannerHTML}
             ${healthStripHTML}
 
             <div class="kpi-grid">

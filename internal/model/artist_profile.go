@@ -17,6 +17,7 @@ type ArtistProfile struct {
 	ID                  int64     `gorm:"column:id;type:bigint;primaryKey;autoIncrement" json:"id"`
 	ArtistName          string    `gorm:"column:artist_name;type:varchar(255);not null;uniqueIndex:uk_artist_profile_artist_name" json:"artist_name"`
 	NormalizedArtistKey string    `gorm:"column:normalized_artist_key;type:varchar(255);not null;uniqueIndex:uk_artist_profile_normalized_key" json:"normalized_artist_key"`
+	ArtistMBID          string    `gorm:"column:artist_mbid;type:varchar(64);default:'';index:idx_artist_profile_mbid" json:"artist_mbid"`
 	AvatarURL           string    `gorm:"column:avatar_url;type:varchar(1024)" json:"avatar_url"`
 	AvatarMime          string    `gorm:"column:avatar_mime;type:varchar(128)" json:"avatar_mime"`
 	AvatarObjectKey     string    `gorm:"column:avatar_object_key;type:varchar(512);index:idx_artist_profile_avatar_object_key" json:"avatar_object_key"`
@@ -153,6 +154,36 @@ func ListArtistCandidatesFromTracks(ctx context.Context, limit int) ([]ArtistCan
 	return merged, nil
 }
 
+// SearchArtistCandidatesFromTracks 按关键字在全量 track 表中模糊检索艺术家候选，不受热门榜数量截断。
+func SearchArtistCandidatesFromTracks(ctx context.Context, keyword string, limit int) ([]ArtistCandidateRow, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	kw := strings.TrimSpace(keyword)
+	if kw == "" {
+		return ListArtistCandidatesFromTracks(ctx, limit)
+	}
+	db := GetDB().WithContext(ctx)
+	like := "%" + kw + "%"
+	var rows []ArtistCandidateRow
+	if err := db.Table("track").
+		Select("TRIM(artist) AS artist_name, COALESCE(SUM(play_count), 0) AS play_count, COUNT(*) AS track_count").
+		Where("artist <> '' AND TRIM(artist) <> '' AND artist LIKE ?", like).
+		Group("TRIM(artist)").
+		Order("play_count DESC, track_count DESC, artist_name ASC").
+		Limit(limit).
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		rows[i].ArtistName = strings.TrimSpace(rows[i].ArtistName)
+	}
+	return rows, nil
+}
+
 // GetArtistProfilesByNames 按艺术家名批量查询资料。
 func GetArtistProfilesByNames(ctx context.Context, artistNames []string) (map[string]ArtistProfile, error) {
 	result := make(map[string]ArtistProfile, len(artistNames))
@@ -285,6 +316,18 @@ func getArtistProfileByNormalizedKeyTx(tx *gorm.DB, normalizedKey string) (*Arti
 	var profile ArtistProfile
 	err := tx.Where("normalized_artist_key = ?", strings.TrimSpace(normalizedKey)).First(&profile).Error
 	if err != nil {
+		return nil, err
+	}
+	return &profile, nil
+}
+
+// GetArtistProfileByID 按主键查询艺术家资料。
+func GetArtistProfileByID(ctx context.Context, id int64) (*ArtistProfile, error) {
+	if id <= 0 {
+		return nil, gorm.ErrRecordNotFound
+	}
+	var profile ArtistProfile
+	if err := GetDB().WithContext(ctx).Where("id = ?", id).First(&profile).Error; err != nil {
 		return nil, err
 	}
 	return &profile, nil

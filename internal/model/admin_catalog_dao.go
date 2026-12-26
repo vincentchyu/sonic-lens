@@ -8,7 +8,10 @@ import (
 	"strconv"
 	"strings"
 
+	"go.uber.org/zap"
 	"gorm.io/gorm"
+
+	"github.com/vincentchyu/sonic-lens/core/log"
 )
 
 // parsePositiveID 将纯数字关键字解析为正整数 ID，用于在列表搜索中精准命中主键或外键。
@@ -150,15 +153,100 @@ func AdminUpdateAlbumFields(ctx context.Context, id int64, fields map[string]any
 		if updated.SyncStatus == 4 && !isUnlockingAlbum(fields) {
 			return errors.New("专辑已锁定 (sync_status=4)，请先解锁后再修改")
 		}
+		oldName := updated.Name
+		oldSubtitle := updated.NameSubtitle
 		if err := tx.Model(&updated).Updates(fields).Error; err != nil {
 			return err
 		}
-		return tx.First(&updated, id).Error
+		if err := tx.First(&updated, id).Error; err != nil {
+			return err
+		}
+		nameChanged := updated.Name != oldName
+		subtitleChanged := updated.NameSubtitle != oldSubtitle
+		if nameChanged || subtitleChanged {
+			return syncAlbumTracksMetadataTx(tx, updated.ID, nameChanged, subtitleChanged, updated.Name, updated.NameSubtitle)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("更新专辑 %d 失败: %w", id, err)
 	}
 	return &updated, nil
+}
+
+// syncAlbumTracksMetadataTx 在专辑名称或副标题变更时，同事务联动同步关联曲目的 album 与 album_subtitle。
+// 遇到六元组唯一键冲突（uidx_t_aaastdntn）时记录中文告警并跳过该曲目，避免阻断事务或误覆盖已有记录。
+func syncAlbumTracksMetadataTx(
+	tx *gorm.DB,
+	albumID int64,
+	nameChanged, subtitleChanged bool,
+	newName, newSubtitle string,
+) error {
+	var trackIDs []int64
+	if err := tx.Model(&TrackAlbum{}).
+		Where("album_id = ?", albumID).
+		Distinct("track_id").
+		Pluck("track_id", &trackIDs).Error; err != nil {
+		return fmt.Errorf("查询专辑关联曲目 ID 失败: %w", err)
+	}
+	if len(trackIDs) == 0 {
+		return nil
+	}
+
+	var tracks []Track
+	if err := tx.Where("id IN ?", trackIDs).Order("id ASC").Find(&tracks).Error; err != nil {
+		return fmt.Errorf("加载专辑关联曲目失败: %w", err)
+	}
+
+	ctx := tx.Statement.Context
+	for i := range tracks {
+		t := &tracks[i]
+		targetAlbum := t.Album
+		targetSubtitle := t.AlbumSubtitle
+		trackUpdates := make(map[string]any, 2)
+		if nameChanged && t.Album != newName {
+			targetAlbum = newName
+			trackUpdates["album"] = newName
+		}
+		if subtitleChanged && t.AlbumSubtitle != newSubtitle {
+			targetSubtitle = newSubtitle
+			trackUpdates["album_subtitle"] = newSubtitle
+		}
+		if len(trackUpdates) == 0 {
+			continue
+		}
+
+		// 唯一键预检：(artist, album, album_subtitle, track, disc_number, track_number)
+		conflictQuery := tx.Model(&Track{}).
+			Where("id <> ? AND artist = ? AND album = ? AND track = ? AND disc_number = ? AND track_number = ?",
+				t.ID, t.Artist, targetAlbum, t.Track, t.DiscNumber, t.TrackNumber)
+		if targetSubtitle == "" {
+			conflictQuery = conflictQuery.Where("(album_subtitle = '' OR album_subtitle IS NULL)")
+		} else {
+			conflictQuery = conflictQuery.Where("album_subtitle = ?", targetSubtitle)
+		}
+		var conflictCount int64
+		if err := conflictQuery.Count(&conflictCount).Error; err != nil {
+			return fmt.Errorf("检查曲目 %d 唯一键冲突失败: %w", t.ID, err)
+		}
+		if conflictCount > 0 {
+			log.Warn(ctx, "同步专辑曲目元数据遇到唯一键冲突，已跳过",
+				zap.Int64("album_id", albumID),
+				zap.Int64("track_id", t.ID),
+				zap.String("artist", t.Artist),
+				zap.String("track", t.Track),
+				zap.String("target_album", targetAlbum),
+				zap.String("target_subtitle", targetSubtitle),
+			)
+			continue
+		}
+
+		// 传入 &t 触发 Track.AfterUpdate Hook，确保写入 library_change_log。
+		if err := tx.Model(t).Updates(trackUpdates).Error; err != nil {
+			return fmt.Errorf("同步曲目 %d 专辑元数据失败: %w", t.ID, err)
+		}
+	}
+	return nil
 }
 
 // AdminTrackFilter 定义曲目管理列表筛选条件。
@@ -418,6 +506,7 @@ func AdminDeleteTrackAlbumByID(ctx context.Context, id int64) error {
 
 // GenreMergeReport 描述流派安全合并结果。
 type GenreMergeReport struct {
+	DryRun             bool   `json:"dry_run"`
 	SourceID           int64  `json:"source_id"`
 	TargetID           int64  `json:"target_id"`
 	SourceName         string `json:"source_name"`
@@ -425,10 +514,12 @@ type GenreMergeReport struct {
 	AlbumsUpdated      int64  `json:"albums_updated"`
 	TracksUpdated      int64  `json:"tracks_updated"`
 	PlayRecordsUpdated int64  `json:"play_records_updated"`
+	MergedMark         string `json:"merged_mark,omitempty"`
 }
 
 // MergeGenres 在不物理 DELETE 源流派的前提下，将冗余流派引用合并至标准流派并归零源流派播放数。
-func MergeGenres(ctx context.Context, sourceID, targetID int64) (*GenreMergeReport, error) {
+// dryRun 为 true 时仅只读统计影响范围，不执行任何写库操作。
+func MergeGenres(ctx context.Context, sourceID, targetID int64, dryRun bool) (*GenreMergeReport, error) {
 	if sourceID <= 0 || targetID <= 0 || sourceID == targetID {
 		return nil, errors.New("source_id 与 target_id 必须为不同的正整数")
 	}
@@ -441,13 +532,30 @@ func MergeGenres(ctx context.Context, sourceID, targetID int64) (*GenreMergeRepo
 		if err := tx.First(&dst, targetID).Error; err != nil {
 			return fmt.Errorf("查询目标流派失败: %w", err)
 		}
+		dstCanonical := cmp.Or(strings.TrimSpace(dst.Name), src.Name)
+		mergedMark := fmt.Sprintf("merged_into:#%d %s", targetID, dstCanonical)
 		report = &GenreMergeReport{
+			DryRun:     dryRun,
 			SourceID:   sourceID,
 			TargetID:   targetID,
 			SourceName: src.Name,
 			TargetName: dst.Name,
+			MergedMark: mergedMark,
 		}
-		dstCanonical := cmp.Or(strings.TrimSpace(dst.Name), src.Name)
+
+		if dryRun {
+			if err := tx.Model(&Album{}).Where("genre = ?", src.Name).Count(&report.AlbumsUpdated).Error; err != nil {
+				return err
+			}
+			if err := tx.Model(&Track{}).Where("genre = ?", src.Name).Count(&report.TracksUpdated).Error; err != nil {
+				return err
+			}
+			if err := tx.Model(&TrackPlayRecord{}).Where("genre = ?", src.Name).Count(&report.PlayRecordsUpdated).Error; err != nil {
+				return err
+			}
+			return nil
+		}
+
 		resA := tx.Model(&Album{}).Where("genre = ?", src.Name).Update("genre", dstCanonical)
 		if resA.Error != nil {
 			return resA.Error
@@ -466,10 +574,29 @@ func MergeGenres(ctx context.Context, sourceID, targetID int64) (*GenreMergeRepo
 		}
 		report.PlayRecordsUpdated = resP.RowsAffected
 
-		if err := tx.Model(&Genre{}).Where("id = ?", sourceID).Update("play_count", 0).Error; err != nil {
+		// 严格遵守“只改不删”红线：源流派归零并在 extra 写入结构化合并重定向标记，
+		// 同时把源流派名（及中文译名）追加进目标流派 aliases，确保 GenreCache 双向可查。
+		srcExtra := SetGenreMergedInto(src.Extra, targetID, dstCanonical)
+		if err := tx.Model(&Genre{}).Where("id = ?", sourceID).Updates(map[string]any{
+			"play_count": 0,
+			"extra":      srcExtra,
+		}).Error; err != nil {
 			return err
 		}
-		return tx.Model(&Genre{}).Where("id = ?", targetID).Update("play_count", dst.PlayCount+src.PlayCount).Error
+		var aliasesToAdd []string
+		if !strings.EqualFold(strings.TrimSpace(src.Name), dstCanonical) {
+			aliasesToAdd = append(aliasesToAdd, src.Name)
+		}
+		if zh := strings.TrimSpace(src.NameZh); zh != "" && !strings.EqualFold(zh, dstCanonical) && !strings.EqualFold(zh, strings.TrimSpace(dst.NameZh)) {
+			aliasesToAdd = append(aliasesToAdd, zh)
+		}
+		dstUpdates := map[string]any{
+			"play_count": dst.PlayCount + src.PlayCount,
+		}
+		if len(aliasesToAdd) > 0 {
+			dstUpdates["extra"] = AppendGenreAlias(dst.Extra, aliasesToAdd...)
+		}
+		return tx.Model(&Genre{}).Where("id = ?", targetID).Updates(dstUpdates).Error
 	})
 	if err != nil {
 		return nil, fmt.Errorf("合并流派失败: %w", err)

@@ -26,6 +26,7 @@ var (
 	scrobbleDispatchSetFavoriteToProvider  = func(ctx context.Context, name scrobbleprovider.ProviderName, req scrobbleprovider.TrackPayload, favorited bool) scrobbleprovider.FavoriteOpResult { return scrobbleprovider.DefaultDispatcher().SetFavoriteToProvider(ctx, name, req, favorited) }
 	lastfmExtendedAPIAvailable             = func() bool { return scrobbleprovider.DefaultDispatcher().HasFavoriteTarget(scrobbleprovider.ProviderListenBrainz) || scrobbleprovider.DefaultDispatcher().HasFavoriteTarget(scrobbleprovider.ProviderLastFM) }
 	modelGetTrackByIdentity                = model.GetTrackByIdentity
+	modelGetTrackByID                      = model.GetTrackByID
 	modelGetTrackByIdentityWithSubtitle    = model.GetTrackByIdentityWithSubtitle
 	modelInsertTrackPlayRecord             = model.InsertTrackPlayRecord
 	modelBatchUpdateScrobbledStatus        = model.BatchUpdateScrobbledStatus

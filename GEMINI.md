@@ -76,7 +76,7 @@ SonicLens 核心架构蓝图、领域规则、开发规范与防坑记忆。AI A
     - 标准快捷键绑定：`Cmd + [`（后退）、`Cmd + ]`（前进）、`Cmd + J`（正在播放开关/关闭）、`Ctrl + 1...6`（侧边栏直达）、`.`（当前曲目快捷收藏）、`Space`（无输入/控件焦点且无修饰键时播放/暂停）。
 - **播放与网络契约**：
   - GET 请求 query 参数统一经由 `APIClient` 百分号编码（将 `+` 编码为 `%2B`），路径拼接严禁使用 `appendingPathComponent` 二次转义。
-  - 正在播放消费 `WS now_playing` / `paused` / `stop` 结构化状态（`apple_music_state`、`lastfm_state`、`favorite_state`）；显式 `paused` 冻结本地进度并免疫静默超时淘汰，远程播放/暂停控制统一经 `POST /api/player/control` 调度；WS 静默超时自动冻结本地进度。
+  - 正在播放消费 `WS now_playing` / `paused` / `stop` 结构化状态（`apple_music_state`、`lastfm_state`、`favorite_state`）；显式 `paused` 冻结本地进度并免疫静默超时淘汰；`stop` 仅依赖消息类型，不解码曲目数据，直接清空曲目与来源；远程播放/暂停控制统一经 `POST /api/player/control` 调度；WS 静默超时自动冻结本地进度。
 - **iOS 户外 Apple Music 离线捕获与补录 (`AppleMusicScrobbleCoordinator` / `MobileScrobbleStore`)**：
   - 采用 `MPMediaLibrary` 静默水位基线差量扫描 + `systemMusicPlayer` 实时监听双引擎采集，待同步队列独立存储于 `soniclens-mobile-scrobble.sqlite`，严禁混入轻量曲库索引 `LibraryIndexStore`。
   - iOS/iPadOS 启动恢复失败时自动降级进入**离线浏览模式**（保留最近服务端目标，展示 `SnapshotCache` 首页缓存与本地 SQLite 曲库，提供 `OfflineModeBanner` 一键重连/切换服务端）；回前台或握手建连后自动恢复在线并调用 `POST /api/scrobbler/mobile/batch` 批量补录，服务端通过 `IngestAppleMusicPlaybackBatch` 统一走 60 秒窗幂等去重与 `HandleTrackPlaybackThreshold`（严格禁用宿主 macOS AppleScript 收藏探针）。

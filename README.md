@@ -5,36 +5,124 @@
 <h1 align="center">SonicLens</h1>
 
 <p align="center">
-  <strong>本地优先的个人音乐资产引擎、AI 音眸解读工作台与 SwiftUI 原生三端客户端</strong>
+  <strong>本地优先的个人音乐档案引擎、音眸解读工作台与 SwiftUI 原生三端客户端</strong>
 </p>
 
 <p align="center">
-  状态：<strong>活跃开发中</strong>（个人主力自用与持续迭代） · 后端：<code>Go 1.27+</code> · 客户端：<code>macOS 14.0+</code> / <code>iOS 17.0+</code> / <code>iPadOS 17.0+</code>
+  活跃维护 · <code>Go 1.27+</code> · <code>macOS 14+</code> / <code>iOS 17+</code> / <code>iPadOS 17+</code>
 </p>
 
-SonicLens 将分散在 Apple Music、Audirvana、Roon 等播放器中的听歌历史统一沉淀为你自己的本地数据资产，并通过 Web 管理后台与纯原生 SwiftUI 三端客户端（`soniclens-bridge`）组织为可检索、可统计、可深度解读与分享的「个人声音志」。
+<p align="center">
+  <img src="static/img/promo/01_dashboard.gif" alt="SonicLens 声音志主页预览" width="90%" />
+</p>
+
+SonicLens 将分散在 Apple Music、Audirvana、Roon 等播放器中的听歌历史统一沉淀为本地数据资产，通过纯原生 SwiftUI 三端客户端（`soniclens-bridge`）和零构建 Web 数据控制台（Data Console），把零散的播放记录整理为可检索、可统计、可精读的「个人声音志」。
 
 ---
 
 ## 为什么选择 SonicLens
 
-普通的 Scrobble 工具只负责把播放记录单向发往第三方平台；一旦平台停服或切换播放器，历史与上下文便随之割裂。SonicLens 从底层将**播放事实流水（Single Source of Truth）**保留在本地，并围绕个人听歌资产构建完整闭环：
+普通的 Scrobble 工具只负责把播放记录单向发往第三方平台；一旦平台停服或切换播放器，历史与上下文便随之割裂。SonicLens 将**播放流水**作为唯一事实源保留在本地，再围绕它组织曲库、评论与跨端体验：
 
 | 维度 | 传统 Scrobble 脚本 | SonicLens |
 | :--- | :--- | :--- |
-| **数据主权** | 依赖第三方平台存储 | 本地数据库持久化全量播放流水与曲库六元组身份，支持 Last.fm 双向同步 |
-| **播放器接入** | 单一播放器或轮询脚本 | 统一接入 Apple Music（Swift 原生常驻事件 Helper）、Audirvana、Roon 及 iOS 户外离线补录 |
-| **深度内容** | 仅记录歌名与时间戳 | 多模型流式 **AI 音眸（SonicLens）** 歌词翻译与深度乐评、NeoDB 中文专辑简介与短评聚合 |
-| **终端体验** | 无界面或简单网页 | 纯原生 SwiftUI 三端客户端（macOS / iPadOS / iPhone），支持 FTS5 检索、WebSocket 秒级同步与分享长图 |
+| **数据主权** | 依赖第三方平台存储 | 本地数据库持久化全量播放流水与歌手/专辑/曲名/碟轨唯一身份，支持 Last.fm / ListenBrainz 同步 |
+| **播放器接入** | 单一播放器或轮询脚本 | 统一接入 Apple Music（常驻 Swift 事件 Helper）、Audirvana、Roon 及 iOS 户外离线补录 |
+| **深度内容** | 仅记录歌名与时间戳 | 音眸（多模型歌词翻译与深度乐评）、NeoDB 中文专辑简介与短评聚合 |
+| **终端体验** | 无界面或简单网页 | 原生 SwiftUI 三端客户端，支持 SQLite + FTS5 检索、WebSocket 实时同步与长图分享 |
 
 > [!NOTE]
-> **边界说明**：SonicLens 专注于播放轨迹沉淀、曲库归因、AI 乐评与跨端浏览控制，**不替代**播放器本体的音频解码与流媒体播放；同时当前仓库尚未附带独立 `LICENSE` 文件，二次分发前请留意。
+> **边界说明**：SonicLens 专注于播放轨迹沉淀、曲库治理、AI 乐评与跨端浏览控制，**不替代**播放器本体的音频解码与流媒体播放；当前仓库尚未附带独立 `LICENSE` 文件，二次分发前请留意。
+
+---
+
+## 体验一览
+
+以下动图均采集自真实运行的 `Soniclens Bridge`（macOS UI 2.0）与 `Data Console`（Admin Web 2.0），按使用动线精选展示，其余专题折叠按需展开。
+
+### 专辑档案馆
+
+高密度封面墙下钻至专辑详情，聚合 NeoDB 社区评分与短评、近 12 个月听歌轨迹、昼夜聆听生物钟，以及多版本 AI 专辑总评。
+
+![SonicLens 专辑档案馆与下钻](static/img/promo/02_albums_flow.gif)
+
+### 正在播放舞台
+
+`Cmd+J` 一键唤起沉浸式播放舞台，实时同步进度并高亮滚动歌词；切换顶部「音眸」胶囊即可边听边读。
+
+![SonicLens 正在播放舞台](static/img/promo/04_now_playing.gif)
+
+<details>
+<summary>展开更多 macOS 客户端演示：曲目双栏精读 / 音眸工作台</summary>
+
+#### 曲目全库与双栏精读
+
+SQLite + FTS5 毫秒检索与收藏同步；曲目详情左栏排布结构化 LRC 歌词，右栏展示 AI 解读与英中对照。
+
+![SonicLens 曲目全库与双栏精读](static/img/promo/03_tracks_flow.gif)
+
+#### 音眸工作台与 Liner Notes 手记
+
+汇总全部曲目与专辑级 AI 乐评，点击即可进入唱片内页手记长文阅读。
+
+![SonicLens 音眸工作台](static/img/promo/05_insights_flow.gif)
+
+</details>
+
+### 数据控制台（Admin Web 2.0）
+
+零构建 Native ES Modules 架构，完整覆盖全库 **28 张 MySQL 表**与 **4 级安全策略**（Tier 1 核心事实表禁用物理 `DELETE`，仅支持 `Dry-Run + Execute` 安全合并；Tier 4 派生统计快照表只读浏览与一键对账）：
+
+#### 运维总览、双主题与运行健康
+
+28 张业务表实时拓扑、深浅双主题切换、外部上报端熔断与播放器采集器实时健康监控。
+
+![SonicLens Admin 运维总览与运行健康](static/img/promo/admin/01_overview_and_health.gif)
+
+#### 专辑下钻工作台与外部元数据预审
+
+一站式串联「基础信息 → 曲目与碟轨 → MusicBrainz 预审 Diff → NeoDB 中文资料 → 专辑音眸 → 播放流水」。
+
+![SonicLens Admin 专辑工作台与 MB 预审](static/img/promo/admin/02_catalog_and_album_workbench.gif)
+
+<details>
+<summary>展开更多后台专题：曲目工作台 / 流水与同步 / 待归因工单 / 音眸与数据治理</summary>
+
+#### 曲目工作台与歌词维护
+
+![SonicLens Admin 曲目工作台](static/img/promo/admin/03_track_workbench.gif)
+
+#### 播放流水、收藏事件与上报外发队列
+
+![SonicLens Admin 流水与多端同步](static/img/promo/admin/04_playback_and_sync.gif)
+
+#### 待归因工单与外部元数据缓存库
+
+![SonicLens Admin 待归因工单与外部元数据](static/img/promo/admin/05_pending_and_external_meta.gif)
+
+#### 音眸流水线与数据治理快照
+
+![SonicLens Admin 音眸流水线与数据治理](static/img/promo/admin/06_ai_insights_and_governance.gif)
+
+</details>
+
+<details>
+<summary>展开 iPhone 原生端截图（户外离线补录、灵动岛与分享长图）</summary>
+
+出门使用 Apple Music 时在本地队列离线捕获播放记录，回家重连服务端后自动批量补录；同步支持灵动岛音眸任务进度与 390pt 分享长图。
+
+| | | |
+| :---: | :---: | :---: |
+| ![iPhone 首页 1](static/img/apple/IPHONE/1-home1.PNG) | ![iPhone 首页 2](static/img/apple/IPHONE/1-home2.PNG) | ![iPhone 专辑页](static/img/apple/IPHONE/2-专辑1.PNG) |
+| ![iPhone 曲目页](static/img/apple/IPHONE/3-曲目1.PNG) | ![iPhone 正在播放](static/img/apple/IPHONE/正在播放1.PNG) | ![iPhone 灵动岛](static/img/apple/IPHONE/4-灵动岛-1.PNG) |
+
+</details>
 
 ---
 
 ## 快速开始
 
-### 1. 安装 macOS 客户端（仅需体验客户端）
+### 1. 安装 macOS 客户端
 
 若你已部署服务端，可通过 Homebrew Cask 直接安装通用架构（Apple Silicon & Intel）桌面端：
 
@@ -43,89 +131,37 @@ brew install --cask vincentchyu/tap/soniclens-bridge
 ```
 
 > [!TIP]
-> 客户端当前为开源 Ad-hoc 自签名构建，首次打开若被 macOS Gatekeeper 拦截，可执行放行命令：
+> 客户端当前为 Ad-hoc 自签名构建，首次打开若被 macOS Gatekeeper 拦截，可执行：
 > ```bash
 > xattr -dr com.apple.quarantine "/Applications/Soniclens Bridge.app"
 > ```
 
 ### 2. 启动后端服务（Go 1.27+）
 
-准备配置文件并补齐你的 Last.fm 与数据库/AI 凭据：
+**唯一启动强依赖是 MySQL 8.0+**；Redis、Last.fm、ListenBrainz、AI 模型、NeoDB、歌词 API、对象存储与 Cloudflare D1 均为**可选依赖**（未配置会自动跳过或降级）。
 
-```bash
-cp config/config.yaml.example config/config.yaml
-```
-
-推荐依赖（按需安装）：`brew install redis media-control`。随后使用根目录 `Makefile` 一键编译并托管启动（默认监听 `8082` 端口）：
+1. 手动创建空库（仓库无独立 MySQL `.sql` 脚本，表结构由首次启动时开启 `isDev: true` 经 GORM `AutoMigrate` 自动创建）：
+   ```sql
+   CREATE DATABASE multimedia CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+   ```
+2. 复制完整配置模板并修改 MySQL 密码（如需开箱即看「开发者 Top 10 唱片演示数据」，可将 `dev.seedDemoData` 设为 `true`，体验后用 `./sonic-lens seed clear` 一键清空；详见 [`SETUP.md`](SETUP.md)）：
+   ```bash
+   cp config/config.yaml.example config/config.yaml
+   ```
+3. 推荐按需安装 `brew install redis media-control`，然后用根目录 `Makefile` 一键编译并托管启动（默认监听 `8082` 端口）：
 
 ```bash
 make init       # 编译 Go 后端并安装/重载 launchd 守护服务
 make status     # 查看服务进程与 8082 端口状态
 ```
 
-如需前台调试运行，也可直接构建启动：
+如需前台调试，也可直接构建运行：
 
 ```bash
-go build -o sonic-lens && ./sonic-lens
+go build -o sonic-lens && ./sonic-lens -c config/config.yaml
 ```
 
-启动后访问本地 Web 管理端（如 `http://127.0.0.1:8082`）查看看板或进行曲库/流派运维，客户端在局域网内可通过 Bonjour 自动发现或手动填写服务端地址连接。
-
----
-
-## 功能专题演示（macOS 原生端）
-
-以下动图均直接采集自真实运行的 `Soniclens Bridge`（macOS），按业务功能流独立演示：
-
-### 1. Dashboard · 声音志主页全功能流
-
-支持 `7 天 / 30 天 / 90 天 / 1 年` 全维度周期联动、声景脉冲热力图、流派分布，以及第二屏个人声音档案与常听创作者统计。
-
-![SonicLens Dashboard 声音志主页演示](static/img/promo/01-dashboard.gif)
-
-### 2. Albums · 专辑库到详情与 Tab 切换
-
-高保真封面墙搭配音眸完成度金环标识；下钻专辑详情可查看 NeoDB 社区评分、多碟曲目清单、近 12 个月聆听生物钟，并切换「音眸」Tab 阅读专辑级深度总评。
-
-![SonicLens 专辑库到详情与 Tab 切换演示](static/img/promo/02-albums-flow.gif)
-
-### 3. Tracks · 曲目列表到详情（歌词 & 音眸）
-
-曲目全库支持 FTS5 毫秒检索与收藏同步；进入曲目详情后采用双栏布局，左栏展示完整 LRC 歌词，右栏展示 AI 音眸深度解读与多模型版本切换。
-
-![SonicLens 曲目列表到详情演示](static/img/promo/03-tracks-flow.gif)
-
-### 4. Now Playing · 正在播放沉浸式舞台
-
-黑胶质感沉浸式舞台，实时同步播放进度并高亮滚动歌词；支持一键切换顶部「音眸」胶囊实现边听边读与英中歌词对照。
-
-![SonicLens 正在播放沉浸式舞台演示](static/img/promo/04-now-playing.gif)
-
-### 5. SonicLens · 音眸工作台全流程
-
-汇总全部曲目与专辑级 AI 乐评，支持按分析对象筛选并进入 Liner Notes 手记详情阅读逐行对照。
-
-![SonicLens 音眸工作台演示](static/img/promo/05-insights-flow.gif)
-
-<details>
-<summary>查看更多静态截图：Web 后台管理 & iPhone 原生移动端</summary>
-
-#### Web 后台管理端
-
-| | |
-| :---: | :---: |
-| ![Web 后台主页 1](static/img/home2.png) | ![Web 后台主页 2](static/img/home1.png) |
-| ![Web 后台统计](static/img/home3.png) | ![Web 后台音眸](static/img/lens1.png) |
-| ![Web 歌词视图 1](static/img/lrc1.png) | ![Web 歌词视图 2](static/img/lrc2.png) |
-
-#### iPhone 原生移动端（含灵动岛与长图分享）
-
-| | | |
-| :---: | :---: | :---: |
-| ![iPhone 首页 1](static/img/apple/IPHONE/1-home1.PNG) | ![iPhone 首页 2](static/img/apple/IPHONE/1-home2.PNG) | ![iPhone 专辑页](static/img/apple/IPHONE/2-专辑1.PNG) |
-| ![iPhone 曲目页](static/img/apple/IPHONE/3-曲目1.PNG) | ![iPhone 正在播放 1](static/img/apple/IPHONE/正在播放1.PNG) | ![iPhone 灵动岛](static/img/apple/IPHONE/4-灵动岛-1.PNG) |
-
-</details>
+启动后访问 `http://127.0.0.1:8082/admin` 进入数据控制台（`GET /health` 返回 `status: ok` 即就绪），客户端在局域网内可通过 Bonjour 自动发现或手动填写地址连接。
 
 ---
 
@@ -134,22 +170,22 @@ go build -o sonic-lens && ./sonic-lens
 | 目录 / 模块 | 职责说明 |
 | :--- | :--- |
 | `main.go` / `cmd/` | 服务总入口与统一挂载的 CLI 子命令 |
-| `api/` | Gin REST 接口、缓存中间件与 WebSocket 实时广播（路由契约见 [`api/api.md`](api/api.md)） |
+| `api/` | Gin REST 接口、缓存中间件与 WebSocket 实时广播（契约见 [`api/api.md`](api/api.md)） |
 | `internal/model/` & `internal/logic/` | 数据访问层（GORM + 事务边界）与核心业务编排层 |
-| `internal/scrobbler/` & `internal/sync/` | 播放器状态监听、Apple Music 事件采集、Last.fm 与 D1 增量同步 |
-| `core/` | 基础设施底座（AI 多模型抽象、歌词解析、Telemetry OTel、NeoDB、Redis、对象存储） |
-| `templates/` & `static/` | Web 后台页面模板与静态资源 |
-| `soniclens-bridge/` | 纯原生 SwiftUI 三端客户端（共享 `SoniclensCore`，由 `project.yml` 经 XcodeGen 驱动） |
+| `internal/scrobbler/` & `internal/sync/` | 播放器状态监听、Apple Music 事件采集、多端上报与 D1 增量同步 |
+| `core/` | 基础设施底座（AI 多模型抽象、歌词解析、OTel 追踪、NeoDB、Redis、对象存储） |
+| `templates/` & `static/` | Web 数据控制台模板与静态资源 |
+| `soniclens-bridge/` | 原生 SwiftUI 三端客户端（共享 `SoniclensCore`，由 `project.yml` 经 XcodeGen 驱动） |
 
 ---
 
 ## 源码构建与常用指令
 
-根目录 `Makefile` 统一代理后端服务、三端客户端打包与单元测试（执行 `make help` 查看完整清单）：
+根目录 `Makefile` 统一代理后端服务、三端打包与单元测试（执行 `make help` 查看完整清单）：
 
 ```bash
 make macos          # 编译 Release 版 Soniclens Bridge.app
-make dmg            # 完整打包 macOS DMG + ZIP + SHA256 至 dist/
+make dmg            # 打包 macOS DMG + ZIP + SHA256 至 dist/
 make install-macos  # 编译并覆盖安装到 /Applications 后重启客户端
 make ios            # 编译验证 SoniclensBridgePhone (iOS)
 make ipad           # 编译验证 SoniclensBridgePad (iPadOS)
@@ -157,7 +193,7 @@ make test           # 运行 Go 全量单元测试
 make clean          # 清理 dist/ 与 .derivedData/ 构建缓存
 ```
 
-修改客户端工程配置前，请先编辑 [`soniclens-bridge/project.yml`](soniclens-bridge/project.yml) 后再生成 `.xcodeproj`（要求 `XcodeGen >= 2.45.3`）：
+修改客户端工程配置前，请先编辑 [`soniclens-bridge/project.yml`](soniclens-bridge/project.yml) 后生成 `.xcodeproj`（要求 `XcodeGen >= 2.45.3`）：
 
 ```bash
 cd soniclens-bridge && xcodegen generate
@@ -167,7 +203,8 @@ cd soniclens-bridge && xcodegen generate
 
 ## 延伸文档
 
-- 架构复杂度与技术难点分析：[docs/PROJECT_DIFFICULTY_ANALYSIS.md](docs/PROJECT_DIFFICULTY_ANALYSIS.md)
+- 完整部署、建库与外部账号配置：[`SETUP.md`](SETUP.md)
+- 架构复杂度与技术难点：[docs/PROJECT_DIFFICULTY_ANALYSIS.md](docs/PROJECT_DIFFICULTY_ANALYSIS.md)
 - 客户端架构与模块边界：[soniclens-bridge/Docs/ARCHITECTURE.md](soniclens-bridge/Docs/ARCHITECTURE.md) · [CLIENT_MODULE_BOUNDARY.md](soniclens-bridge/Docs/CLIENT_MODULE_BOUNDARY.md)
-- 客户端构建、打包与 API 映射：[BUILD_AND_VERIFY.md](soniclens-bridge/Docs/BUILD_AND_VERIFY.md) · [PACKAGING_AND_LAUNCH.md](soniclens-bridge/Docs/PACKAGING_AND_LAUNCH.md) · [API_MAPPING.md](soniclens-bridge/Docs/API_MAPPING.md)
-- SigNoz 日志采集示例配置：[config/otelcol/filelog_signoz.yaml.example](config/otelcol/filelog_signoz.yaml.example)
+- 构建、打包与 API 映射：[BUILD_AND_VERIFY.md](soniclens-bridge/Docs/BUILD_AND_VERIFY.md) · [PACKAGING_AND_LAUNCH.md](soniclens-bridge/Docs/PACKAGING_AND_LAUNCH.md) · [API_MAPPING.md](soniclens-bridge/Docs/API_MAPPING.md)
+- SigNoz 日志采集示例：[config/otelcol/filelog_signoz.yaml.example](config/otelcol/filelog_signoz.yaml.example)

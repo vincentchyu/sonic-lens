@@ -93,7 +93,7 @@ func (s *Service) UpdateAlbum(ctx context.Context, id int64, fields map[string]a
 	if err != nil {
 		return nil, err
 	}
-	s.invalidateCache(ctx, "api:/api/albums*", "api:/api/artwork/resolve*", "api:/api/dashboard/*")
+	s.invalidateCache(ctx, "api:/api/albums*", "api:/api/track*", "api:/api/artwork/resolve*", "api:/api/dashboard/*")
 	return updated, nil
 }
 
@@ -104,7 +104,7 @@ func (s *Service) MergeAlbums(ctx context.Context, sourceID, targetID int64, dry
 		return nil, err
 	}
 	if !dryRun {
-		s.invalidateCache(ctx, "api:/api/albums*", "api:/api/artwork/resolve*", "api:/api/dashboard/*")
+		s.invalidateCache(ctx, "api:/api/albums*", "api:/api/track*", "api:/api/artwork/resolve*", "api:/api/dashboard/*")
 	}
 	return report, nil
 }
@@ -257,14 +257,16 @@ func (s *Service) DeleteTrackAlbum(ctx context.Context, id int64) error {
 	return nil
 }
 
-// MergeGenres 合并冗余流派至标准流派并刷新 GenreCache。
-func (s *Service) MergeGenres(ctx context.Context, sourceID, targetID int64) (*model.GenreMergeReport, error) {
-	report, err := model.MergeGenres(ctx, sourceID, targetID)
+// MergeGenres 合并冗余流派至标准流派并在非 Dry-Run 时刷新 GenreCache。
+func (s *Service) MergeGenres(ctx context.Context, sourceID, targetID int64, dryRun bool) (*model.GenreMergeReport, error) {
+	report, err := model.MergeGenres(ctx, sourceID, targetID, dryRun)
 	if err != nil {
 		return nil, err
 	}
-	_ = cache.GetGenreCache().RefreshFromDB(ctx)
-	s.invalidateCache(ctx, "api:/api/genres*", "api:/api/dashboard/top-genres*", "api:/api/albums*")
+	if !dryRun {
+		_ = cache.GetGenreCache().RefreshFromDB(ctx)
+		s.invalidateCache(ctx, "api:/api/genres*", "api:/api/dashboard/top-genres*", "api:/api/albums*")
+	}
 	return report, nil
 }
 
@@ -283,7 +285,7 @@ func (s *Service) CreateArtistProfile(ctx context.Context, p *model.ArtistProfil
 }
 
 var allowedArtistProfileUpdateFields = []string{
-	"artist_name", "normalized_artist_key", "avatar_url", "avatar_mime", "avatar_object_key",
+	"artist_name", "normalized_artist_key", "artist_mbid", "avatar_url", "avatar_mime", "avatar_object_key",
 }
 
 // UpdateArtistProfile 更新艺术家资料。

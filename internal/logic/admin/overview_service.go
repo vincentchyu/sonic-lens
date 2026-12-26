@@ -32,6 +32,10 @@ func (s *Service) GetOverview(ctx context.Context) (*OverviewResponse, error) {
 	if ver, verErr := model.GetLatestLibraryChangeVersion(ctx); verErr == nil {
 		latestVer = ver
 	}
+	var demoSeed *model.DemoSeedStatus
+	if ds, dsErr := model.GetDeveloperDemoSeedStatus(ctx); dsErr == nil && ds != nil && ds.Active {
+		demoSeed = ds
+	}
 	var totalRows int64
 	for _, t := range tables {
 		if t.RowCount > 0 {
@@ -41,6 +45,7 @@ func (s *Service) GetOverview(ctx context.Context) (*OverviewResponse, error) {
 	resp := &OverviewResponse{
 		Tables:          tables,
 		Alerts:          alerts,
+		DemoSeed:        demoSeed,
 		TotalTables:     len(tables),
 		TotalRows:       totalRows,
 		LatestChangeVer: latestVer,

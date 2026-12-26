@@ -6,6 +6,7 @@ struct AlbumGridView: View {
     let sort: LibrarySort
     let query: String
     let artworkBaseURL: URL?
+    let apiBaseURL: URL?
     let statusSummary: String?
     var prefersCompactLayout: Bool = false
     #if os(macOS)
@@ -20,6 +21,7 @@ struct AlbumGridView: View {
         sort: LibrarySort,
         query: String,
         artworkBaseURL: URL? = nil,
+        apiBaseURL: URL? = nil,
         statusSummary: String? = nil,
         prefersCompactLayout: Bool = false
     ) {
@@ -27,6 +29,7 @@ struct AlbumGridView: View {
         self.sort = sort
         self.query = query
         self.artworkBaseURL = artworkBaseURL
+        self.apiBaseURL = apiBaseURL
         self.statusSummary = statusSummary
         self.prefersCompactLayout = prefersCompactLayout
     }
@@ -59,6 +62,7 @@ struct AlbumGridView: View {
                             AlbumCardView(
                                 album: album,
                                 artworkBaseURL: artworkBaseURL,
+                                apiBaseURL: apiBaseURL,
                                 cardWidth: metrics.cardWidth,
                                 contentWidth: metrics.cardContentWidth,
                                 prefersCompactLayout: prefersCompactLayout,
@@ -154,6 +158,7 @@ private struct AlbumGridMetrics {
 struct AlbumCardView: View {
     let album: Album
     let artworkBaseURL: URL?
+    let apiBaseURL: URL?
     let cardWidth: CGFloat
     let contentWidth: CGFloat
     var prefersCompactLayout: Bool = false
@@ -166,7 +171,7 @@ struct AlbumCardView: View {
         let spacing: CGFloat = prefersCompactLayout ? 8 : 10
         let inset: CGFloat = prefersCompactLayout ? 8 : 10
         let minMetadataHeight: CGFloat = prefersCompactLayout ? 54 : 58
-        let resolvedArtworkURL = ArtworkURLResolver.resolveArtworkPath(album.coverArtURL, artworkBaseURL: artworkBaseURL)
+        let resolvedArtworkURL = ArtworkURLResolver.resolveArtworkPath(album.coverArtURL, artworkBaseURL: artworkBaseURL, apiBaseURL: apiBaseURL)
         let isBadgeHighlighted = isHovered || isTapFeedbackActive
 
         VStack(alignment: .leading, spacing: spacing) {

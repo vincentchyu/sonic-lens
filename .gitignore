@@ -83,3 +83,21 @@ scratch/binlogs/parsed_binlog.sql
 /dist/
 shell/bin/sonic-audirvana-helper
 /tools/sonic-audirvana-helper/main.swift
+dist.pre-v2.0.0/checksums.txt
+dist.pre-v2.0.0/SoniclensBridge-macOS-v1.0.1.dmg
+dist.pre-v2.0.0/SoniclensBridge-macOS-v1.0.1.zip
+dist.pre-v2.0.0/SoniclensBridge-macOS-v1.1.0.dmg
+dist.pre-v2.0.0/SoniclensBridge-macOS-v1.1.0.zip
+dist.pre-v2.0.0/Soniclens Bridge.app/Contents/Info.plist
+dist.pre-v2.0.0/Soniclens Bridge.app/Contents/PkgInfo
+dist.pre-v2.0.0/Soniclens Bridge.app/Contents/Library/LoginItems/SoniclensMenuAgent.app/Contents/Info.plist
+dist.pre-v2.0.0/Soniclens Bridge.app/Contents/Library/LoginItems/SoniclensMenuAgent.app/Contents/PkgInfo
+dist.pre-v2.0.0/Soniclens Bridge.app/Contents/Library/LoginItems/SoniclensMenuAgent.app/Contents/MacOS/SoniclensMenuAgent
+dist.pre-v2.0.0/Soniclens Bridge.app/Contents/Library/LoginItems/SoniclensMenuAgent.app/Contents/Resources/AppIcon.icns
+dist.pre-v2.0.0/Soniclens Bridge.app/Contents/Library/LoginItems/SoniclensMenuAgent.app/Contents/Resources/Assets.car
+dist.pre-v2.0.0/Soniclens Bridge.app/Contents/Library/LoginItems/SoniclensMenuAgent.app/Contents/_CodeSignature/CodeResources
+dist.pre-v2.0.0/Soniclens Bridge.app/Contents/MacOS/SoniclensBridgeMac
+dist.pre-v2.0.0/Soniclens Bridge.app/Contents/Resources/AppIcon.icns
+dist.pre-v2.0.0/Soniclens Bridge.app/Contents/Resources/Assets.car
+dist.pre-v2.0.0/Soniclens Bridge.app/Contents/_CodeSignature/CodeResources
+config/tracereadme.txt

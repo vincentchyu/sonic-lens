@@ -34,7 +34,7 @@ final class NowPlayingService {
         client.disconnect()
     }
 
-    private func handle(_ message: URLSessionWebSocketTask.Message) {
+    func handle(_ message: URLSessionWebSocketTask.Message) {
         onConnectionStateChange?(true)
         switch message {
         case .string(let text):
@@ -53,7 +53,13 @@ final class NowPlayingService {
             return
         }
         logger.debug("decode websocket envelope type=\(envelope.type, privacy: .public)")
-        if envelope.type == "now_playing" || envelope.type == "paused" || envelope.type == "stop" {
+        if envelope.type == "stop" {
+            // 停止只依赖消息类型，兼容未携带有效曲目数据的后端停止帧。
+            logger.debug("dispatch stop event")
+            lastNowPlaying = nil
+            lastSource = nil
+            onUpdate?(nil, nil)
+        } else if envelope.type == "now_playing" || envelope.type == "paused" {
             guard let msg = try? JSONDecoders.defaultDecoder().decode(NowPlayingMessage.self, from: data) else {
                 logger.error("decode now_playing message failed")
                 return
@@ -71,11 +77,7 @@ final class NowPlayingService {
                 lastNowPlaying = resolved
                 lastSource = resolvedSource
                 onUpdate?(resolved, resolvedSource)
-            } else if msg.type == "stop" {
-                logger.debug("dispatch stop event")
-                lastNowPlaying = nil
-                lastSource = nil
-                onUpdate?(nil, nil)
+
             }
         } else if envelope.type == "library_updated" {
             guard let msg = try? JSONDecoders.defaultDecoder().decode(LibraryUpdatedMessage.self, from: data) else {
@@ -140,6 +142,10 @@ final class NowPlayingService {
         if url.scheme != nil {
             return raw
         }
-        return server.artworkBaseURL.appending(path: raw.hasPrefix("/") ? String(raw.dropFirst()) : raw).absoluteString
+        return ArtworkURLResolver.resolveArtworkPath(
+            raw,
+            artworkBaseURL: server.artworkBaseURL,
+            apiBaseURL: server.baseURL
+        )
     }
 }

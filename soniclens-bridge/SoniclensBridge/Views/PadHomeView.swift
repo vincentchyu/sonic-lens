@@ -52,6 +52,7 @@ struct PadHomeView: View {
                             SonicJournalAlbumStage(
                                 items: Array(hotPresentation.albums.prefix(4)),
                                 artworkBaseURL: store.currentServer?.artworkBaseURL,
+                                apiBaseURL: store.currentServer?.baseURL,
                                 totalAlbumsCount: hotPresentation.totalAlbumsCount,
                                 periodDays: viewModel.topAlbumsDays,
                                 maxCompanions: 3,
@@ -85,6 +86,7 @@ struct PadHomeView: View {
                             SonicJournalAlbumStage(
                                 items: Array(hotPresentation.albums.prefix(4)),
                                 artworkBaseURL: store.currentServer?.artworkBaseURL,
+                                apiBaseURL: store.currentServer?.baseURL,
                                 totalAlbumsCount: hotPresentation.totalAlbumsCount,
                                 periodDays: viewModel.topAlbumsDays,
                                 maxCompanions: 3,

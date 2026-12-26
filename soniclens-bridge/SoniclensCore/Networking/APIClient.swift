@@ -251,16 +251,34 @@ enum ArtworkURLResolver {
     static func resolve(_ raw: String?, baseURL: URL?) -> String? {
         guard let raw else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        guard let parsed = URL(string: trimmed) else { return nil }
+        guard !trimmed.isEmpty, let parsed = URL(string: trimmed) else { return nil }
+
+        let resolvedURL: URL
         if parsed.scheme != nil {
-            return trimmed
+            resolvedURL = parsed
+        } else {
+            guard let baseURL else { return nil }
+            resolvedURL = baseURL.appending(path: trimmed.hasPrefix("/") ? String(trimmed.dropFirst()) : trimmed)
         }
-        guard let baseURL else { return nil }
-        return baseURL.appending(path: trimmed.hasPrefix("/") ? String(trimmed.dropFirst()) : trimmed).absoluteString
+
+        guard let scheme = resolvedURL.scheme?.lowercased(),
+              ["http", "https"].contains(scheme),
+              let host = resolvedURL.host,
+              !host.isEmpty,
+              resolvedURL.user == nil,
+              resolvedURL.password == nil else {
+            return nil
+        }
+        return resolvedURL.absoluteString
     }
 
-    static func resolveArtworkPath(_ raw: String?, artworkBaseURL: URL?) -> String? {
-        resolve(raw, baseURL: artworkBaseURL)
+    static func resolveArtworkPath(_ raw: String?, artworkBaseURL: URL?, apiBaseURL: URL? = nil) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("/static/"), let apiBaseURL {
+            return resolve(trimmed, baseURL: apiBaseURL)
+        }
+        return resolve(trimmed, baseURL: artworkBaseURL)
     }
 }

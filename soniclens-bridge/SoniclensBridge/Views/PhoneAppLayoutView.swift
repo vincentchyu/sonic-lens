@@ -251,6 +251,7 @@ private struct PhoneAlbumLibraryTab: View {
             sort: sort,
             query: committedQuery,
             artworkBaseURL: store.currentServer?.artworkBaseURL,
+            apiBaseURL: store.currentServer?.baseURL,
             statusSummary: LibraryStatusSummary.album(sort: sort),
             prefersCompactLayout: true
         )

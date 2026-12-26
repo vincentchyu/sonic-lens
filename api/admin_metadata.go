@@ -104,6 +104,30 @@ func registerAdminMetadataRoutes(r gin.IRoutes, adminService *admin.Service) {
 		c.JSON(http.StatusOK, item)
 	})
 
+	// 2b. MusicBrainz Release Group 检索与版本对比展开（供待归因工单与正式专辑维护共享复用）
+	r.GET("/api/admin/musicbrainz/release-groups", func(c *gin.Context) {
+		items, err := adminService.SearchMBReleaseGroups(
+			c.Request.Context(),
+			c.Query("artist"),
+			c.Query("album"),
+			c.Query("keyword"),
+		)
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"items": items})
+	})
+
+	r.GET("/api/admin/musicbrainz/release-groups/:mbid/releases", func(c *gin.Context) {
+		items, err := adminService.ListReleasesByReleaseGroup(c.Request.Context(), c.Param("mbid"))
+		if err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"release_group_mbid": c.Param("mbid"), "items": items})
+	})
+
 	r.DELETE("/api/admin/release-mbs/:id", func(c *gin.Context) {
 		id, ok := parseAdminIDParam(c, "id")
 		if !ok {

@@ -140,7 +140,7 @@ final class AlbumDetailViewModel: ObservableObject {
             favoriteTrackIDs = Self.makeFavoriteTrackIDs(detail: loadedDetail, favoriteKeys: favoriteKeys)
             trackPresentation = AlbumTrackPresentation.build(from: loadedDetail.tracks)
             let refreshedArtwork = ResolvedArtworkResource(
-                remoteURL: ArtworkURLResolver.resolveArtworkPath(loadedDetail.coverArtURL, artworkBaseURL: server.artworkBaseURL),
+                remoteURL: ArtworkURLResolver.resolveArtworkPath(loadedDetail.coverArtURL, artworkBaseURL: server.artworkBaseURL, apiBaseURL: server.baseURL),
                 coverArtObjectKey: loadedDetail.coverArtObjectKey
             )
             if !refreshedArtwork.isEmpty {
@@ -178,7 +178,7 @@ final class AlbumDetailViewModel: ObservableObject {
             trackPresentation = AlbumTrackPresentation.build(from: loadedDetail.tracks)
             applyResolvedArtwork(
                 ResolvedArtworkResource(
-                    remoteURL: ArtworkURLResolver.resolveArtworkPath(loadedDetail.coverArtURL, artworkBaseURL: server.artworkBaseURL),
+                    remoteURL: ArtworkURLResolver.resolveArtworkPath(loadedDetail.coverArtURL, artworkBaseURL: server.artworkBaseURL, apiBaseURL: server.baseURL),
                     coverArtObjectKey: loadedDetail.coverArtObjectKey
                 )
             )

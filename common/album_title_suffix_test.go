@@ -167,10 +167,16 @@ func TestParseAlbumTitleAndReleaseTypeDoesNotBreakExistingSubtitle(t *testing.T)
 			wantSubtitle: "super deluxe edition",
 		},
 		{
-			name:         "live 不受影响",
+			name:         "live 归属 release_type 而非 subtitle",
 			input:        "为你盛开-许巍《无尽光芒》巡回演唱会现场纪念 (Live)",
 			wantTitle:    "为你盛开-许巍《无尽光芒》巡回演唱会现场纪念",
-			wantSubtitle: "Live",
+			wantSubtitle: "",
+		},
+		{
+			name:         "Til We Meet Again (Live) 归属 release_type",
+			input:        "'Til We Meet Again (Live)",
+			wantTitle:    "'Til We Meet Again",
+			wantSubtitle: "",
 		},
 	}
 
@@ -184,6 +190,12 @@ func TestParseAlbumTitleAndReleaseTypeDoesNotBreakExistingSubtitle(t *testing.T)
 			if gotSubtitle != tc.wantSubtitle {
 				t.Errorf("ParseAlbumTitleAndSubtitle(%q).subtitle = %q, want %q",
 					tc.input, gotSubtitle, tc.wantSubtitle)
+			}
+			if tc.input == "'Til We Meet Again (Live)" {
+				meta := ParseAlbumTitleMetadata(tc.input)
+				if meta.ReleaseType != "live" {
+					t.Errorf("ParseAlbumTitleMetadata(%q).ReleaseType = %q, want %q", tc.input, meta.ReleaseType, "live")
+				}
 			}
 		})
 	}

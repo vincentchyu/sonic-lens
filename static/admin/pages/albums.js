@@ -193,8 +193,6 @@ export async function renderAlbums(root, ctx) {
         state.sync_status = ''; state.missing_cover = false; state.missing_genre = false;
         state.offset = 0; syncControlsFromState(); load();
     };
-    root.querySelector('#alKeyword').addEventListener('keydown', (e) => { if (e.key === 'Enter') runSearch(); });
-    root.querySelector('#alGenre').addEventListener('keydown', (e) => { if (e.key === 'Enter') runSearch(); });
     root.querySelector('#alMergeBtn').onclick = () => openMergeModal({ title: '安全合并专辑', endpoint: '/api/admin/albums/merge', label: 'Album ID', entityType: 'album', onMerged: load });
     root.querySelector('#alCreateBtn').onclick = () => openEditDrawer({
         title: '新建专辑', fields: albumFields, showSkipNormalize: true, wide: true,

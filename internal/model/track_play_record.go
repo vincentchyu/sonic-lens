@@ -103,6 +103,8 @@ type TrackPlayRecord struct {
 	RootSpanID           string                         `gorm:"column:root_span_id;type:varchar(16)" json:"root_span_id"`                                                                                     // 当前播放根 span 的 SpanID，便于从播放流水定位单首歌根节点
 	TraceSampled         bool                           `gorm:"column:trace_sampled;type:tinyint(1);not null;default:0" json:"trace_sampled"`                                                                 // 记录该次播放链路是否命中采样，避免库里有 trace_id 但观测平台无样本时误判
 	ResolvedTrackID      int64                          `gorm:"column:resolved_track_id;type:bigint;default:0;index:idx_track_play_records_resolved_track_id" json:"resolved_track_id"`                       // 本次播放最终归因到的 track.id，0 表示未归因
+	ResolvedTrack        string                         `gorm:"-" json:"resolved_track,omitempty"`                                                                                                           // 已归因曲库规范曲名（非落库展示字段）
+	ResolvedArtist       string                         `gorm:"-" json:"resolved_artist,omitempty"`                                                                                                          // 已归因曲库规范艺人（非落库展示字段）
 	ResolutionStatus     string                         `gorm:"column:resolution_status;type:varchar(32);not null;default:'pending';index:idx_track_play_records_resolution_status" json:"resolution_status"` // 归因状态：pending/resolved/unresolved/ambiguous
 	ResolutionConfidence common.TrackMetadataConfidence `gorm:"column:resolution_confidence;type:tinyint;default:0" json:"resolution_confidence"`                                                             // 归因置信度，取值对应 common.TrackMetadataConfidence*
 	LibraryApplied       bool                           `gorm:"column:library_applied;type:tinyint(1);not null;default:0;index:idx_track_play_records_library_applied" json:"library_applied"`                // 是否已将该播放应用到主资料库(track/album/track_album)
@@ -123,20 +125,37 @@ type ReplayTrackPlayRecordsParams struct {
 }
 
 type ReplayTrackPlayRecordResult struct {
-	ID              int64
-	Artist          string
-	Album           string
-	Track           string
-	Source          string
-	BeforeStatus    string
-	BeforeApplied   bool
-	AfterStatus     string
-	AfterApplied    bool
-	ResolvedTrackID int64
+	ID                        int64  `json:"id"`
+	Artist                    string `json:"artist"`
+	Album                     string `json:"album"`
+	Track                     string `json:"track"`
+	Source                    string `json:"source"`
+	BeforeStatus              string `json:"before_status"`
+	BeforeApplied             bool   `json:"before_applied"`
+	BeforeAlbumID             int64  `json:"before_album_id"`
+	BeforeTrackID             int64  `json:"before_track_id"`
+	BeforeConfidence          common.TrackMetadataConfidence `json:"before_confidence"`
+	AfterStatus               string                         `json:"after_status"`
+	AfterApplied              bool                           `json:"after_applied"`
+	AfterAlbumID              int64                          `json:"after_album_id"`
+	ResolvedTrackID           int64                          `json:"resolved_track_id"`
+	AfterConfidence           common.TrackMetadataConfidence `json:"after_confidence"`
+	AlbumMatchMode            string `json:"album_match_mode,omitempty"` // mutation / identity / track_album_unique
+	TrackPlayCountIncremented bool   `json:"track_play_count_incremented"`
+	AlbumPlayCountIncremented bool   `json:"album_play_count_incremented"`
+	Reason                    string `json:"reason,omitempty"`
 }
 
 type ReplayTrackPlayRecordsReport struct {
-	Results []*ReplayTrackPlayRecordResult
+	Results []*ReplayTrackPlayRecordResult `json:"results"`
+}
+
+type trackPlayProcessOutcome struct {
+	AlbumMatchMode            string
+	TrackPlayCountIncremented bool
+	AlbumPlayCountIncremented bool
+	ResolvedTrackFound        bool
+	ResolvedAlbumID           int64
 }
 
 const (
@@ -364,10 +383,55 @@ func ResolveTrackPlayRecord(
 					resolvedTrack.TrackNumber,
 					resolvedTrack.DiscNumber,
 				)
+			} else if status == TrackPlayRecordResolutionUnresolved {
+				// 常规按 (artist, album, track) 未命中时，尝试跨歌手名反查已深度归因曲库，
+				// 仅在唯一命中时写入 pending 别名候选，避免同名专辑误伤。
+				if matched, findErr := FindUniqueAuthoritativeTrackByAlbumAndTrackTx(
+					tx, album, track, metadata.TrackNumber, metadata.DiscNumber,
+				); findErr == nil && matched != nil {
+					if NormalizeArtistAliasKey(matched.Artist) != NormalizeArtistAliasKey(artist) {
+						_ = UpsertPendingArtistAliasHint(ctx, artist, matched.Artist, album)
+					}
+				}
 			}
 			return tx.Model(&TrackPlayRecord{}).Where("id = ?", recordID).Updates(fields).Error
 		},
 	)
+}
+
+// FindUniqueAuthoritativeTrackByAlbumAndTrackTx 跨歌手名在已深度归因专辑（sync_status=3）中反查唯一曲目，
+// 用于自动发现 Apple Music 等播放器本地化译名/罗马字导致的艺术家别名候选。
+func FindUniqueAuthoritativeTrackByAlbumAndTrackTx(
+	tx *gorm.DB, album, track string, trackNumber, discNumber int8,
+) (*Track, error) {
+	if tx == nil {
+		return nil, nil
+	}
+	cleanAlbum := strings.TrimSpace(album)
+	cleanTrack := strings.TrimSpace(track)
+	if cleanAlbum == "" || cleanTrack == "" {
+		return nil, nil
+	}
+
+	query := tx.Model(&Track{}).
+		Select("track.*").
+		Joins("JOIN track_album ta ON ta.track_id = track.id").
+		Joins("JOIN album a ON a.id = ta.album_id").
+		Where("a.sync_status = ? AND a.name = ? AND track.track = ?", 3, cleanAlbum, cleanTrack)
+
+	normTrackNo, normDiscNo := normalizeTrackAlbumPosition(trackNumber, discNumber)
+	if normTrackNo > 0 {
+		query = query.Where("ta.track_number = ? AND ta.disc_number = ?", normTrackNo, normDiscNo)
+	}
+
+	var candidates []Track
+	if err := query.Limit(2).Find(&candidates).Error; err != nil {
+		return nil, err
+	}
+	if len(candidates) != 1 {
+		return nil, nil
+	}
+	return &candidates[0], nil
 }
 
 func getTrackPlayRecordByIDTx(tx *gorm.DB, recordID int64) (*TrackPlayRecord, error) {
@@ -600,11 +664,19 @@ func recentPlayRecordsQuery(ctx context.Context) *gorm.DB {
 
 // ProcessTrackPlayRecord 统一处理播放流水的资料库写入和归因回填。
 func ProcessTrackPlayRecord(ctx context.Context, recordID int64, metadata TrackMetadata) error {
+	_, err := processTrackPlayRecordWithOutcome(ctx, recordID, metadata)
+	return err
+}
+
+func processTrackPlayRecordWithOutcome(
+	ctx context.Context, recordID int64, metadata TrackMetadata,
+) (trackPlayProcessOutcome, error) {
+	var outcome trackPlayProcessOutcome
 	if recordID <= 0 {
-		return nil
+		return outcome, nil
 	}
 
-	return InTx(
+	err := InTx(
 		ctx, func(tx *gorm.DB) error {
 			record, err := getTrackPlayRecordByIDTx(tx, recordID)
 			if err != nil {
@@ -620,6 +692,9 @@ func ProcessTrackPlayRecord(ctx context.Context, recordID int64, metadata TrackM
 				if mutErr != nil {
 					return mutErr
 				}
+				if mutation.Applied {
+					outcome.TrackPlayCountIncremented = true
+				}
 			}
 			// 更新PlayRecord
 			resolvedTrack, status, confidence, err := resolveTrackForPlayRecord(
@@ -634,11 +709,15 @@ func ProcessTrackPlayRecord(ctx context.Context, recordID int64, metadata TrackM
 				"resolution_confidence": confidence,
 			}
 			if resolvedTrack != nil {
+				outcome.ResolvedTrackFound = true
 				// 只是闭环了喜欢的数据 回填了播放数据的
 				if err := ResolvePendingTrackFavoriteEventsByTrackTx(tx, resolvedTrack, confidence); err != nil {
 					return err
 				}
 				albumID := mutation.AlbumID
+				if albumID > 0 {
+					outcome.AlbumMatchMode = "mutation"
+				}
 				if albumID <= 0 {
 					albumID = getAlbumIDByTrackInfoTx(
 						tx,
@@ -649,7 +728,19 @@ func ProcessTrackPlayRecord(ctx context.Context, recordID int64, metadata TrackM
 						resolvedTrack.TrackNumber,
 						resolvedTrack.DiscNumber,
 					)
+					if albumID > 0 {
+						outcome.AlbumMatchMode = "identity"
+					}
 				}
+				// 字符串身份未命中时（如 track.album 与 album.name 简繁或历史改名不一致），
+				// 若该曲目在 track_album 中仅关联唯一一张专辑，直接取其 album_id，避免永久卡在未入库。
+				if albumID <= 0 {
+					albumID = getUniqueAlbumIDByTrackIDTx(tx, resolvedTrack.ID)
+					if albumID > 0 {
+						outcome.AlbumMatchMode = "track_album_unique"
+					}
+				}
+				outcome.ResolvedAlbumID = albumID
 				for key, value := range buildTrackPlayRecordResolvedFields(tx, record, resolvedTrack, albumID) {
 					fields[key] = value
 				}
@@ -658,11 +749,13 @@ func ProcessTrackPlayRecord(ctx context.Context, recordID int64, metadata TrackM
 					if err := IncrementAlbumPlayCountTx(tx, albumID); err != nil {
 						return err
 					}
+					outcome.AlbumPlayCountIncremented = true
 				}
 			}
 			return tx.Model(&TrackPlayRecord{}).Where("id = ?", recordID).Updates(fields).Error
 		},
 	)
+	return outcome, err
 }
 
 func inferReplayTrackMetadata(record *TrackPlayRecord) TrackMetadata {
@@ -788,19 +881,23 @@ func ReplayTrackPlayRecords(params ReplayTrackPlayRecordsParams) (*ReplayTrackPl
 
 	for _, record := range records {
 		result := &ReplayTrackPlayRecordResult{
-			ID:            record.ID,
-			Artist:        record.Artist,
-			Album:         record.Album,
-			Track:         record.Track,
-			Source:        record.Source,
-			BeforeStatus:  record.ResolutionStatus,
-			BeforeApplied: record.LibraryApplied,
+			ID:               record.ID,
+			Artist:           record.Artist,
+			Album:            record.Album,
+			Track:            record.Track,
+			Source:           record.Source,
+			BeforeStatus:     record.ResolutionStatus,
+			BeforeApplied:    record.LibraryApplied,
+			BeforeAlbumID:    record.AlbumID,
+			BeforeTrackID:    record.ResolvedTrackID,
+			BeforeConfidence: record.ResolutionConfidence,
 		}
 
 		if !params.DryRun {
 			// 统一处理播放流水的资料库写入和归因回填
-			if err := ProcessTrackPlayRecord(ctx, record.ID, inferReplayTrackMetadata(record)); err != nil {
-				return nil, err
+			outcome, procErr := processTrackPlayRecordWithOutcome(ctx, record.ID, inferReplayTrackMetadata(record))
+			if procErr != nil {
+				return nil, procErr
 			}
 
 			stored, err := GetTrackPlayRecordByID(ctx, record.ID)
@@ -809,7 +906,23 @@ func ReplayTrackPlayRecords(params ReplayTrackPlayRecordsParams) (*ReplayTrackPl
 			}
 			result.AfterStatus = stored.ResolutionStatus
 			result.AfterApplied = stored.LibraryApplied
+			result.AfterAlbumID = stored.AlbumID
 			result.ResolvedTrackID = stored.ResolvedTrackID
+			result.AfterConfidence = stored.ResolutionConfidence
+			result.AlbumMatchMode = outcome.AlbumMatchMode
+			result.TrackPlayCountIncremented = outcome.TrackPlayCountIncremented
+			result.AlbumPlayCountIncremented = outcome.AlbumPlayCountIncremented
+
+			switch {
+			case result.AfterApplied:
+				result.Reason = "已归因并入库"
+			case !outcome.ResolvedTrackFound && result.ResolvedTrackID == 0:
+				result.Reason = "未匹配到曲目实体（请检查专辑名、轨号或先建专辑）"
+			case result.ResolvedTrackID > 0 && result.AfterAlbumID == 0:
+				result.Reason = "已定位曲目，但未找到唯一关联专辑（请检查 track_album 绑定）"
+			default:
+				result.Reason = "未满足入库条件（需同时完成曲目与专辑归因）"
+			}
 		}
 
 		report.Results = append(report.Results, result)
@@ -850,8 +963,12 @@ func ApplyTrackPlayRecordToResolvedTrackTx(
 
 	appliedNow := false
 	if !record.LibraryApplied {
-		if err := incrementExistingTrackPlayCountTx(tx, trackID); err != nil {
-			return false, err
+		// 与 ProcessTrackPlayRecord 对齐：若流水此前已完成曲目归因（ResolvedTrackID > 0），
+		// 说明播放发生时已累加过 track.play_count，此次仅补专辑绑定，严禁重复累加导致曲目与专辑播放数翻倍。
+		if record.ResolvedTrackID == 0 {
+			if err := incrementExistingTrackPlayCountTx(tx, trackID); err != nil {
+				return false, err
+			}
 		}
 		if albumID > 0 {
 			if err := IncrementAlbumPlayCountTx(tx, albumID); err != nil {
@@ -923,6 +1040,26 @@ func getAlbumIDByTrackInfoTx(
 	return trackAlbum.AlbumID
 }
 
+// getUniqueAlbumIDByTrackIDTx 在 track_album 中查询指定曲目唯一关联的 album_id。
+// 仅当该曲目恰好只绑定 1 张有效专辑时返回，多张或 0 张均返回 0 以避免误归因。
+func getUniqueAlbumIDByTrackIDTx(tx *gorm.DB, trackID int64) int64 {
+	if tx == nil || trackID <= 0 {
+		return 0
+	}
+	var albumIDs []int64
+	if err := tx.Model(&TrackAlbum{}).
+		Where("track_id = ? AND album_id > 0", trackID).
+		Distinct("album_id").
+		Limit(2).
+		Pluck("album_id", &albumIDs).Error; err != nil {
+		return 0
+	}
+	if len(albumIDs) != 1 {
+		return 0
+	}
+	return albumIDs[0]
+}
+
 func UpdateScrobbledStatus(ctx context.Context, id int64, scrobbled bool) error {
 	return GetDB().WithContext(ctx).Model(&TrackPlayRecord{}).Where("id = ?", id).Update("scrobbled", scrobbled).Error
 }
@@ -938,37 +1075,195 @@ func GetUnscrobbledRecords(ctx context.Context, limit int) ([]*TrackPlayRecord, 
 	return trackPlayRecords, nil
 }
 
-// GetRecentPlayRecords 获取最近播放的记录
+// hydrateResolvedTrackNames 批量回填播放流水对应的曲库规范曲名/艺人，
+// replaceDisplay 为 true 时直接覆盖展示字段（用于客户端最近播放），为 false 时仅填充 resolved_* 字段（保留 Admin 原报审计值）。
+func hydrateResolvedTrackNames(ctx context.Context, records []*TrackPlayRecord, replaceDisplay bool) {
+	if len(records) == 0 {
+		return
+	}
+	db := GetDB()
+	if db == nil {
+		return
+	}
+	seen := make(map[int64]struct{}, len(records))
+	ids := make([]int64, 0, len(records))
+	for _, r := range records {
+		if r == nil || r.ResolvedTrackID <= 0 {
+			continue
+		}
+		if _, ok := seen[r.ResolvedTrackID]; ok {
+			continue
+		}
+		seen[r.ResolvedTrackID] = struct{}{}
+		ids = append(ids, r.ResolvedTrackID)
+	}
+	if len(ids) == 0 {
+		return
+	}
+
+	var rows []struct {
+		ID     int64  `gorm:"column:id"`
+		Artist string `gorm:"column:artist"`
+		Track  string `gorm:"column:track"`
+	}
+	if err := db.WithContext(ctx).Table("track").Select("id, artist, track").Where("id IN ?", ids).Find(&rows).Error; err != nil {
+		return
+	}
+	byID := make(map[int64]struct{ Artist, Track string }, len(rows))
+	for _, row := range rows {
+		byID[row.ID] = struct{ Artist, Track string }{Artist: row.Artist, Track: row.Track}
+	}
+	for _, r := range records {
+		if r == nil || r.ResolvedTrackID <= 0 {
+			continue
+		}
+		canonical, ok := byID[r.ResolvedTrackID]
+		if !ok {
+			continue
+		}
+		r.ResolvedTrack = canonical.Track
+		r.ResolvedArtist = canonical.Artist
+		if replaceDisplay {
+			if strings.TrimSpace(canonical.Track) != "" {
+				r.Track = canonical.Track
+			}
+			if strings.TrimSpace(canonical.Artist) != "" {
+				r.Artist = canonical.Artist
+			}
+		}
+	}
+}
+
+// hydrateRecentPlayRecordCoverArt 仅对缺失 cover_art_path 的记录按 album_id 批量补齐封面，
+// 避免在分页前对 track_play_records 做全表派生表 JOIN + filesort。
+func hydrateRecentPlayRecordCoverArt(ctx context.Context, records []*TrackPlayRecord) {
+	if len(records) == 0 {
+		return
+	}
+	db := GetDB()
+	if db == nil {
+		return
+	}
+	albumIDSet := make(map[int64]struct{})
+	albumIDs := make([]int64, 0)
+	missingIdentity := make([]*TrackPlayRecord, 0)
+	for _, r := range records {
+		if r == nil || strings.TrimSpace(r.CoverArtPath) != "" {
+			continue
+		}
+		if r.AlbumID > 0 {
+			if _, ok := albumIDSet[r.AlbumID]; !ok {
+				albumIDSet[r.AlbumID] = struct{}{}
+				albumIDs = append(albumIDs, r.AlbumID)
+			}
+			continue
+		}
+		missingIdentity = append(missingIdentity, r)
+	}
+
+	if len(albumIDs) > 0 {
+		var albums []struct {
+			ID                int64  `gorm:"column:id"`
+			CoverArtURL       string `gorm:"column:cover_art_url"`
+			CoverArtObjectKey string `gorm:"column:cover_art_object_key"`
+		}
+		if err := db.WithContext(ctx).Table("album").
+			Select("id, cover_art_url, cover_art_object_key").
+			Where("id IN ?", albumIDs).
+			Find(&albums).Error; err == nil {
+			coverByID := make(map[int64]string, len(albums))
+			for _, a := range albums {
+				if path := BuildTrackPlayRecordArtworkPath(a.CoverArtURL, a.CoverArtObjectKey); path != "" {
+					coverByID[a.ID] = path
+				}
+			}
+			for _, r := range records {
+				if r != nil && strings.TrimSpace(r.CoverArtPath) == "" && r.AlbumID > 0 {
+					if path, ok := coverByID[r.AlbumID]; ok {
+						r.CoverArtPath = path
+					}
+				}
+			}
+		}
+	}
+
+	// 对 album_id=0 的极少数未归因记录按 (artist, album, album_subtitle) 兜底补封面。
+	if len(missingIdentity) > 0 {
+		type key struct{ artist, album, subtitle string }
+		seen := make(map[key]struct{}, len(missingIdentity))
+		albumNames := make([]string, 0, len(missingIdentity))
+		for _, r := range missingIdentity {
+			k := key{r.Artist, r.Album, r.AlbumSubtitle}
+			if _, ok := seen[k]; ok {
+				continue
+			}
+			seen[k] = struct{}{}
+			albumNames = append(albumNames, r.Album)
+		}
+		var albums []struct {
+			ID                int64  `gorm:"column:id"`
+			Artist            string `gorm:"column:artist"`
+			Name              string `gorm:"column:name"`
+			NameSubtitle      string `gorm:"column:name_subtitle"`
+			CoverArtURL       string `gorm:"column:cover_art_url"`
+			CoverArtObjectKey string `gorm:"column:cover_art_object_key"`
+		}
+		if err := db.WithContext(ctx).Table("album").
+			Select("id, artist, name, name_subtitle, cover_art_url, cover_art_object_key").
+			Where("name IN ?", albumNames).
+			Order("id ASC").
+			Find(&albums).Error; err == nil {
+			coverByKey := make(map[key]string, len(albums))
+			for _, a := range albums {
+				k := key{a.Artist, a.Name, a.NameSubtitle}
+				if _, exists := coverByKey[k]; exists {
+					continue
+				}
+				if path := BuildTrackPlayRecordArtworkPath(a.CoverArtURL, a.CoverArtObjectKey); path != "" {
+					coverByKey[k] = path
+				}
+			}
+			for _, r := range missingIdentity {
+				if strings.TrimSpace(r.CoverArtPath) != "" {
+					continue
+				}
+				if path, ok := coverByKey[key{r.Artist, r.Album, r.AlbumSubtitle}]; ok {
+					r.CoverArtPath = path
+				}
+			}
+		}
+	}
+}
+
+// GetRecentPlayRecords 获取最近播放的记录（单表走 idx_play_time_id 索引，再批量补封面与规范曲名）
 func GetRecentPlayRecords(ctx context.Context, limit int) ([]*TrackPlayRecord, error) {
 	var records []*TrackPlayRecord
-	err := recentPlayRecordsQuery(ctx).Order("play_time DESC, id DESC").Limit(limit).Find(&records).Error
+	err := GetDB().WithContext(ctx).Model(&TrackPlayRecord{}).
+		Order("play_time DESC, id DESC").
+		Limit(limit).
+		Find(&records).Error
 	if err != nil {
 		return nil, err
 	}
+	hydrateRecentPlayRecordCoverArt(ctx, records)
+	hydrateResolvedTrackNames(ctx, records, true)
 	return records, nil
 }
 
-// GetRecentPlayRecordsByDays 获取指定天数内的播放记录
+// GetRecentPlayRecordsByDays 获取指定天数内的播放记录（直接按 play_time 范围走索引，避免 DATE_FORMAT 失效）
 func GetRecentPlayRecordsByDays(ctx context.Context, days int) (map[string][]*TrackPlayRecord, error) {
 	var records []*TrackPlayRecord
-	// 计算从现在开始往前推指定天数的时间
-	startTime := time.Now().AddDate(0, 0, -days).Format("2006-01-02")
+	now := time.Now()
+	startTime := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).AddDate(0, 0, -days+1)
 
-	// 根据数据库类型使用不同的日期函数
-	var err error
-	if isMySQL(GetDB()) {
-		err = recentPlayRecordsQuery(ctx).Where(
-			"DATE_FORMAT(`tpr`.`play_time`, '%Y-%m-%d') > ?", startTime,
-		).Order("play_time DESC, id DESC").Find(&records).Error
-	} else {
-		err = recentPlayRecordsQuery(ctx).Where(
-			"strftime('%Y-%m-%d',`tpr`.`play_time`) > ?", startTime,
-		).Order("play_time DESC, id DESC").Find(&records).Error
-	}
-
+	err := GetDB().WithContext(ctx).Model(&TrackPlayRecord{}).
+		Where("play_time >= ?", startTime).
+		Order("play_time DESC, id DESC").
+		Find(&records).Error
 	if err != nil {
 		return nil, err
 	}
+	hydrateRecentPlayRecordCoverArt(ctx, records)
 	result := make(map[string][]*TrackPlayRecord, len(records))
 	for _, data := range records {
 		format := data.PlayTime.Format("2006-01-02")

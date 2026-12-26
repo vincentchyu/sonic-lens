@@ -256,6 +256,7 @@ func mergeTrackIdentityWithMetadata(identity TrackIdentity, metadata TrackMetada
 type trackIdentityResolveOptions struct {
 	allowLooseNameFallback bool
 	allowUniqueIDHint      bool
+	durationSec            int64
 }
 
 func findTrackByIdentity(tx *gorm.DB, identity TrackIdentity) (*Track, error) {
@@ -271,11 +272,16 @@ func findTrackByIdentityWithOptions(
 	var record Track
 
 	if identity.TrackNumber > 0 || identity.DiscNumber > 0 {
-		err := tx.Where(
-			"artist = ? AND album = ? AND COALESCE(album_subtitle, '') = ? AND track = ? AND track_number = ? AND disc_number = ?",
-			identity.Artist, identity.Album, identity.AlbumSubtitle, identity.Track, identity.TrackNumber,
-			identity.DiscNumber,
-		).First(&record).Error
+		q := tx.Where(
+			"artist = ? AND album = ? AND track = ? AND track_number = ? AND disc_number = ?",
+			identity.Artist, identity.Album, identity.Track, identity.TrackNumber, identity.DiscNumber,
+		)
+		if identity.AlbumSubtitle == "" {
+			q = q.Where("(album_subtitle = '' OR album_subtitle IS NULL)")
+		} else {
+			q = q.Where("album_subtitle = ?", identity.AlbumSubtitle)
+		}
+		err := q.First(&record).Error
 		if err == nil {
 			return &record, nil
 		}
@@ -284,7 +290,7 @@ func findTrackByIdentityWithOptions(
 		}
 
 		// 精确匹配失败，尝试进行位置优先的模糊对比 fallback
-		if fuzzyTrack, err := findTrackByFuzzyIdentityTx(tx, identity); err == nil {
+		if fuzzyTrack, err := findTrackByFuzzyIdentityTx(tx, identity, options.durationSec); err == nil {
 			return fuzzyTrack, nil
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, err
@@ -352,7 +358,7 @@ func findUniqueTrackByNormalizedTitleTx(tx *gorm.DB, identity TrackIdentity) (*T
 	return matched, nil
 }
 
-func findTrackByFuzzyIdentityTx(tx *gorm.DB, identity TrackIdentity) (*Track, error) {
+func findTrackByFuzzyIdentityTx(tx *gorm.DB, identity TrackIdentity, durationSec int64) (*Track, error) {
 	if identity.Artist == "" || identity.Album == "" || (identity.TrackNumber <= 0 && identity.DiscNumber <= 0) {
 		return nil, gorm.ErrRecordNotFound
 	}
@@ -360,10 +366,16 @@ func findTrackByFuzzyIdentityTx(tx *gorm.DB, identity TrackIdentity) (*Track, er
 	// 优先按 (artist, album, subtitle, disc, track_number) 获取候选。
 	// 在资料库中，位置相同的曲目通常是同一首歌的唯一事实。
 	var candidates []Track
-	err := tx.Where(
-		"artist = ? AND album = ? AND COALESCE(album_subtitle, '') = ? AND track_number = ? AND disc_number = ?",
-		identity.Artist, identity.Album, identity.AlbumSubtitle, identity.TrackNumber, identity.DiscNumber,
-	).Limit(2).Find(&candidates).Error
+	fq := tx.Where(
+		"artist = ? AND album = ? AND track_number = ? AND disc_number = ?",
+		identity.Artist, identity.Album, identity.TrackNumber, identity.DiscNumber,
+	)
+	if identity.AlbumSubtitle == "" {
+		fq = fq.Where("(album_subtitle = '' OR album_subtitle IS NULL)")
+	} else {
+		fq = fq.Where("album_subtitle = ?", identity.AlbumSubtitle)
+	}
+	err := fq.Limit(2).Find(&candidates).Error
 	if err != nil {
 		return nil, err
 	}
@@ -376,6 +388,24 @@ func findTrackByFuzzyIdentityTx(tx *gorm.DB, identity TrackIdentity) (*Track, er
 	// 对标题进行松散对比
 	if common.NormalizeForIdentity(candidate.Track) == common.NormalizeForIdentity(identity.Track) {
 		return &candidate, nil
+	}
+
+	// 跨语种/罗马字兜底：当专辑已深度归因（权威绑定）、轨号明确且唯一命中、时长误差 <= 3 秒时，
+	// 直接认领为同一曲目（如 Apple Music 报 Kazokuninarouyo 命中曲库 家族になろうよ）。
+	if identity.TrackNumber > 0 && durationSec > 0 && candidate.Duration > 0 {
+		diff := candidate.Duration - durationSec
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff <= 3 {
+			authoritative, authErr := HasAuthoritativeTrackAlbumBindingTx(tx, candidate.ID)
+			if authErr != nil {
+				return nil, authErr
+			}
+			if authoritative {
+				return &candidate, nil
+			}
+		}
 	}
 
 	return nil, gorm.ErrRecordNotFound
@@ -535,6 +565,9 @@ func resolveTrackIdentityWithOptions(
 		}
 	}
 
+	if options.durationSec <= 0 && metadata.Duration > 0 {
+		options.durationSec = metadata.Duration
+	}
 	record, err := findTrackByIdentityWithOptions(tx, identity, options)
 	if err == nil {
 		resolvedIdentity := mergeTrackIdentityWithMetadata(
@@ -1360,6 +1393,15 @@ func ResolveTrackForFavoriteProjection(
 	return trackObj, identity, nil
 }
 
+// GetTrackByID 按主键获取曲目，供上层逻辑按已归因 ID 读取规范实体信息。
+func GetTrackByID(ctx context.Context, trackID int64) (*Track, error) {
+	db := GetDB()
+	if db == nil || trackID <= 0 {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return GetTrackByIDTx(db.WithContext(ctx), trackID)
+}
+
 // GetTrackByIDTx 在事务内按主键获取曲目，供上层编排多个 DAO 时复用。
 func GetTrackByIDTx(tx *gorm.DB, trackID int64) (*Track, error) {
 	var track Track
@@ -1452,6 +1494,35 @@ func GetTrackByMusicBrainzIdentityTx(
 
 // GetOrCreateTrackByIdentityTx 在事务内按五元组获取或创建曲目，创建时默认播放次数为 0。
 func GetOrCreateTrackByIdentityTx(tx *gorm.DB, candidate *Track) (*Track, error) {
+	return getOrCreateTrackByIdentityWithOptionsTx(tx, candidate, false)
+}
+
+// GetOrCreateCuratedTrackByIdentityTx 用于待归因专辑工作台等人工审核落库场景：
+// 查重阶段仍兼容繁简归一避免重复建曲，但落库阶段保留人工确认的原始字形（如 平井堅、順子、驚異の凡才），跳过强制转简体。
+func GetOrCreateCuratedTrackByIdentityTx(tx *gorm.DB, candidate *Track) (*Track, error) {
+	return getOrCreateTrackByIdentityWithOptionsTx(tx, candidate, true)
+}
+
+func normalizeCuratedTrackForStorage(track *Track) {
+	if track == nil {
+		return
+	}
+	track.Artist = strings.TrimSpace(track.Artist)
+	track.AlbumArtist = strings.TrimSpace(track.AlbumArtist)
+	meta := common.ParseAlbumTitleMetadata(strings.TrimSpace(track.Album))
+	track.Album = strings.TrimSpace(meta.OfficialTitle)
+	track.AlbumSubtitle = strings.TrimSpace(track.AlbumSubtitle)
+	track.Track = strings.TrimSpace(track.Track)
+	track.Genre = normalizeTrackStorageText(track.Genre)
+	track.Composer = strings.TrimSpace(track.Composer)
+	track.ReleaseDate = strings.TrimSpace(track.ReleaseDate)
+	track.MusicBrainzID = strings.TrimSpace(track.MusicBrainzID)
+	track.Source = strings.TrimSpace(track.Source)
+	track.BundleID = strings.TrimSpace(track.BundleID)
+	track.UniqueID = strings.TrimSpace(track.UniqueID)
+}
+
+func getOrCreateTrackByIdentityWithOptionsTx(tx *gorm.DB, candidate *Track, preserveOriginalScript bool) (*Track, error) {
 	if candidate == nil {
 		return nil, errors.New("candidate track is nil")
 	}
@@ -1465,12 +1536,7 @@ func GetOrCreateTrackByIdentityTx(tx *gorm.DB, candidate *Track) (*Track, error)
 		DiscNumber:    candidate.DiscNumber,
 	}
 
-	existing, err := findTrackByIdentityWithOptions(
-		tx,
-		identity,
-		trackIdentityResolveOptions{allowLooseNameFallback: false},
-	)
-	if err == nil {
+	applyExistingUpdate := func(existing *Track) (*Track, error) {
 		updated := *existing
 		UpdateTrackWithTrackMetadata(
 			&updated,
@@ -1489,22 +1555,32 @@ func GetOrCreateTrackByIdentityTx(tx *gorm.DB, candidate *Track) (*Track, error)
 				UniqueID:      candidate.UniqueID,
 			},
 		)
-		result := tx.Model(&Track{}).Where("id = ?", existing.ID).Updates(
-			map[string]interface{}{
-				"album_artist":    updated.AlbumArtist,
-				"album_subtitle":  updated.AlbumSubtitle,
-				"duration":        updated.Duration,
-				"genre":           updated.Genre,
-				"composer":        updated.Composer,
-				"release_date":    updated.ReleaseDate,
-				"music_brainz_id": updated.MusicBrainzID,
-				"source":          updated.Source,
-				"bundle_id":       updated.BundleID,
-				"unique_id":       updated.UniqueID,
-				"disc_number":     updated.DiscNumber,
-				"track_number":    updated.TrackNumber,
-			},
-		)
+		fields := map[string]interface{}{
+			"album_artist":    updated.AlbumArtist,
+			"album_subtitle":  updated.AlbumSubtitle,
+			"duration":        updated.Duration,
+			"genre":           updated.Genre,
+			"composer":        updated.Composer,
+			"release_date":    updated.ReleaseDate,
+			"music_brainz_id": updated.MusicBrainzID,
+			"source":          updated.Source,
+			"bundle_id":       updated.BundleID,
+			"unique_id":       updated.UniqueID,
+			"disc_number":     updated.DiscNumber,
+			"track_number":    updated.TrackNumber,
+		}
+		if preserveOriginalScript {
+			if a := strings.TrimSpace(candidate.Artist); a != "" {
+				fields["artist"] = a
+			}
+			if aa := strings.TrimSpace(candidate.AlbumArtist); aa != "" {
+				fields["album_artist"] = aa
+			}
+			if t := strings.TrimSpace(candidate.Track); t != "" {
+				fields["track"] = t
+			}
+		}
+		result := tx.Model(&Track{}).Where("id = ?", existing.ID).Updates(fields)
 		if result.Error != nil {
 			return nil, result.Error
 		}
@@ -1514,6 +1590,15 @@ func GetOrCreateTrackByIdentityTx(tx *gorm.DB, candidate *Track) (*Track, error)
 			}
 		}
 		return GetTrackByIDTx(tx, existing.ID)
+	}
+
+	existing, err := findTrackByIdentityWithOptions(
+		tx,
+		identity,
+		trackIdentityResolveOptions{allowLooseNameFallback: false},
+	)
+	if err == nil {
+		return applyExistingUpdate(existing)
 	}
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
@@ -1535,49 +1620,7 @@ func GetOrCreateTrackByIdentityTx(tx *gorm.DB, candidate *Track) (*Track, error)
 			trackIdentityResolveOptions{allowLooseNameFallback: false},
 		)
 		if err == nil {
-			updated := *existing
-			UpdateTrackWithTrackMetadata(
-				&updated,
-				&TrackMetadata{
-					AlbumArtist:   candidate.AlbumArtist,
-					AlbumSubtitle: candidate.AlbumSubtitle,
-					TrackNumber:   candidate.TrackNumber,
-					DiscNumber:    candidate.DiscNumber,
-					Duration:      candidate.Duration,
-					Genre:         candidate.Genre,
-					Composer:      candidate.Composer,
-					ReleaseDate:   candidate.ReleaseDate,
-					MusicBrainzID: candidate.MusicBrainzID,
-					Source:        candidate.Source,
-					BundleID:      candidate.BundleID,
-					UniqueID:      candidate.UniqueID,
-				},
-			)
-			result := tx.Model(&Track{}).Where("id = ?", existing.ID).Updates(
-				map[string]interface{}{
-					"album_artist":    updated.AlbumArtist,
-					"album_subtitle":  updated.AlbumSubtitle,
-					"duration":        updated.Duration,
-					"genre":           updated.Genre,
-					"composer":        updated.Composer,
-					"release_date":    updated.ReleaseDate,
-					"music_brainz_id": updated.MusicBrainzID,
-					"source":          updated.Source,
-					"bundle_id":       updated.BundleID,
-					"unique_id":       updated.UniqueID,
-					"disc_number":     updated.DiscNumber,
-					"track_number":    updated.TrackNumber,
-				},
-			)
-			if result.Error != nil {
-				return nil, result.Error
-			}
-			if result.RowsAffected > 0 {
-				if err := appendLibraryChangeTx(tx, LibraryEntityTrack, existing.ID, LibraryOpUpsert); err != nil {
-					return nil, err
-				}
-			}
-			return GetTrackByIDTx(tx, existing.ID)
+			return applyExistingUpdate(existing)
 		}
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, err
@@ -1589,10 +1632,14 @@ func GetOrCreateTrackByIdentityTx(tx *gorm.DB, candidate *Track) (*Track, error)
 	if newTrack.Version <= 0 {
 		newTrack.Version = 1
 	}
-	normalizeTrackForStorage(&newTrack)
+	if preserveOriginalScript {
+		normalizeCuratedTrackForStorage(&newTrack)
+	} else {
+		normalizeTrackForStorage(&newTrack)
+	}
 	if err := tx.Create(&newTrack).Error; err != nil {
 		if errors.Is(err, gorm.ErrDuplicatedKey) {
-			return GetOrCreateTrackByIdentityTx(tx, candidate)
+			return getOrCreateTrackByIdentityWithOptionsTx(tx, candidate, preserveOriginalScript)
 		}
 		return nil, err
 	}
@@ -2111,11 +2158,30 @@ func ReconcileTrackPlayCountsTx(tx *gorm.DB, targetTrackIDs ...int64) error {
 		return err
 	}
 
-	processedIDs := make(map[int64]bool)
+	// 批量预读现有 play_count，仅对真正有偏差的曲目发送 UPDATE，消除数万条无效空更新。
+	var existingTracks []struct {
+		ID        int64 `gorm:"column:id"`
+		PlayCount int64 `gorm:"column:play_count"`
+	}
+	existingQuery := tx.Model(&Track{}).Select("id, play_count")
+	if len(targetTrackIDs) > 0 {
+		existingQuery = existingQuery.Where("id IN (?)", targetTrackIDs)
+	}
+	if err := existingQuery.Find(&existingTracks).Error; err != nil {
+		return err
+	}
+	currentPlayMap := make(map[int64]int64, len(existingTracks))
+	for _, t := range existingTracks {
+		currentPlayMap[t.ID] = t.PlayCount
+	}
+
+	processedIDs := make(map[int64]bool, len(stats))
 	for _, s := range stats {
 		if s.TrackID > 0 {
-			if err := tx.Model(&Track{}).Where("id = ? AND play_count != ?", s.TrackID, s.PlayCount).Update("play_count", s.PlayCount).Error; err != nil {
-				return err
+			if current, ok := currentPlayMap[s.TrackID]; ok && current != s.PlayCount {
+				if err := tx.Model(&Track{}).Where("id = ?", s.TrackID).Update("play_count", s.PlayCount).Error; err != nil {
+					return err
+				}
 			}
 			processedIDs[s.TrackID] = true
 		}

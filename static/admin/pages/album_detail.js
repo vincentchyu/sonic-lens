@@ -4,6 +4,7 @@ import { esc, fmtTime, mediaURL, prettyJSON, albumSyncStatusMeta, releaseTypeMet
 import { openEditDrawer, openJSONDrawer } from '../components/edit_drawer.js';
 import { openMBReleaseVisualDrawer } from '../components/mb_release_drawer.js';
 import { extractMBID, mountMBPreviewEditor } from '../components/mb_preview_editor.js';
+import { mountMBCandidatePicker } from '../components/mb_candidate_picker.js';
 import { openInsightLauncher } from '../components/insight_launcher.js';
 import { openInsightViewer } from '../components/insight_viewer.js';
 import { openMergeModal } from '../components/merge_modal.js';
@@ -426,34 +427,9 @@ export async function renderAlbumDetail(root, ctx) {
                         <button class="btn btn-primary btn-sm" id="mbSearchBtn" ${isLocked ? 'disabled title="专辑已锁定，请先解锁"' : ''}>重新搜索 MB</button>
                     </div>
                 </div>
-                ${isLocked ? '' : `
-                <div style="margin-bottom:12px;padding:10px;border-radius:8px;background:var(--bg-surface-2);border:1px solid var(--border);display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-                    <input class="input" id="mbManualInput" style="flex:1;min-width:240px;" placeholder="粘贴 MBID 或 https://musicbrainz.org/release/..." autocomplete="off" />
-                    <button class="btn btn-sm btn-primary" id="mbManualPreviewBtn">拉取并预审差异</button>
-                </div>`}
-                <div id="mbCandList" class="mb-cand-scroll" style="max-height:320px;">
-                    ${candidates.length === 0 ? '<div class="empty-state">暂无缓存候选，可粘贴 MBID 直接预审，或点击「重新搜索 MB」</div>' : candidates.map((c) => {
-                        const isBound = boundMBIDSet.has(c.mbid);
-                        const isSelected = state.selectedMB?.mbid === c.mbid;
-                        return `
-                            <div class="cand-card ${isBound ? 'bound' : ''} ${isSelected ? 'active' : ''}" data-mb-id="${c.id}" data-mbid="${esc(c.mbid)}">
-                                <div class="cand-title" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                                    <span>${esc(c.name || c.title || c.mbid)}</span>
-                                    ${isBound ? '<span class="chip ok">✓ 当前已绑定</span>' : ''}
-                                </div>
-                                <div class="cand-meta"><span class="code-inline">${esc(c.mbid)}</span><span>缓存 #${c.id}</span></div>
-                                <div class="cell-actions">
-                                    <button class="btn btn-sm" data-mb-act="link" ${(isLocked || isBound) ? 'disabled' : ''}>${isBound ? '已绑定' : '绑定 MBID'}</button>
-                                    <button class="btn btn-sm ${isBound ? 'btn-primary' : ''}" data-mb-act="preview">预审 Diff & 编辑</button>
-                                    <button class="btn btn-sm" data-mb-act="detail">查看详情</button>
-                                    <a class="btn btn-sm" href="https://musicbrainz.org/release/${encodeURIComponent(c.mbid)}" target="_blank" rel="noopener">↗ MB 原页</a>
-                                </div>
-                            </div>
-                        `;
-                    }).join('')}
-                </div>
+                <div id="mbCandPickerHost"></div>
             </section>
-            <div id="mbPreviewArea"><section class="panel"><div class="empty-state">点击上方候选版本的「预审 Diff & 编辑」，即可自定义专辑元数据、曲目差异选用、保存草稿或落库维护${primaryBound ? '（已绑定版本已置顶）' : ''}</div></section></div>
+            <div id="mbPreviewArea"><section class="panel"><div class="empty-state">点击上方候选版本的「预审」，即可自定义专辑元数据、曲目差异选用、保存草稿或落库维护${primaryBound ? '（已绑定版本已置顶）' : ''}</div></section></div>
         `;
 
         const loadAndMountPreview = async (releaseMBID, mbid, forceRefresh = false) => {
@@ -492,43 +468,16 @@ export async function renderAlbumDetail(root, ctx) {
             });
         };
 
-        const manualInput = body.querySelector('#mbManualInput');
-        body.querySelector('#mbManualPreviewBtn')?.addEventListener('click', async (e) => {
+        const runLegacySearch = async (btn) => {
             if (isLocked) return;
-            const mbid = extractMBID(manualInput?.value);
-            if (!mbid) {
-                showToast('请输入有效的 MusicBrainz Release URL 或 UUID', 'warn');
-                manualInput?.focus();
-                return;
-            }
-            await withButtonBusy(e.currentTarget, '预审中...', async () => {
-                await loadAndMountPreview(0, mbid, false);
-                showToast(`已拉取 ${mbid} 预审差异`, 'ok');
-            });
-        });
-        manualInput?.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter') {
-                e.preventDefault();
-                body.querySelector('#mbManualPreviewBtn')?.click();
-            }
-        });
-
-        body.querySelector('#mbSearchBtn').onclick = async (e) => {
-            if (isLocked) return;
-            const listEl = body.querySelector('#mbCandList');
-            const prevListHTML = listEl ? listEl.innerHTML : '';
-            await withButtonBusy(e.currentTarget, '搜索中...', async () => {
-                if (listEl) listEl.innerHTML = '<div class="loading-state">正在向 MusicBrainz 重新搜索并缓存候选，请稍候...</div>';
-                try {
-                    await api.get(`/api/musicbrainz/search-releases/${albumId}`);
-                    showToast('已重新搜索并缓存 MB 候选', 'ok');
-                    loadAlbum();
-                } catch (err) {
-                    if (listEl) listEl.innerHTML = prevListHTML;
-                    throw err;
-                }
+            await withButtonBusy(btn, '搜索中...', async () => {
+                await api.get(`/api/musicbrainz/search-releases/${albumId}`);
+                showToast('已重新搜索并缓存 MB 候选', 'ok');
+                loadAlbum();
             });
         };
+
+        body.querySelector('#mbSearchBtn').onclick = (e) => runLegacySearch(e.currentTarget);
         body.querySelector('#mbDeepBtn').onclick = async (e) => {
             if (isLocked) return;
             await withButtonBusy(e.currentTarget, '维护中...', async () => {
@@ -537,41 +486,60 @@ export async function renderAlbumDetail(root, ctx) {
                 loadAlbum();
             });
         };
-        body.querySelector('#mbCandList').onclick = async (e) => {
-            const btn = e.target.closest('[data-mb-act]');
-            if (!btn || btn.disabled) return;
-            const card = btn.closest('.cand-card');
-            const releaseMBID = Number(card.dataset.mbId);
-            const mbid = card.dataset.mbid;
-            const act = btn.dataset.mbAct;
 
-            if (act === 'link') {
+        mountMBCandidatePicker(body.querySelector('#mbCandPickerHost'), {
+            artist: state.album?.artist || '',
+            album: state.album?.name || '',
+            initialCandidates: candidates,
+            boundMBIDs: Array.from(boundMBIDSet),
+            selectedMBID: state.selectedMB?.mbid || '',
+            preferDigital: true,
+            expectedTrackCount: (state.detail?.tracks || []).length,
+            readOnly: isLocked,
+            showLinkButton: true,
+            showManualLink: false,
+            onManualPreview: async (mbid, btn) => {
+                await withButtonBusy(btn, '预审中...', async () => {
+                    await loadAndMountPreview(0, mbid, false);
+                    showToast(`已拉取 ${mbid} 预审差异`, 'ok');
+                });
+            },
+            onLegacySearch: runLegacySearch,
+            onLink: async (row, btn) => {
                 if (isLocked) return;
                 await withButtonBusy(btn, '绑定中...', async () => {
-                    await api.post('/api/musicbrainz/link-album', { album_id: albumId, release_mb_id: releaseMBID, mbid });
-                    showToast(`已绑定 MBID: ${mbid}`, 'ok');
+                    await api.post('/api/musicbrainz/link-album', { album_id: albumId, release_mb_id: row.id || 0, mbid: row.mbid });
+                    showToast(`已绑定 MBID: ${row.mbid}`, 'ok');
                     loadAlbum();
                 });
-            } else if (act === 'detail') {
+            },
+            onPreview: async (row, btn) => {
+                await withButtonBusy(btn, '计算中...', async () => {
+                    await loadAndMountPreview(row.id || 0, row.mbid, false);
+                });
+            },
+            onDetail: async (row, btn) => {
                 await withButtonBusy(btn, '读取中...', async () => {
-                    const full = await api.get(`/api/admin/release-mbs/${releaseMBID}`);
-                    openMBReleaseVisualDrawer(full, {
-                        isBound: boundMBIDSet.has(mbid),
+                    const target = row.id > 0
+                        ? await api.get(`/api/admin/release-mbs/${row.id}`)
+                        : (row.raw || row);
+                    openMBReleaseVisualDrawer(target, {
+                        isBound: boundMBIDSet.has(row.mbid),
                         readOnly: isLocked,
                         onFetchDetail: async (cur) => api.post('/api/admin/release-mbs/lookup', {
-                            release_mb_id: Number(cur?.id || releaseMBID || 0),
-                            mbid: cur?.mbid || mbid,
+                            release_mb_id: Number(cur?.id || row.id || 0),
+                            mbid: cur?.mbid || row.mbid,
                         }),
                         onLink: async (cur) => {
-                            const targetID = Number(cur?.id || releaseMBID || 0);
-                            const targetMBID = cur?.mbid || mbid;
+                            const targetID = Number(cur?.id || row.id || 0);
+                            const targetMBID = cur?.mbid || row.mbid;
                             await api.post('/api/musicbrainz/link-album', { album_id: albumId, release_mb_id: targetID, mbid: targetMBID });
                             showToast(`已绑定 MBID: ${targetMBID}`, 'ok');
                             loadAlbum();
                         },
                         onLinkAndPreview: async (cur) => {
-                            const targetID = Number(cur?.id || releaseMBID || 0);
-                            const targetMBID = cur?.mbid || mbid;
+                            const targetID = Number(cur?.id || row.id || 0);
+                            const targetMBID = cur?.mbid || row.mbid;
                             if (!boundMBIDSet.has(targetMBID)) {
                                 await api.post('/api/musicbrainz/link-album', { album_id: albumId, release_mb_id: targetID, mbid: targetMBID });
                             }
@@ -579,12 +547,8 @@ export async function renderAlbumDetail(root, ctx) {
                         },
                     });
                 });
-            } else if (act === 'preview') {
-                await withButtonBusy(btn, '计算中...', async () => {
-                    await loadAndMountPreview(releaseMBID, mbid, false);
-                });
-            }
-        };
+            },
+        });
     };
 
     const renderNeoDBTab = async (body) => {

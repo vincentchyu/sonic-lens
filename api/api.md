@@ -23,7 +23,7 @@
 | 后台总入口 | GET | `/`、`/admin` | 渲染 `templates/admin.html`，并组合 `templates/admin/*.html` 局部模板；`/` 保留历史入口，`/admin` 作为语义化别名 | Gin + Go template |
 | 全屏歌词页 | GET | `/lyrics-live` | 渲染 `templates/pages/lyrics_live.html` | Gin + Go template |
 | 播放统计页 | GET | `/playCounts` | 渲染 `templates/pages/track_play_counts.html`，HTML/JSON 双态播放统计 | `trackService.GetTrackPlayCounts` |
-| 静态资源 | GET | `/static/*`（10 个显式文件 + `/static/admin/*`） | 前端脚本、样式、Logo、Admin 入口拆分 CSS/JS | `r.StaticFile` / `r.Static` |
+| 静态资源 | GET | `/static/*`（10 个显式文件 + `/static/admin/*` + `/static/seed/*`） | 前端脚本、样式、Logo、Admin 入口拆分 CSS/JS、演示种子封面头像 | `r.StaticFile` / `r.Static` |
 
 ## 2.2 专辑封面（Artwork）
 
@@ -291,7 +291,10 @@ graph TD
 | 曲库主数据 | POST | `/api/admin/tracks/batch-update`、`/api/admin/tracks/merge` | 曲目批量修正、事务安全合并（`dry_run`） |
 | 曲库主数据 | GET/POST/PUT/DELETE | `/api/admin/track-albums`、`/api/admin/track-albums/:id` | 曲目-专辑关联增改解绑 |
 | 曲库主数据 | POST | `/api/admin/genres/merge` | 流派安全合并并刷新 `GenreCache` |
-| 曲库主数据 | GET/POST/PUT/DELETE | `/api/admin/artist-profiles`、`/api/admin/artist-profiles/:id` | 艺术家资料全量 CRUD |
+| 曲库主数据 | GET/POST/PUT/DELETE | `/api/admin/artist-profiles`、`/api/admin/artist-profiles/:id` | 艺术家资料全量 CRUD（含 `artist_mbid`） |
+| 曲库主数据 | GET/POST | `/api/admin/artist-profiles/mb-search`、`/:id/mb-aliases`、`/:id/mb-aliases/import` | 搜索 MusicBrainz 艺术家、拉取多语言 aliases 并批量导入热生效 |
+| 曲库主数据 | GET/POST/PUT/DELETE | `/api/admin/artist-aliases`、`/api/admin/artist-aliases/:id` | 艺术家别名映射 CRUD 与 `pending` 候选审批（写操作即时热刷新缓存） |
+| 曲库主数据 | POST | `/api/admin/artist-aliases/backfill` | 艺术家历史数据纠偏/回填（Dry-Run 预览 + 事务安全改名/合并，可选写别名与异步重算统计） |
 | 流水与同步 | GET/PUT | `/api/admin/play-records`、`/api/admin/play-records/:id` | 全量播放流水 (SST) 多维检索与编辑（禁 DELETE） |
 | 流水与同步 | POST | `/api/admin/play-records/batch-update`、`/api/admin/play-records/replay` | 批量修正流水、复用 `ReplayTrackPlayRecords` 重放归因 |
 | 流水与同步 | GET/PUT/POST | `/api/admin/favorite-events`、`/api/admin/favorite-events/:id`、`/api/admin/favorite-events/apply` | 收藏意图事件检索、修订与批量重放应用 |
@@ -300,6 +303,7 @@ graph TD
 | 流水与同步 | GET/POST | `/api/admin/library-change-logs`、`/bump` | 增量变更日志审计与手动推送同步信号 |
 | 外部元数据 | PUT/POST | `/api/admin/pending-work-items/:id`、`/reset` | 待归因工单底层字段/草稿修复与状态重置 |
 | 外部元数据 | GET/POST/DELETE | `/api/admin/release-mbs`、`/:id`、`/:id/refresh`、`/lookup` | MusicBrainz 发行缓存检索、JSON 查看、刷新、按 MBID 拉取完整曲目详情与删除 |
+| 外部元数据 | GET | `/api/admin/musicbrainz/release-groups`、`/:mbid/releases` | 按作品组（Release Group）搜索并展开全部发行版结构化对比摘要（Format/Tracks/Country/Date/Label） |
 | 外部元数据 | GET/POST/PUT/DELETE | `/api/admin/album-release-mbs`、`/:id` | 专辑与 MB 绑定关系全局管理 |
 | 外部元数据 | GET/PUT | `/api/admin/album-neodbs`、`/:id` | NeoDB 绑定资料全局检索与编辑 |
 | 歌词与音眸 | GET/POST/PUT/DELETE | `/api/admin/lyrics`、`/:id`、`/:id/refetch` | 歌词全量检索、在线编辑 LRC、手工新建、强制重抓与删除 |

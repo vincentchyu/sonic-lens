@@ -2208,6 +2208,7 @@ struct SonicJournalMasthead: View, Equatable {
 struct SonicJournalAlbumStage: View, Equatable {
     let items: [HomeHotAlbumPresentationItem]
     let artworkBaseURL: URL?
+    var apiBaseURL: URL? = nil
     var totalAlbumsCount: Int64? = nil
     var periodDays: Int = 30
     var maxCompanions: Int = 3
@@ -2240,6 +2241,7 @@ struct SonicJournalAlbumStage: View, Equatable {
     static func == (lhs: SonicJournalAlbumStage, rhs: SonicJournalAlbumStage) -> Bool {
         lhs.items == rhs.items &&
         lhs.artworkBaseURL == rhs.artworkBaseURL &&
+        lhs.apiBaseURL == rhs.apiBaseURL &&
         lhs.totalAlbumsCount == rhs.totalAlbumsCount &&
         lhs.periodDays == rhs.periodDays &&
         lhs.maxCompanions == rhs.maxCompanions &&
@@ -2444,7 +2446,7 @@ struct SonicJournalAlbumStage: View, Equatable {
     }
 
     private func resolvedArtworkURL(for item: HomeHotAlbumPresentationItem) -> String? {
-        ArtworkURLResolver.resolveArtworkPath(item.artworkPath, artworkBaseURL: artworkBaseURL)
+        ArtworkURLResolver.resolveArtworkPath(item.artworkPath, artworkBaseURL: artworkBaseURL, apiBaseURL: apiBaseURL)
     }
 }
 

@@ -108,6 +108,8 @@ func setupRouter(name string) *gin.Engine {
 		c.Next()
 	})
 	adminStatic.Static("/", "./static/admin")
+	// 托管演示种子内置的离线封面与艺人头像。
+	r.Static("/static/seed", "./static/seed")
 
 	artworkService := artworklogic.NewService()
 	artistProfileService := artistprofilelogic.NewService()
@@ -1322,13 +1324,22 @@ func setupRouter(name string) *gin.Engine {
 		},
 	)
 
-	// 获取热门艺术家候选，用作资料源选择（同时返回带头像状态与统计的 candidates，并保留 items 兼容旧调用方）
+	// 获取热门或按 keyword 检索的艺术家候选（同时返回带建档/头像/MBID 状态与统计的 candidates，并保留 items 兼容旧调用方）
 	r.GET(
 		"/api/artist-profiles/top-artists", func(c *gin.Context) {
 			ctx := c.Request.Context()
 			limit, _ := strconv.Atoi(c.DefaultQuery("limit", "100"))
+			keyword := strings.TrimSpace(c.Query("keyword"))
 
-			candidates, err := artistProfileService.ListTopArtistCandidates(ctx, limit)
+			var (
+				candidates []artistprofilelogic.TopArtistCandidate
+				err        error
+			)
+			if keyword != "" {
+				candidates, err = artistProfileService.SearchArtistCandidates(ctx, keyword, limit)
+			} else {
+				candidates, err = artistProfileService.ListTopArtistCandidates(ctx, limit)
+			}
 			if err != nil {
 				log.Error(ctx, "获取热门艺术家候选失败", zap.Error(err))
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "获取热门艺术家候选失败"})
@@ -2172,28 +2183,11 @@ func setupRouter(name string) *gin.Engine {
 			raw := strings.TrimSpace(req.RawGenre)
 			targetName := strings.TrimSpace(req.TargetGenre)
 			targetZh := strings.TrimSpace(req.TargetGenreZh)
-			_ = raw
 
-			// 在物理数据库以纯英文 Name 创建/补全 target_genre 记录
-			err := model.InTx(
-				ctx, func(tx *gorm.DB) error {
-					var g model.Genre
-					if err := tx.Where("TRIM(name) = ?", targetName).FirstOrCreate(
-						&g, model.Genre{
-							Name:   targetName,
-							NameZh: targetZh,
-						},
-					).Error; err != nil {
-						return err
-					}
-					if targetZh != "" && g.NameZh == "" {
-						tx.Model(&g).Update("name_zh", targetZh)
-					}
-					return nil
-				},
-			)
+			// 持久化别名并同步清洗历史 album / track / track_play_records
+			report, err := model.MapUnmatchedGenre(ctx, raw, targetName, targetZh)
 			if err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": "数据库流派更新失败: " + err.Error()})
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "流派映射落库失败: " + err.Error()})
 				return
 			}
 
@@ -2207,7 +2201,8 @@ func setupRouter(name string) *gin.Engine {
 			c.JSON(
 				http.StatusOK, gin.H{
 					"status":  "success",
-					"message": "流派人工映射干预成功，已自动完成重新对账与统计刷写",
+					"message": "流派人工映射干预成功，已注册别名、清洗历史记录并完成对账刷写",
+					"report":  report,
 				},
 			)
 		},

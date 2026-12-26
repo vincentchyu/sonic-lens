@@ -3,7 +3,9 @@ package common
 import (
 	"context"
 	"errors"
+	"maps"
 	"strings"
+	"sync/atomic"
 	"unicode"
 
 	"github.com/mitchellh/mapstructure"
@@ -116,15 +118,40 @@ func applyCustomFit(value string, mapping map[string]string) string {
 	return value
 }
 
-// applySimplifiedAwareCustomFit 先按原文查自定义映射，未命中再执行简繁归一后二次查表，
-// 避免 Apple Music 等来源返回繁体中文时无法命中简体映射键。
-func applySimplifiedAwareCustomFit(trimmed string, mapping map[string]string) string {
-	if fitted, ok := mapping[trimmed]; ok {
-		return ConversionSimplifiedFx(fitted)
+// ArtistAliasResolver 定义外部注入的艺术家别名解析钩子，避免 common 反向依赖缓存层。
+type ArtistAliasResolver func(normalizedKey string, isAlbumArtist bool) (string, bool)
+
+var artistAliasResolver atomic.Pointer[ArtistAliasResolver]
+
+// RegisterArtistAliasResolver 注册全局艺术家别名缓存解析钩子；传入 nil 可清空（用于测试）。
+func RegisterArtistAliasResolver(fn ArtistAliasResolver) {
+	if fn == nil {
+		artistAliasResolver.Store(nil)
+		return
 	}
+	artistAliasResolver.Store(&fn)
+}
+
+// ExportBuiltInArtistSeeds 返回内置艺术家与专辑艺术家映射表副本，供缓存初始化幂等落库种子。
+func ExportBuiltInArtistSeeds() (map[string]string, map[string]string) {
+	return maps.Clone(artistCustomFitMap), maps.Clone(albumArtistCustomFitMap)
+}
+
+// applySimplifiedAwareCustomFit 优先走外部注入的热更新别名缓存，未命中再回退内置静态映射表。
+// 先按原文查表，未命中则执行简繁归一后二次查表，避免 Apple Music 等来源返回繁体中文时无法命中简体映射键；
+// 一旦命中映射规则，直接返回目标规范名（不再二次转简体），以完整保留日文汉字/法语重音等权威写法（如 平井堅、坂本龍一）。
+func applySimplifiedAwareCustomFit(trimmed string, mapping map[string]string, isAlbumArtist bool) string {
 	simplified := ConversionSimplifiedFx(trimmed)
+	if resolverPtr := artistAliasResolver.Load(); resolverPtr != nil && *resolverPtr != nil {
+		if fitted, ok := (*resolverPtr)(strings.ToLower(simplified), isAlbumArtist); ok {
+			return strings.TrimSpace(fitted)
+		}
+	}
+	if fitted, ok := mapping[trimmed]; ok {
+		return strings.TrimSpace(fitted)
+	}
 	if fitted, ok := mapping[simplified]; ok {
-		return ConversionSimplifiedFx(fitted)
+		return strings.TrimSpace(fitted)
 	}
 	return simplified
 }
@@ -150,7 +177,7 @@ func NormalizeArtist(value string) string {
 	if trimmed == "" {
 		return ""
 	}
-	return applySimplifiedAwareCustomFit(trimmed, artistCustomFitMap)
+	return applySimplifiedAwareCustomFit(trimmed, artistCustomFitMap, false)
 }
 
 // TrackCustomFit 歌曲自定义适配，仅针对已确认存在跨源命名差异的曲目做精确映射。
@@ -181,7 +208,7 @@ func NormalizeAlbumArtist(value string) string {
 	if IsCompilationAlbumArtist(trimmed) {
 		return CompilationAlbumArtist
 	}
-	return applySimplifiedAwareCustomFit(trimmed, albumArtistCustomFitMap)
+	return applySimplifiedAwareCustomFit(trimmed, albumArtistCustomFitMap, true)
 }
 
 func UnityFixAll(str string) string {

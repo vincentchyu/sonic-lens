@@ -112,6 +112,7 @@ func AdminListTrackPlayRecords(ctx context.Context, filter AdminPlayRecordFilter
 	if err := q.Order(orderExpr).Limit(limit).Offset(offset).Find(&rows).Error; err != nil {
 		return nil, 0, fmt.Errorf("查询播放流水列表失败: %w", err)
 	}
+	hydrateResolvedTrackNames(ctx, rows, false)
 	return rows, total, nil
 }
 

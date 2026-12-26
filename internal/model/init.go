@@ -2,6 +2,7 @@ package model
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"time"
 
@@ -23,11 +24,13 @@ var mysqlAutoMigrateModels = []interface{}{
 	&ScrobbleOutbox{},
 	&PendingAlbumWorkItem{},
 	&Track{},
+	&TrackLyrics{},
 	&Genre{},
 	&DashboardStat{},
 	&PlaySourceStat{},
 	&TopArtistStat{},
 	&ArtistProfile{},
+	&ArtistAlias{},
 	&TopAlbumStat{},
 	&TopGenreStat{},
 	&PlayTrendDailyStat{},
@@ -79,8 +82,13 @@ func InitDB(l *zap.Logger) error {
 	if err = enableGORMTelemetry(GlobalDBForMysql, l, "mysql"); err != nil {
 		return err
 	}
-	if config.ConfigObj.IsDev {
+	if config.ConfigObj.ShouldAutoMigrate() {
 		if err = autoMigrateMySQLDevSchema(GlobalDBForMysql); err != nil {
+			return err
+		}
+	}
+	if config.ConfigObj.ShouldSeedDemoData() {
+		if _, err = SeedDeveloperTop10IfEmpty(context.Background(), GlobalDBForMysql, l); err != nil {
 			return err
 		}
 	}

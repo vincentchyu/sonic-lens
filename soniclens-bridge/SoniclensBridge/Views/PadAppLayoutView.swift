@@ -208,7 +208,8 @@ struct PadAppLayoutView: View {
                 viewModel: libraryViewModel,
                 sort: albumSort,
                 query: albumQuery,
-                artworkBaseURL: store.currentServer?.artworkBaseURL
+                artworkBaseURL: store.currentServer?.artworkBaseURL,
+                apiBaseURL: store.currentServer?.baseURL
             )
         case .tracks:
             TrackListView(

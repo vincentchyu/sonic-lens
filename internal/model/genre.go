@@ -3,9 +3,12 @@ package model
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -603,28 +606,38 @@ func ReconcileGenrePlayCountsTx(tx *gorm.DB) error {
 	}
 	setUnmatchedGenres(unmatchedItems)
 
+	// 复用函数顶部已加载的 allGenres 构建内存索引，彻底消除循环内带 TRIM/LOWER 的单查（2,100+ 次 -> 0 额外查询）。
+	existingByLower := make(map[string]Genre, len(allGenres))
+	for _, item := range allGenres {
+		key := strings.ToLower(strings.TrimSpace(item.Name))
+		if key == "" {
+			continue
+		}
+		if _, dup := existingByLower[key]; !dup {
+			existingByLower[key] = item
+		}
+	}
+
 	processedIDs := make(map[int64]bool)
 
 	for _, acc := range tagCounts {
-		var g Genre
-		err := tx.Where("TRIM(name) = ? OR LOWER(name) = LOWER(?)", acc.Name, acc.Name).First(&g).Error
-		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				// 仅当经认证的标准英文名确实不在物理表中时才创建，严禁插入中文或 cn-slug-
-				if !common.IsExistsChineseSimplified(acc.Name) && !strings.HasPrefix(acc.Name, "cn-slug-") {
-					g = Genre{
-						Name:      acc.Name,
-						NameZh:    acc.NameZh,
-						PlayCount: acc.PlayCount,
-					}
-					if err := tx.Create(&g).Error; err != nil {
-						return err
-					}
-					processedIDs[g.ID] = true
+		key := strings.ToLower(strings.TrimSpace(acc.Name))
+		g, exists := existingByLower[key]
+		if !exists {
+			// 仅当经认证的标准英文名确实不在物理表中时才创建，严禁插入中文或 cn-slug-
+			if !common.IsExistsChineseSimplified(acc.Name) && !strings.HasPrefix(acc.Name, "cn-slug-") {
+				g = Genre{
+					Name:      acc.Name,
+					NameZh:    acc.NameZh,
+					PlayCount: acc.PlayCount,
 				}
-				continue
+				if err := tx.Create(&g).Error; err != nil {
+					return err
+				}
+				existingByLower[key] = g
+				processedIDs[g.ID] = true
 			}
-			return err
+			continue
 		}
 
 		// 若现存记录与规范写仅大小写不同，且 acc.Name 是更标准写法，修正 name
@@ -675,6 +688,191 @@ func ReconcileGenrePlayCounts(ctx context.Context) error {
 			return ReconcileGenrePlayCountsTx(tx)
 		},
 	)
+}
+
+// GenreExtraMeta 定义 genre.extra 列的结构化元信息（兼容历史 merged_into:#<id> <name> 纯文本格式）。
+type GenreExtraMeta struct {
+	MergedIntoID   int64    `json:"merged_into_id,omitempty"`
+	MergedIntoName string   `json:"merged_into_name,omitempty"`
+	Aliases        []string `json:"aliases,omitempty"`
+}
+
+// ParseGenreExtra 解析 genre.extra 字段，同时兼容结构化 JSON 与旧版 merged_into 纯文本标记。
+func ParseGenreExtra(raw string) GenreExtraMeta {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return GenreExtraMeta{}
+	}
+	if strings.HasPrefix(s, "{") {
+		var meta GenreExtraMeta
+		if err := json.Unmarshal([]byte(s), &meta); err == nil {
+			meta.MergedIntoName = strings.TrimSpace(meta.MergedIntoName)
+			meta.Aliases = normalizeGenreAliases(meta.Aliases)
+			return meta
+		}
+	}
+	if strings.HasPrefix(s, "merged_into:") {
+		rest := strings.TrimSpace(strings.TrimPrefix(s, "merged_into:"))
+		rest = strings.TrimPrefix(rest, "#")
+		if idStr, name, ok := strings.Cut(rest, " "); ok {
+			idVal, err := strconv.ParseInt(strings.TrimSpace(idStr), 10, 64)
+			if err == nil {
+				return GenreExtraMeta{
+					MergedIntoID:   idVal,
+					MergedIntoName: strings.TrimSpace(name),
+				}
+			}
+		}
+		return GenreExtraMeta{MergedIntoName: rest}
+	}
+	return GenreExtraMeta{}
+}
+
+// FormatGenreExtra 将 GenreExtraMeta 序列化为紧凑 JSON；全空时返回空串。
+func FormatGenreExtra(meta GenreExtraMeta) string {
+	meta.MergedIntoName = strings.TrimSpace(meta.MergedIntoName)
+	meta.Aliases = normalizeGenreAliases(meta.Aliases)
+	if meta.MergedIntoID == 0 && meta.MergedIntoName == "" && len(meta.Aliases) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(meta)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func normalizeGenreAliases(aliases []string) []string {
+	if len(aliases) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(aliases))
+	out := make([]string, 0, len(aliases))
+	for _, a := range aliases {
+		clean := strings.TrimSpace(a)
+		if clean == "" {
+			continue
+		}
+		key := strings.ToLower(clean)
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, clean)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// AppendGenreAlias 向现有 genre.extra 追加一个或多个别名（忽略大小写去重）并返回新字符串。
+func AppendGenreAlias(rawExtra string, aliases ...string) string {
+	meta := ParseGenreExtra(rawExtra)
+	meta.Aliases = append(meta.Aliases, aliases...)
+	return FormatGenreExtra(meta)
+}
+
+// SetGenreMergedInto 在 genre.extra 中写入合并重定向目标并返回新字符串。
+func SetGenreMergedInto(rawExtra string, targetID int64, targetName string) string {
+	meta := ParseGenreExtra(rawExtra)
+	meta.MergedIntoID = targetID
+	meta.MergedIntoName = strings.TrimSpace(targetName)
+	return FormatGenreExtra(meta)
+}
+
+// GenreMapReport 记录一次未归因流派人工映射的实际持久化与历史清洗结果。
+type GenreMapReport struct {
+	RawGenre           string   `json:"raw_genre"`
+	TargetID           int64    `json:"target_id"`
+	TargetGenre        string   `json:"target_genre"`
+	TargetGenreZh      string   `json:"target_genre_zh"`
+	AlbumsUpdated      int64    `json:"albums_updated"`
+	TracksUpdated      int64    `json:"tracks_updated"`
+	PlayRecordsUpdated int64    `json:"play_records_updated"`
+	Aliases            []string `json:"aliases,omitempty"`
+}
+
+// MapUnmatchedGenre 将未归因原始流派持久化注册为目标标准流派的别名，并同步清洗历史三表数据。
+func MapUnmatchedGenre(ctx context.Context, rawGenre, targetName, targetZh string) (*GenreMapReport, error) {
+	raw := strings.TrimSpace(rawGenre)
+	target := strings.TrimSpace(targetName)
+	zh := strings.TrimSpace(targetZh)
+	if raw == "" || target == "" {
+		return nil, errors.New("原始流派与目标标准流派均不能为空")
+	}
+
+	var report *GenreMapReport
+	err := InTx(ctx, func(tx *gorm.DB) error {
+		var g Genre
+		err := tx.Where("LOWER(TRIM(name)) = LOWER(?)", target).First(&g).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			g = Genre{
+				Name:   target,
+				NameZh: zh,
+			}
+			if !strings.EqualFold(raw, g.Name) {
+				g.Extra = AppendGenreAlias("", raw)
+			}
+			if err := tx.Create(&g).Error; err != nil {
+				return fmt.Errorf("创建目标流派失败: %w", err)
+			}
+		} else if err != nil {
+			return fmt.Errorf("查询目标流派失败: %w", err)
+		} else {
+			updates := make(map[string]any, 2)
+			if zh != "" && strings.TrimSpace(g.NameZh) == "" {
+				updates["name_zh"] = zh
+				g.NameZh = zh
+			}
+			if !strings.EqualFold(raw, g.Name) {
+				nextExtra := AppendGenreAlias(g.Extra, raw)
+				if nextExtra != g.Extra {
+					updates["extra"] = nextExtra
+					g.Extra = nextExtra
+				}
+			}
+			if len(updates) > 0 {
+				if err := tx.Model(&g).Updates(updates).Error; err != nil {
+					return fmt.Errorf("更新目标流派别名失败: %w", err)
+				}
+			}
+		}
+
+		meta := ParseGenreExtra(g.Extra)
+		report = &GenreMapReport{
+			RawGenre:      raw,
+			TargetID:      g.ID,
+			TargetGenre:   g.Name,
+			TargetGenreZh: g.NameZh,
+			Aliases:       meta.Aliases,
+		}
+
+		if !strings.EqualFold(raw, g.Name) {
+			resA := tx.Model(&Album{}).Where("TRIM(genre) = ?", raw).Update("genre", g.Name)
+			if resA.Error != nil {
+				return resA.Error
+			}
+			report.AlbumsUpdated = resA.RowsAffected
+
+			resT := tx.Model(&Track{}).Where("TRIM(genre) = ?", raw).Update("genre", g.Name)
+			if resT.Error != nil {
+				return resT.Error
+			}
+			report.TracksUpdated = resT.RowsAffected
+
+			resP := tx.Model(&TrackPlayRecord{}).Where("TRIM(genre) = ?", raw).Update("genre", g.Name)
+			if resP.Error != nil {
+				return resP.Error
+			}
+			report.PlayRecordsUpdated = resP.RowsAffected
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return report, nil
 }
 
 /*// GetGenreCache returns the global genre cache instance

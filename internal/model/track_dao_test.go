@@ -186,17 +186,17 @@ func TestUpdateTrackCuratedMetadataTxNormalizesChineseText(t *testing.T) {
 func TestGetOrCreateTrackByIdentityTxNormalizesCreatedTrackText(t *testing.T) {
 	_, mock := newModelTestDB(t)
 
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM `track` WHERE artist = ? AND album = ? AND COALESCE(album_subtitle, '') = ? AND track = ? AND track_number = ? AND disc_number = ? ORDER BY `track`.`id` LIMIT ?")).
-		WithArgs("周杰伦", "范特西", "豪华版", "发如雪", int8(3), int8(1), 1).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM `track` WHERE (artist = ? AND album = ? AND track = ? AND track_number = ? AND disc_number = ?) AND album_subtitle = ? ORDER BY `track`.`id` LIMIT ?")).
+		WithArgs("周杰伦", "范特西", "发如雪", int8(3), int8(1), "豪华版", 1).
 		WillReturnError(gorm.ErrRecordNotFound)
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM `track` WHERE artist = ? AND album = ? AND COALESCE(album_subtitle, '') = ? AND track_number = ? AND disc_number = ? LIMIT ?")).
-		WithArgs("周杰伦", "范特西", "豪华版", int8(3), int8(1), 2).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM `track` WHERE (artist = ? AND album = ? AND track_number = ? AND disc_number = ?) AND album_subtitle = ? LIMIT ?")).
+		WithArgs("周杰伦", "范特西", int8(3), int8(1), "豪华版", 2).
 		WillReturnRows(sqlmock.NewRows(trackRowsColumns()))
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM `track` WHERE artist = ? AND album = ? AND COALESCE(album_subtitle, '') = ? AND track = ? AND track_number = ? AND disc_number = ? ORDER BY `track`.`id` LIMIT ?")).
-		WithArgs("周杰伦", "范特西", "豪华版", "发如雪", int8(3), int8(1), 1).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM `track` WHERE (artist = ? AND album = ? AND track = ? AND track_number = ? AND disc_number = ?) AND album_subtitle = ? ORDER BY `track`.`id` LIMIT ?")).
+		WithArgs("周杰伦", "范特西", "发如雪", int8(3), int8(1), "豪华版", 1).
 		WillReturnError(gorm.ErrRecordNotFound)
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM `track` WHERE artist = ? AND album = ? AND COALESCE(album_subtitle, '') = ? AND track_number = ? AND disc_number = ? LIMIT ?")).
-		WithArgs("周杰伦", "范特西", "豪华版", int8(3), int8(1), 2).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM `track` WHERE (artist = ? AND album = ? AND track_number = ? AND disc_number = ?) AND album_subtitle = ? LIMIT ?")).
+		WithArgs("周杰伦", "范特西", int8(3), int8(1), "豪华版", 2).
 		WillReturnRows(sqlmock.NewRows(trackRowsColumns()))
 
 	mock.ExpectExec(
@@ -306,11 +306,11 @@ func TestUpdateTrackWithTrackMetadataNormalizesChineseText(t *testing.T) {
 func TestGetOrCreateTrackByIdentityTxKeepsTrackArtistAndAlbumArtistSeparate(t *testing.T) {
 	_, mock := newModelTestDB(t)
 
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM `track` WHERE artist = ? AND album = ? AND COALESCE(album_subtitle, '') = ? AND track = ? AND track_number = ? AND disc_number = ? ORDER BY `track`.`id` LIMIT ?")).
-		WithArgs("Track Artist", "Compilation Album", "", "Featured Song", int8(1), int8(1), 1).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM `track` WHERE (artist = ? AND album = ? AND track = ? AND track_number = ? AND disc_number = ?) AND ((album_subtitle = '' OR album_subtitle IS NULL)) ORDER BY `track`.`id` LIMIT ?")).
+		WithArgs("Track Artist", "Compilation Album", "Featured Song", int8(1), int8(1), 1).
 		WillReturnRows(sqlmock.NewRows(trackRowsColumns()))
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM `track` WHERE artist = ? AND album = ? AND COALESCE(album_subtitle, '') = ? AND track_number = ? AND disc_number = ? LIMIT ?")).
-		WithArgs("Track Artist", "Compilation Album", "", int8(1), int8(1), 2).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM `track` WHERE (artist = ? AND album = ? AND track_number = ? AND disc_number = ?) AND ((album_subtitle = '' OR album_subtitle IS NULL)) LIMIT ?")).
+		WithArgs("Track Artist", "Compilation Album", int8(1), int8(1), 2).
 		WillReturnRows(sqlmock.NewRows(trackRowsColumns()))
 	mock.ExpectExec(
 		regexp.QuoteMeta(
@@ -483,9 +483,7 @@ func TestGetRecentPlayRecordsReturnsCoverArtPath(t *testing.T) {
 	)
 
 	mock.ExpectQuery(
-		regexp.MustCompile(
-			"SELECT .*cover_art_path.*FROM track_play_records AS tpr.*ORDER BY play_time DESC, id DESC LIMIT \\?",
-		).String(),
+		regexp.QuoteMeta("SELECT * FROM `track_play_records` ORDER BY play_time DESC, id DESC LIMIT ?"),
 	).
 		WithArgs(1).
 		WillReturnRows(rows)

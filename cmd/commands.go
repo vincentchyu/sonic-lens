@@ -27,4 +27,5 @@ import (
 func RegisterCommands(rootCmd *cobra.Command) {
 	rootCmd.AddCommand(NewD1MaintainCommand())
 	rootCmd.AddCommand(NewCleanAlbumSuffixCommand())
+	rootCmd.AddCommand(NewSeedCommand())
 }

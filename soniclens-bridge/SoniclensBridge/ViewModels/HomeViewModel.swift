@@ -444,7 +444,7 @@ final class HomeViewModel: ObservableObject {
     private func directRecentPlayArtworkURLs(for plays: [RecentPlayRecord], server: ServerConfig) -> [Int64: String] {
         var urls: [Int64: String] = [:]
         for item in plays.prefix(10) {
-            if let direct = ArtworkURLResolver.resolveArtworkPath(item.coverArtPath, artworkBaseURL: server.artworkBaseURL) {
+            if let direct = ArtworkURLResolver.resolveArtworkPath(item.coverArtPath, artworkBaseURL: server.artworkBaseURL, apiBaseURL: server.baseURL) {
                 urls[item.id] = direct
                 continue
             }
@@ -478,7 +478,7 @@ final class HomeViewModel: ObservableObject {
             let pairKey = "\(item.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())::\(item.album.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())"
             let albumKey = item.album.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if let raw = localLookup[pairKey] ?? localLookup[albumKey],
-               let resolved = ArtworkURLResolver.resolveArtworkPath(raw, artworkBaseURL: server.artworkBaseURL) {
+               let resolved = ArtworkURLResolver.resolveArtworkPath(raw, artworkBaseURL: server.artworkBaseURL, apiBaseURL: server.baseURL) {
                 initialURLs[item.id] = resolved
                 continue
             }
@@ -550,7 +550,7 @@ final class HomeViewModel: ObservableObject {
     ) {
         let visiblePlays = Array(plays.prefix(10))
         let requests = visiblePlays.compactMap { item -> RecentPlayArtworkRequest? in
-            guard ArtworkURLResolver.resolveArtworkPath(item.coverArtPath, artworkBaseURL: server.artworkBaseURL) == nil else {
+            guard ArtworkURLResolver.resolveArtworkPath(item.coverArtPath, artworkBaseURL: server.artworkBaseURL, apiBaseURL: server.baseURL) == nil else {
                 return nil
             }
             let cacheKey = recentPlayArtworkCacheKey(for: item, server: server)

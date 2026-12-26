@@ -71,6 +71,7 @@ func (s *Service) invalidateCache(ctx context.Context, patterns ...string) {
 type OverviewResponse struct {
 	Tables          []model.AdminTableMeta     `json:"tables"`
 	Alerts          *model.AdminOverviewAlerts `json:"alerts"`
+	DemoSeed        *model.DemoSeedStatus      `json:"demo_seed,omitempty"`
 	TotalTables     int                        `json:"total_tables"`
 	TotalRows       int64                      `json:"total_rows"`
 	LatestChangeVer int64                      `json:"latest_change_version"`

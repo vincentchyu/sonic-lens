@@ -22,6 +22,38 @@ export async function renderGenres(root, ctx) {
             </div>
         </div>
         <div class="panel">
+            <div class="panel-header">
+                <h3 class="panel-title">操作说明：映射 vs 合并</h3>
+                <span class="form-hint">两者最终都会把别名写入解析缓存，以后播放器再上报同名词会自动命中权威流派</span>
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;">
+                <div class="cand-card" style="margin-bottom:0;gap:6px;">
+                    <div style="display:flex;align-items:center;gap:6px;">
+                        <span class="chip warn">映射</span>
+                        <strong>未归因文本 → 标准流派（无表行时用）</strong>
+                    </div>
+                    <div class="form-hint" style="line-height:1.6;">
+                        示例：<code>播放器报「沙发」</code> → <code>待归因</code> → <code>映射至 Lounge (弛放)</code>
+                    </div>
+                    <div class="form-hint" style="line-height:1.5;">
+                        把「沙发」注册为 <code>Lounge</code> 的<strong>别名</strong>，同步把历史专辑 / 曲目 / 流水里的「沙发」改为 <code>Lounge</code>；不会在流派表里新建多余行。
+                    </div>
+                </div>
+                <div class="cand-card" style="margin-bottom:0;gap:6px;">
+                    <div style="display:flex;align-items:center;gap:6px;">
+                        <span class="chip info">合并</span>
+                        <strong>冗余流派行 → 权威流派行（多表行时用）</strong>
+                    </div>
+                    <div class="form-hint" style="line-height:1.6;">
+                        示例：<code>#2308 氛围音乐</code> → <code>合并至 #15 Ambient</code> → <code>#2308 归档重定向</code>
+                    </div>
+                    <div class="form-hint" style="line-height:1.5;">
+                        迁移全部历史引用并合并播放数，遵守<strong>只改不删</strong>红线：<code>#2308</code> 播放数归零并标「已合并至 #15 Ambient」，同时追加为 <code>Ambient</code> 别名并自动重定向。
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="panel">
             <div class="panel-header"><h3 class="panel-title">流派归因沙盒 (Resolver Sandbox)</h3></div>
             <div style="display:flex;gap:8px;">
                 <input class="input" id="gnTestInput" placeholder="输入原始流派文本（如 中國流行樂; Pop）..." style="flex:1;" />
@@ -75,7 +107,16 @@ export async function renderGenres(root, ctx) {
             },
             columns: [
                 { key: 'id', label: 'ID', cls: 'cell-mono' },
-                { key: 'name', label: '英文名 (name)', render: (r) => `<strong>${esc(r.name)}</strong>` },
+                { key: 'name', label: '英文名 (name)', render: (r) => {
+                    const meta = parseGenreExtra(r.extra);
+                    const mergedLabel = meta.mergedIntoName
+                        ? `${meta.mergedIntoID ? `#${meta.mergedIntoID} ` : ''}${meta.mergedIntoName}`
+                        : '';
+                    const aliasHTML = meta.aliases.length
+                        ? `<div class="form-hint" style="margin-top:3px;">别名: ${meta.aliases.map((a) => `<span class="chip" style="font-size:11px;">${esc(a)}</span>`).join(' ')}</div>`
+                        : '';
+                    return `<strong>${esc(r.name)}</strong>${mergedLabel ? ` <span class="chip" title="严格遵循只改不删红线，已安全合并并自动重定向至目标流派">已合并至 ${esc(mergedLabel)}</span>` : ''}${aliasHTML}`;
+                } },
                 { key: 'name_zh', label: '中文译名', render: (r) => esc(r.name_zh || '-') },
                 { key: 'play_count', label: '播放数', cls: 'cell-mono' },
                 { key: 'actions', label: '操作', render: () => `<div class="cell-actions"><button class="btn btn-sm" data-row-action="edit">编辑</button><button class="btn btn-sm" data-row-action="merge">合并</button></div>` },
@@ -93,6 +134,7 @@ export async function renderGenres(root, ctx) {
                 <section class="panel" style="border-color:rgba(245,158,11,0.35);">
                     <div class="panel-header">
                         <h3 class="panel-title" style="color:var(--warn);">待人工干预未归因流派 (${list.length})</h3>
+                        <span class="form-hint">点击「→ 映射」可将该词注册为标准流派别名并清洗历史记录</span>
                     </div>
                     <div style="display:flex;flex-wrap:wrap;gap:8px;">
                         ${list.map((raw) => `<button class="btn btn-sm" data-map-raw="${esc(typeof raw === 'string' ? raw : (raw.raw_genre || raw.name || ''))}">${esc(typeof raw === 'string' ? raw : (raw.raw_genre || raw.name || ''))} → 映射</button>`).join('')}
@@ -106,16 +148,21 @@ export async function renderGenres(root, ctx) {
                     title: `映射未归因流派: ${raw}`,
                     initial: { raw_genre: raw, target_genre: '', target_genre_zh: '' },
                     fields: [
-                        { name: 'raw_genre', label: '原始流派', readOnly: true },
-                        { name: 'target_genre', label: '目标标准英文流派 (必填)', type: 'relation', relation: 'genre', allowCustom: true, onSelect: (item, { form }) => {
+                        { name: 'raw_genre', label: '原始流派（将注册为目标标准流派的别名，并同步清洗历史记录）', readOnly: true },
+                        { name: 'target_genre', label: '目标标准英文流派（必填，选择已有或输入新英文名）', type: 'relation', relation: 'genre', allowCustom: true, onSelect: (item, { form }) => {
                             const zhEl = form.elements.namedItem('target_genre_zh');
                             if (item && item.name_zh && zhEl && !zhEl.value.trim()) zhEl.value = item.name_zh;
                         }},
-                        { name: 'target_genre_zh', label: '目标中文译名 (可选)' },
+                        { name: 'target_genre_zh', label: '新建标准流派时的中文译名（可选，映射到已有流派可留空）' },
                     ],
                     onSave: async (p) => {
-                        await api.post('/api/genres/map', { raw_genre: raw, target_genre: p.target_genre, target_genre_zh: p.target_genre_zh });
-                        showToast(`已将 ${raw} 映射至 ${p.target_genre}`, 'ok');
+                        const res = await api.post('/api/genres/map', { raw_genre: raw, target_genre: p.target_genre, target_genre_zh: p.target_genre_zh });
+                        const rep = res?.report || {};
+                        showToast(
+                            `已将「${raw}」映射至 ${rep.target_genre || p.target_genre}（清洗专辑 ${rep.albums_updated || 0} / 曲目 ${rep.tracks_updated || 0} / 流水 ${rep.play_records_updated || 0}）`,
+                            'ok',
+                        );
+                        ctx.refreshBadges?.();
                         loadUnmatched();
                         load();
                     },
@@ -135,19 +182,24 @@ export async function renderGenres(root, ctx) {
             showToast('解析测试完成', 'ok');
         });
     };
+    root.querySelector('#gnTestInput').addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && !e.isComposing) {
+            e.preventDefault();
+            root.querySelector('#gnTestBtn').click();
+        }
+    });
     root.querySelector('#gnSearchBtn').onclick = () => {
         state.keyword = root.querySelector('#gnKeyword').value.trim();
         state.sort = root.querySelector('#gnSort').value;
         state.offset = 0;
         load();
     };
-    root.querySelector('#gnKeyword').addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') root.querySelector('#gnSearchBtn').click();
-    });
     root.querySelector('#gnReconcileBtn').onclick = async (e) => {
         await withButtonBusy(e.currentTarget, '对账中...', async () => {
             await api.post('/api/genres/reconcile');
             showToast('流派对账完成', 'ok');
+            ctx.refreshBadges?.();
+            loadUnmatched();
             load();
         });
     };
@@ -164,4 +216,34 @@ export async function renderGenres(root, ctx) {
     ctx.setPageRefresh(() => { loadUnmatched(); load(); });
     await loadUnmatched();
     await load();
+}
+
+function parseGenreExtra(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return { mergedIntoID: 0, mergedIntoName: '', aliases: [] };
+    if (s.startsWith('{')) {
+        try {
+            const obj = JSON.parse(s);
+            return {
+                mergedIntoID: Number(obj.merged_into_id || 0),
+                mergedIntoName: String(obj.merged_into_name || '').trim(),
+                aliases: Array.isArray(obj.aliases) ? obj.aliases.map((a) => String(a || '').trim()).filter(Boolean) : [],
+            };
+        } catch {
+            // 回退兼容旧格式
+        }
+    }
+    if (s.startsWith('merged_into:')) {
+        const rest = s.slice('merged_into:'.length).trim().replace(/^#/, '');
+        const idx = rest.indexOf(' ');
+        if (idx > 0) {
+            return {
+                mergedIntoID: Number(rest.slice(0, idx).trim()) || 0,
+                mergedIntoName: rest.slice(idx + 1).trim(),
+                aliases: [],
+            };
+        }
+        return { mergedIntoID: 0, mergedIntoName: rest, aliases: [] };
+    }
+    return { mergedIntoID: 0, mergedIntoName: '', aliases: [] };
 }

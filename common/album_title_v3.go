@@ -63,8 +63,11 @@ func ParseAlbumTitleMetadata(raw string) AlbumTitleMetadata {
 
 	base := raw
 	var versions []AlbumTitleVersion
+	var bracketReleaseType string
 
 	// 第一步：先提取括号内的版本说明（Remaster/Deluxe 等），与原逻辑保持一致。
+	// 若括号内容为单独的 (Live) / [Live]，归属到发行类型 release_type="live" 而非 album_subtitle；
+	// 含地点或附加信息的 (Live at ...) 等仍保留在 album_subtitle 中。
 	for {
 		trimmed := strings.TrimRightFunc(base, unicode.IsSpace)
 		if trimmed == "" {
@@ -97,6 +100,11 @@ func ParseAlbumTitleMetadata(raw string) AlbumTitleMetadata {
 			}
 
 			content := strings.TrimSpace(trimmed[start+1 : end])
+			if strings.EqualFold(content, "live") {
+				bracketReleaseType = "live"
+				base = strings.TrimSpace(trimmed[:start])
+				continue
+			}
 			// ====================== 核心修改2：永远提取有效括号内容（不再丢弃） ======================
 			version := classifyAlbumTitleVersion(content, opening, closing)
 			versions = append([]AlbumTitleVersion{version}, versions...)
@@ -114,6 +122,9 @@ done:
 			releaseType = normalizeReleaseType(suffixMatch[1])
 		}
 		base = strings.TrimSpace(base[:loc[0]])
+	}
+	if releaseType == "" && bracketReleaseType != "" {
+		releaseType = bracketReleaseType
 	}
 
 	// 兜底：如果没有提取到任何信息，直接返回原标题

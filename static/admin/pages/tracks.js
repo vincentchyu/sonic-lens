@@ -172,9 +172,6 @@ export async function renderTracks(root, ctx) {
         state.orphan = false; state.missing_genre = false; state.favorite = false;
         state.offset = 0; syncControlsFromState(); load();
     };
-    root.querySelector('#tkKeyword').addEventListener('keydown', (e) => { if (e.key === 'Enter') runSearch(); });
-    root.querySelector('#tkGenre').addEventListener('keydown', (e) => { if (e.key === 'Enter') runSearch(); });
-    root.querySelector('#tkSource').addEventListener('keydown', (e) => { if (e.key === 'Enter') runSearch(); });
     root.querySelector('#tkMergeBtn').onclick = () => openMergeModal({ title: '安全合并曲目', endpoint: '/api/admin/tracks/merge', label: 'Track ID', entityType: 'track', onMerged: load });
     root.querySelector('#tkCreateBtn').onclick = () => openEditDrawer({
         title: '新建曲目', fields: trackFields, showSkipNormalize: true,

@@ -1249,3 +1249,80 @@ func TestNormalizeAppleMusicAlbumArtistCustomFit(t *testing.T) {
 	require.Equal(t, "David Gilmour", NormalizeAppleMusicAlbumArtist("", "David Gilmour & Romany Gilmour"))
 	require.Equal(t, "David Gilmour", NormalizeAppleMusicAlbumArtist("", "David Gilmour with Romany Gilmour"))
 }
+
+func TestHandleTrackPlaybackThresholdUsesCanonicalTrackForScrobble(t *testing.T) {
+	originalPush := scrobbleDispatchScrobble
+	originalIsDup := modelIsDuplicateTrackPlayRecord
+	originalInsert := modelInsertTrackPlayRecord
+	originalBatchUpdate := modelBatchUpdateScrobbledStatus
+	originalProcess := modelProcessTrackPlayRecord
+	originalGetRecord := modelGetTrackPlayRecordByID
+	originalGetTrack := modelGetTrackByID
+	originalUpdateAlbumMeta := modelUpdateAlbumTitleMetadataByID
+	originalGoSafe := telemetryGoOnlySafe
+	originalBroadcast := websocketBroadcastRecentPlaysUpdated
+	t.Cleanup(func() {
+		scrobbleDispatchScrobble = originalPush
+		modelIsDuplicateTrackPlayRecord = originalIsDup
+		modelInsertTrackPlayRecord = originalInsert
+		modelBatchUpdateScrobbledStatus = originalBatchUpdate
+		modelProcessTrackPlayRecord = originalProcess
+		modelGetTrackPlayRecordByID = originalGetRecord
+		modelGetTrackByID = originalGetTrack
+		modelUpdateAlbumTitleMetadataByID = originalUpdateAlbumMeta
+		telemetryGoOnlySafe = originalGoSafe
+		websocketBroadcastRecentPlaysUpdated = originalBroadcast
+	})
+	modelUpdateAlbumTitleMetadataByID = func(ctx context.Context, albumID int64, meta *common.AlbumTitleMetadata) error {
+		return nil
+	}
+
+	modelIsDuplicateTrackPlayRecord = func(ctx context.Context, record *model.TrackPlayRecord, window time.Duration) (bool, error) {
+		return false, nil
+	}
+	var insertedTrack string
+	modelInsertTrackPlayRecord = func(ctx context.Context, record *model.TrackPlayRecord) error {
+		insertedTrack = record.Track
+		record.ID = 11432
+		return nil
+	}
+	modelProcessTrackPlayRecord = func(ctx context.Context, recordID int64, metadata model.TrackMetadata) error {
+		return nil
+	}
+	modelGetTrackPlayRecordByID = func(ctx context.Context, id int64) (*model.TrackPlayRecord, error) {
+		return &model.TrackPlayRecord{ID: id, AlbumID: 4829, ResolvedTrackID: 6613}, nil
+	}
+	modelGetTrackByID = func(ctx context.Context, id int64) (*model.Track, error) {
+		require.Equal(t, int64(6613), id)
+		return &model.Track{ID: 6613, Artist: "平井堅", Album: "Ken's Bar III", Track: "いとしのエリー"}, nil
+	}
+	modelBatchUpdateScrobbledStatus = func(ctx context.Context, ids []int64, scrobbled bool) error {
+		return nil
+	}
+	telemetryGoOnlySafe = func(ctx context.Context, fn func(context.Context)) {}
+	websocketBroadcastRecentPlaysUpdated = func(ctx context.Context) {}
+
+	var captured scrobbleprovider.TrackPayload
+	scrobbleDispatchScrobble = func(ctx context.Context, req scrobbleprovider.TrackPayload) error {
+		captured = req
+		return nil
+	}
+
+	svc := &TrackServiceImpl{}
+	svc.HandleTrackPlaybackThreshold(t.Context(), PlaybackEventInput{
+		Artist:            "平井坚",
+		Album:             "Ken's Bar III",
+		Track:             "Ellie My Love",
+		TrackNumber:       6,
+		DiscNumber:        1,
+		Duration:          260,
+		PlayerSource:      common.PlayerAppleMusic,
+		PlaybackStartedAt: time.Now(),
+	})
+
+	// 事实表保留原始上报值；外发 Scrobble 使用已归因规范名
+	require.Equal(t, "Ellie My Love", insertedTrack)
+	require.Equal(t, "いとしのエリー", captured.Track)
+	require.Equal(t, "平井堅", captured.Artist)
+	require.Equal(t, "Ken's Bar III", captured.Album)
+}

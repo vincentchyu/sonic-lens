@@ -34,11 +34,11 @@ export async function renderPlayRecords(root, ctx) {
         <div class="page-header">
             <div>
                 <h1 class="page-title">播放流水 (track_play_records)</h1>
-                <p class="page-subtitle">全站唯一播放事实源 (SST) · 点击流派/状态胶囊可筛选 · 「重放」仅补归因并入库资料库，不重推外部 Scrobble</p>
+                <p class="page-subtitle">全站唯一播放事实源 (SST) · 点击流派/状态胶囊可筛选 · 「自检入库」仅重新校验归因并入库资料库，不重推外部 Scrobble</p>
             </div>
             <div class="page-actions">
                 <button class="btn" id="prSyncScrobbleBtn" title="将勾选的未上报流水补推至 Last.fm / ListenBrainz">补推选中 Scrobble</button>
-                <button class="btn" id="prReplayBtn" title="对勾选的未入库流水重新匹配专辑与曲目并补写资料库统计（不重新上报外部平台）；若目标专辑未建库请先建专辑再重放">重放选中归因</button>
+                <button class="btn" id="prReplayBtn" title="对勾选的未入库流水重新校验匹配专辑与曲目并补写资料库统计（不重新上报外部平台）；若目标专辑未建库请先建专辑再点「自检入库」">批量自检入库</button>
                 <button class="btn btn-primary" id="prBatchEditBtn">批量修正字段</button>
             </div>
         </div>
@@ -179,20 +179,22 @@ export async function renderPlayRecords(root, ctx) {
                 else if (act === 'replay') {
                     const res = await api.post('/api/admin/play-records/replay', { record_ids: [row.id], dry_run: false });
                     const results = res?.results || [];
-                    if (!results.length) {
-                        showToast(`流水 #${row.id} 未进入重放队列（仅处理未入库记录）`, 'warn');
-                    } else if (results[0].after_applied) {
-                        showToast(`流水 #${row.id} 已完成归因入库`, 'ok');
-                    } else {
-                        showToast(`流水 #${row.id} 已重放，但仍未完成专辑归因入库（请先确认对应专辑存在并绑定曲目）`, 'warn');
-                    }
+                    showReplayReportModal({ requestedIds: [row.id], results });
+                    ctx.refreshBadges?.();
                     load();
                 }
             },
             columns: [
                 { key: 'id', label: 'ID', sortable: true, cls: 'cell-mono' },
                 { key: 'play_time', label: '播放时间', sortable: true, render: (r) => fmtTime(r.play_time) },
-                { key: 'track', label: '曲目 / 艺人', render: (r) => `<strong>${esc(r.track)}</strong><div class="form-hint">${esc(r.artist)}</div>` },
+                { key: 'track', label: '曲目 / 艺人', render: (r) => {
+                    const displayTrack = r.resolved_track || r.track;
+                    const rawHint = r.resolved_track && r.resolved_track !== r.track
+                        ? ` <span class="form-hint" title="播放器原始上报曲名">原报: ${esc(r.track)}</span>`
+                        : '';
+                    const displayArtist = r.resolved_artist || r.artist;
+                    return `<strong>${esc(displayTrack)}</strong>${rawHint}<div class="form-hint">${esc(displayArtist)}</div>`;
+                }},
                 { key: 'album', label: '专辑 / 版本', render: (r) => `${esc(r.album)}${r.album_subtitle ? ` <span class="chip">${esc(r.album_subtitle)}</span>` : ''}` },
                 { key: 'album_id', label: 'album_id', sortable: true, render: (r) => r.album_id > 0 ? `<a class="fk-link" href="#/albums/${r.album_id}">#${r.album_id}</a>` : filterChip('未归因', 'warn', 'unattributed', '1', 'album_id=0：尚未匹配/绑定专辑实体（属于身份识别阶段，与“未入库”不同；点击筛选未归因）') },
                 { key: 'resolved_track_id', label: 'track_id', sortable: true, render: (r) => r.resolved_track_id > 0 ? `<a class="fk-link" href="#/tracks/${r.resolved_track_id}">#${r.resolved_track_id}</a>` : filterChip('0 · 未归因', 'warn', 'unattributed', '1', 'resolved_track_id=0：尚未匹配/绑定曲目实体（属于身份识别阶段，与“未入库”不同；点击筛选未归因）') },
@@ -210,7 +212,7 @@ export async function renderPlayRecords(root, ctx) {
                 }},
                 { key: 'actions', label: '操作', render: (r) => {
                     const isDone = r.library_applied && r.resolution_status === 'resolved';
-                    return `<div class="cell-actions"><button class="btn btn-sm" data-row-action="edit">编辑</button>${isDone ? '' : '<button class="btn btn-sm" data-row-action="replay" title="重新匹配专辑与曲目并补写资料库统计（不重新上报 Last.fm / ListenBrainz）；若目标专辑尚未建库请先建专辑">重放</button>'}</div>`;
+                    return `<div class="cell-actions"><button class="btn btn-sm" data-row-action="edit">编辑</button>${isDone ? '' : '<button class="btn btn-sm" data-row-action="replay" title="重新校验匹配专辑与曲目并补写资料库统计（不重新上报 Last.fm / ListenBrainz）；若目标专辑尚未建库请先建专辑">自检入库</button>'}</div>`;
                 }},
             ],
         });
@@ -238,7 +240,6 @@ export async function renderPlayRecords(root, ctx) {
         state.has_album_id = false; state.has_track_id = false;
         state.unattributed = false; state.offset = 0; syncControlsFromState(); load();
     };
-    root.querySelector('#prKeyword').addEventListener('keydown', (e) => { if (e.key === 'Enter') runSearch(); });
 
     root.querySelector('#prSyncScrobbleBtn').onclick = async (e) => {
         const btn = e.currentTarget;
@@ -270,23 +271,17 @@ export async function renderPlayRecords(root, ctx) {
     root.querySelector('#prReplayBtn').onclick = async (e) => {
         const btn = e.currentTarget;
         const ids = Array.from(state.selected);
-        if (!ids.length) { showToast('请先勾选需要重放的流水', 'warn'); return; }
+        if (!ids.length) { showToast('请先勾选需要自检入库的流水', 'warn'); return; }
         const origText = btn.textContent;
         btn.disabled = true;
-        btn.textContent = `重放中 (${ids.length})...`;
-        showToast(`正在重放 ${ids.length} 条流水归因，请稍候…`, 'ok', 4000);
+        btn.textContent = `自检入库中 (${ids.length})...`;
+        showToast(`正在对 ${ids.length} 条流水执行自检入库，请稍候…`, 'ok', 4000);
         try {
             const res = await api.post('/api/admin/play-records/replay', { record_ids: ids, dry_run: false });
             const results = res?.results || [];
-            const appliedCount = results.filter((r) => r.after_applied).length;
-            const pendingCount = results.length - appliedCount;
-            const skippedCount = Math.max(0, ids.length - results.length);
-            if (appliedCount === results.length && skippedCount === 0 && results.length > 0) {
-                showToast(`重放完成：${appliedCount} 条已成功归因入库`, 'ok');
-            } else {
-                showToast(`重放结果：入库 ${appliedCount} 条，仍未入库 ${pendingCount} 条，跳过 ${skippedCount} 条（仅处理未入库记录，缺专辑请先建库）`, 'warn');
-            }
+            showReplayReportModal({ requestedIds: ids, results });
             state.selected.clear();
+            ctx.refreshBadges?.();
             load();
         } finally {
             btn.disabled = false;
@@ -348,4 +343,111 @@ export async function renderPlayRecords(root, ctx) {
             if (row?.id) openEdit(row);
         } catch { /* noop */ }
     }
+}
+
+const ALBUM_MATCH_MODE_LABEL = {
+    mutation: '新建/直写归因',
+    identity: '身份精确匹配',
+    track_album_unique: '唯一关联兜底',
+};
+
+function fmtIDChange(before, after, linkPrefix) {
+    const b = Number(before || 0);
+    const a = Number(after || 0);
+    const renderID = (val) => (val > 0 ? `<a class="fk-link" href="#/${linkPrefix}/${val}">#${val}</a>` : '<span class="form-hint">0</span>');
+    if (b === a) return renderID(a);
+    return `${renderID(b)} → <strong>${renderID(a)}</strong>`;
+}
+
+function showReplayReportModal({ requestedIds = [], results = [] }) {
+    const root = document.getElementById('modalRoot');
+    if (!root) return;
+
+    const appliedCount = results.filter((r) => r.after_applied).length;
+    const pendingCount = results.length - appliedCount;
+    const processedSet = new Set(results.map((r) => Number(r.id)));
+    const skippedIds = requestedIds.filter((id) => !processedSet.has(Number(id)));
+
+    const rowsHTML = results.map((r) => {
+        const beforeSt = resolutionStatusMeta(r.before_status).text;
+        const afterSt = resolutionStatusMeta(r.after_status).text;
+        const stText = beforeSt === afterSt ? afterSt : `${beforeSt} → ${afterSt}`;
+        const appliedChip = r.after_applied
+            ? `<span class="chip ok">${r.before_applied ? '已入库' : '未入库 → 已入库'}</span>`
+            : '<span class="chip warn">仍未入库</span>';
+
+        const effects = [];
+        if (r.album_match_mode && ALBUM_MATCH_MODE_LABEL[r.album_match_mode]) {
+            effects.push(`<span class="chip info">${esc(ALBUM_MATCH_MODE_LABEL[r.album_match_mode])}</span>`);
+        }
+        if (r.track_play_count_incremented) {
+            effects.push('<span class="chip ok">曲目播放 +1</span>');
+        }
+        if (r.album_play_count_incremented) {
+            effects.push('<span class="chip ok">专辑播放 +1</span>');
+        }
+
+        return `
+            <tr>
+                <td class="cell-mono">#${esc(r.id)}</td>
+                <td>
+                    <strong>${esc(r.track)}</strong>
+                    <div class="form-hint">${esc(r.artist)} · ${esc(r.album)}</div>
+                </td>
+                <td>
+                    <div>${esc(stText)}</div>
+                    <div style="margin-top:4px;">${appliedChip}</div>
+                </td>
+                <td class="cell-mono">${fmtIDChange(r.before_album_id, r.after_album_id, 'albums')}</td>
+                <td class="cell-mono">${fmtIDChange(r.before_track_id, r.resolved_track_id, 'tracks')}</td>
+                <td>
+                    <div style="display:flex;flex-wrap:wrap;gap:4px;">${effects.join('') || '<span class="form-hint">无统计变更</span>'}</div>
+                    ${r.reason ? `<div class="form-hint" style="margin-top:4px;">${esc(r.reason)}</div>` : ''}
+                </td>
+            </tr>
+        `;
+    }).join('');
+
+    const backdrop = document.createElement('div');
+    backdrop.className = 'modal-backdrop';
+    backdrop.innerHTML = `
+        <div class="modal-box" style="width:min(960px, 94vw);max-height:85vh;display:flex;flex-direction:column;">
+            <div class="modal-header">
+                <h3 class="drawer-title">自检入库维护结果</h3>
+                <button class="icon-btn" data-act="close">×</button>
+            </div>
+            <div class="modal-body" style="overflow:auto;">
+                <div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
+                    <span class="chip">提交 ${requestedIds.length} 条</span>
+                    <span class="chip ok">成功入库 ${appliedCount} 条</span>
+                    <span class="chip ${pendingCount > 0 ? 'warn' : ''}">仍未入库 ${pendingCount} 条</span>
+                    <span class="chip">跳过 ${skippedIds.length} 条</span>
+                </div>
+                ${skippedIds.length ? `<div class="form-hint" style="margin-bottom:10px;">以下记录已处于入库状态，未进入本次自检队列：${skippedIds.map((id) => `#${esc(id)}`).join('、')}</div>` : ''}
+                ${results.length ? `
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>流水 ID</th>
+                                <th>曲目 / 艺人 / 专辑</th>
+                                <th>状态变化</th>
+                                <th>album_id</th>
+                                <th>track_id</th>
+                                <th>影响与诊断</th>
+                            </tr>
+                        </thead>
+                        <tbody>${rowsHTML}</tbody>
+                    </table>
+                ` : '<div class="form-hint">本次没有符合条件（未入库）的流水需要处理。</div>'}
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-primary" data-act="close">知道了</button>
+            </div>
+        </div>
+    `;
+    const close = () => backdrop.remove();
+    backdrop.addEventListener('click', (e) => {
+        if (e.target.closest('[data-act="close"]') || e.target === backdrop) close();
+    });
+    root.appendChild(backdrop);
 }

@@ -99,12 +99,20 @@ func (gc *GenreCache) ResolveCanonicalGenreDetail(tag string) (eng string, zh st
 	if common.IsExistsChineseSimplified(clean) {
 		simplified := common.ConversionSimplifiedFx(clean)
 		if english, ok := d.c2E[simplified]; ok && english != "" {
-			return english, simplified, true
+			zhName := simplified
+			if canonicalZh := d.e2C[english]; canonicalZh != "" {
+				zhName = canonicalZh
+			}
+			return english, zhName, true
 		}
 
 		normalizedZh := common.NormalizeChineseGenre(simplified)
 		if english, ok := d.c2E[normalizedZh]; ok && english != "" {
-			return english, normalizedZh, true
+			zhName := normalizedZh
+			if canonicalZh := d.e2C[english]; canonicalZh != "" {
+				zhName = canonicalZh
+			}
+			return english, zhName, true
 		}
 
 		return "", simplified, false
@@ -167,6 +175,54 @@ func (gc *GenreCache) GetLastUpdate() time.Time {
 	return d.lastUpdate
 }
 
+// registerGenreMapping 将单个流派别名（中/英）注册指向权威标准英文名。
+func registerGenreMapping(c2e, e2cNormalized map[string]string, alias, canonical string) {
+	clean := strings.TrimSpace(alias)
+	if clean == "" || canonical == "" {
+		return
+	}
+	if common.IsExistsChineseSimplified(clean) {
+		zhClean := strings.TrimSpace(common.ConversionSimplifiedFx(clean))
+		c2e[clean] = canonical
+		c2e[zhClean] = canonical
+		c2e[common.NormalizeChineseGenre(zhClean)] = canonical
+		c2e[common.GenreCustomFit(zhClean)] = canonical
+	}
+	e2cNormalized[strings.ToLower(clean)] = canonical
+}
+
+// buildGenreCacheMaps 从流派实体列表构建 C2E、E2C 与小写索引，
+// 自动支持 extra.merged_into 重定向与 extra.aliases 多别名解析。
+func buildGenreCacheMaps(genres []*model.Genre) (c2e, e2c, e2cNormalized map[string]string) {
+	c2e = make(map[string]string, len(genres))
+	e2c = make(map[string]string, len(genres))
+	e2cNormalized = make(map[string]string, len(genres))
+	for _, genreDB := range genres {
+		nameClean := strings.TrimSpace(genreDB.Name)
+		if nameClean == "" {
+			continue
+		}
+		meta := model.ParseGenreExtra(genreDB.Extra)
+		if meta.MergedIntoName != "" {
+			// 已合并归档流派仅作为别名重定向至目标标准流派，不再作为独立标准名注册。
+			registerGenreMapping(c2e, e2cNormalized, nameClean, meta.MergedIntoName)
+			if genreDB.NameZh != "" {
+				registerGenreMapping(c2e, e2cNormalized, genreDB.NameZh, meta.MergedIntoName)
+			}
+			continue
+		}
+		e2c[nameClean] = genreDB.NameZh
+		e2cNormalized[strings.ToLower(nameClean)] = nameClean
+		if genreDB.NameZh != "" {
+			registerGenreMapping(c2e, e2cNormalized, genreDB.NameZh, nameClean)
+		}
+		for _, alias := range meta.Aliases {
+			registerGenreMapping(c2e, e2cNormalized, alias, nameClean)
+		}
+	}
+	return c2e, e2c, e2cNormalized
+}
+
 // RefreshFromDB refreshes the cache with c2E from the database
 func (gc *GenreCache) RefreshFromDB(ctx context.Context) error {
 	count, err := gc.genreService.GetGenreCount(ctx)
@@ -178,24 +234,7 @@ func (gc *GenreCache) RefreshFromDB(ctx context.Context) error {
 		log.Warn(ctx, "从数据库刷新 Genre 失败", zap.Error(err))
 		return err
 	}
-	c2e := make(map[string]string, len(genres))
-	e2c := make(map[string]string, len(genres))
-	e2cNormalized := make(map[string]string, len(genres))
-	for _, genreDB := range genres {
-		nameClean := strings.TrimSpace(genreDB.Name)
-		if nameClean == "" {
-			continue
-		}
-		if genreDB.NameZh != "" {
-			zhClean := strings.TrimSpace(common.ConversionSimplifiedFx(genreDB.NameZh))
-			c2e[genreDB.NameZh] = nameClean
-			c2e[zhClean] = nameClean
-			c2e[common.NormalizeChineseGenre(zhClean)] = nameClean
-			c2e[common.GenreCustomFit(zhClean)] = nameClean
-		}
-		e2c[nameClean] = genreDB.NameZh
-		e2cNormalized[strings.ToLower(nameClean)] = nameClean
-	}
+	c2e, e2c, e2cNormalized := buildGenreCacheMaps(genres)
 	gc.SetAllWithNormalized(c2e, e2c, e2cNormalized)
 	log.Info(ctx, "从数据库刷新 Genre 成功", zap.Int("数量", len(genres)))
 	return nil

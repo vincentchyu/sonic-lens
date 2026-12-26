@@ -791,10 +791,27 @@ func ReconcileAlbumPlayCountsTx(tx *gorm.DB, targetAlbumIDs ...int64) error {
 		}
 	}
 
-	// 3. 更新 album.play_count 物理列（仅当数值有偏差时写入，避免无意义刷新 updated_at）
+	// 3. 批量预读现有 play_count，仅对真正有偏差的专辑发送 UPDATE，避免全量对账刷出数万条空更新。
+	var existingAlbums []struct {
+		ID        int64 `gorm:"column:id"`
+		PlayCount int64 `gorm:"column:play_count"`
+	}
+	existingQuery := tx.Model(&Album{}).Select("id, play_count")
+	if len(targetAlbumIDs) > 0 {
+		existingQuery = existingQuery.Where("id IN (?)", targetAlbumIDs)
+	}
+	if err := existingQuery.Find(&existingAlbums).Error; err != nil {
+		return err
+	}
+	currentPlayMap := make(map[int64]int64, len(existingAlbums))
+	for _, a := range existingAlbums {
+		currentPlayMap[a.ID] = a.PlayCount
+	}
 	for albumID, maxPlay := range albumMaxPlayMap {
-		if err := tx.Model(&Album{}).Where("id = ? AND play_count != ?", albumID, maxPlay).Update("play_count", maxPlay).Error; err != nil {
-			return err
+		if current, ok := currentPlayMap[albumID]; ok && current != maxPlay {
+			if err := tx.Model(&Album{}).Where("id = ?", albumID).Update("play_count", maxPlay).Error; err != nil {
+				return err
+			}
 		}
 	}
 

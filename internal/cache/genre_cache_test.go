@@ -151,3 +151,32 @@ func TestGetEnglishGenre_Integration(t *testing.T) {
 	assert.Equal(t, "Progressive Rock", model.NormalizeGenre(nil, "progressive rock"))
 	assert.Equal(t, "Pop", model.NormalizeGenre(nil, "pop"))
 }
+
+func TestGenreCache_MergedIntoAndAliases(t *testing.T) {
+	genres := []*model.Genre{
+		{ID: 15, Name: "Ambient", NameZh: "氛围"},
+		{ID: 2308, Name: "氛围音乐", NameZh: "", Extra: "merged_into:#15 Ambient"},
+		{ID: 42, Name: "Lounge", NameZh: "弛放", Extra: `{"aliases":["沙发","Chill Lounge"]}`},
+	}
+
+	gc := NewGenreCache()
+	c2e, e2c, e2cNorm := buildGenreCacheMaps(genres)
+	gc.SetAllWithNormalized(c2e, e2c, e2cNorm)
+
+	// 1. 兼容旧版 merged_into:#15 Ambient 重定向，并返回目标标准中文译名
+	eng, zh, matched := gc.ResolveCanonicalGenreDetail("氛围音乐")
+	assert.True(t, matched)
+	assert.Equal(t, "Ambient", eng)
+	assert.Equal(t, "氛围", zh)
+
+	// 2. JSON aliases 别名命中（中文 + 英文忽略大小写）
+	eng, zh, matched = gc.ResolveCanonicalGenreDetail("沙发")
+	assert.True(t, matched)
+	assert.Equal(t, "Lounge", eng)
+	assert.Equal(t, "弛放", zh)
+
+	eng, zh, matched = gc.ResolveCanonicalGenreDetail("chill lounge")
+	assert.True(t, matched)
+	assert.Equal(t, "Lounge", eng)
+	assert.Equal(t, "弛放", zh)
+}

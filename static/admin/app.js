@@ -58,13 +58,29 @@ const ROUTES = {
 let currentNowPlaying = null;
 let currentPageRefresh = null;
 
-function setBadge(id, count) {
+function fmtBadgeCount(n) {
+    return Number(n || 0).toLocaleString();
+}
+
+function setBadge(id, count, tip = '', levelClass = undefined) {
     const el = document.getElementById(id);
     if (!el) return;
+    if (levelClass !== undefined) {
+        el.className = levelClass ? `nav-badge ${levelClass}` : 'nav-badge';
+    }
     if (count > 0) {
         el.textContent = count > 999 ? '999+' : String(count);
+        if (tip) {
+            el.dataset.tip = tip;
+            el.title = tip;
+        } else {
+            delete el.dataset.tip;
+            el.removeAttribute('title');
+        }
         el.hidden = false;
     } else {
+        delete el.dataset.tip;
+        el.removeAttribute('title');
         el.hidden = true;
     }
 }
@@ -74,12 +90,34 @@ export async function refreshSidebarBadges() {
         const overview = await api.get('/api/admin/overview');
         if (overview.media_base_url) setMediaBaseURL(overview.media_base_url);
         const a = overview.alerts || {};
-        setBadge('badgeUnattributed', a.unattributed_play_records || 0);
-        setBadge('badgePendingFav', a.pending_favorite_events || 0);
-        setBadge('badgeOutboxDead', a.outbox_dead || 0);
-        setBadge('badgeOrphanTracks', a.orphan_tracks || 0);
-        setBadge('badgePendingWork', a.pending_work_items || 0);
-        setBadge('badgeInsightJobs', a.running_or_failed_jobs || 0);
+        const unlockedAlbums = a.unlocked_albums || 0;
+        const orphanTracks = a.orphan_tracks || 0;
+        const unmatchedGenres = a.unmatched_genres || 0;
+        const artistProfiles = a.artist_profiles || 0;
+        const unappliedPlayRecords = a.unapplied_play_records || 0;
+        const pendingFav = a.pending_favorite_events || 0;
+        const outboxUnfinished = a.outbox_unfinished || 0;
+        const outboxPending = a.outbox_pending || 0;
+        const outboxDead = a.outbox_dead || 0;
+        const pendingWork = a.pending_work_items || 0;
+        const lyricsMissingTrack = a.lyrics_missing_track_id || 0;
+        const insightJobs = a.running_or_failed_jobs || 0;
+
+        setBadge('badgeUnlockedAlbums', unlockedAlbums, `非锁定专辑数（未进入 sync_status=4 终态）：${fmtBadgeCount(unlockedAlbums)}`, '');
+        setBadge('badgeOrphanTracks', orphanTracks, `孤儿曲目数（未关联任何专辑）：${fmtBadgeCount(orphanTracks)}`, 'warn');
+        setBadge('badgeUnmatchedGenres', unmatchedGenres, `待人工干预的未归因流派数：${fmtBadgeCount(unmatchedGenres)}`, 'warn');
+        setBadge('badgeArtistProfiles', artistProfiles, `已入库艺术家资料总数：${fmtBadgeCount(artistProfiles)}`, '');
+        setBadge('badgeUnappliedPlayRecords', unappliedPlayRecords, `未入库播放流水数（library_applied = 0）：${fmtBadgeCount(unappliedPlayRecords)}`, 'warn');
+        setBadge('badgePendingFav', pendingFav, `待应用收藏意图事件数（applied = 0）：${fmtBadgeCount(pendingFav)}`, 'warn');
+        setBadge(
+            'badgeOutboxUnfinished',
+            outboxUnfinished,
+            `未完成上报外发任务数：${fmtBadgeCount(outboxUnfinished)}（待补推 ${fmtBadgeCount(outboxPending)} / 死信 ${fmtBadgeCount(outboxDead)}）`,
+            outboxDead > 0 ? 'danger' : 'warn',
+        );
+        setBadge('badgePendingWork', pendingWork, `维护中待归因专辑工单数：${fmtBadgeCount(pendingWork)}`, 'warn');
+        setBadge('badgeLyricsMissingTrack', lyricsMissingTrack, `未关联 track_id 的曲目歌词数：${fmtBadgeCount(lyricsMissingTrack)}`, 'warn');
+        setBadge('badgeInsightJobs', insightJobs, `运行中或失败的音眸任务数：${fmtBadgeCount(insightJobs)}`, '');
         return overview;
     } catch {
         return null;
@@ -106,9 +144,14 @@ export async function refreshHealthIndicator() {
     if (badge) {
         badge.className = `nav-badge ${evalResult.level === 'error' ? 'danger' : 'warn'}`;
         if (evalResult.issues.length > 0) {
+            const tip = `运行健康告警项数：${evalResult.issues.length}`;
             badge.textContent = String(evalResult.issues.length);
+            badge.dataset.tip = tip;
+            badge.title = tip;
             badge.hidden = false;
         } else {
+            delete badge.dataset.tip;
+            badge.removeAttribute('title');
             badge.hidden = true;
         }
     }
@@ -281,7 +324,87 @@ function setupShellEvents() {
         });
     }
 
+    setupSidebarBadgeTooltips();
+    setupGlobalEnterSearch();
     window.addEventListener('hashchange', renderCurrentRoute);
+}
+
+// 全站 .filter-bar 输入框统一支持回车触发查询（忽略中文输入法选词阶段）。
+function setupGlobalEnterSearch() {
+    const pageRoot = document.getElementById('pageRoot');
+    if (!pageRoot) return;
+    pageRoot.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' || e.isComposing || e.defaultPrevented) return;
+        const input = e.target;
+        if (!(input instanceof HTMLInputElement)) return;
+        if (input.type === 'checkbox' || input.type === 'radio' || input.type === 'file') return;
+
+        const bar = input.closest('.filter-bar');
+        if (!bar) return;
+        const buttons = Array.from(bar.querySelectorAll('button:not(:disabled)'));
+        const submitBtn = buttons.find((b) => b.classList.contains('btn-primary'))
+            || buttons.find((b) => /查询|搜索/.test(b.textContent || ''))
+            || buttons[0];
+        if (!submitBtn) return;
+        e.preventDefault();
+        submitBtn.click();
+    });
+}
+
+function setupSidebarBadgeTooltips() {
+    const nav = document.getElementById('sidebarNav');
+    if (!nav) return;
+
+    let tipEl = document.getElementById('sidebarBadgeTooltip');
+    if (!tipEl) {
+        tipEl = document.createElement('div');
+        tipEl.id = 'sidebarBadgeTooltip';
+        tipEl.className = 'sidebar-tooltip';
+        tipEl.hidden = true;
+        document.body.appendChild(tipEl);
+    }
+
+    let activeBadge = null;
+    let savedTitle = '';
+
+    const hideTip = () => {
+        tipEl.hidden = true;
+        if (activeBadge) {
+            if (savedTitle) activeBadge.title = savedTitle;
+            activeBadge = null;
+            savedTitle = '';
+        }
+    };
+
+    nav.addEventListener('mouseover', (e) => {
+        const badge = e.target.closest('.nav-badge[data-tip]');
+        if (!badge || badge.hidden || !badge.dataset.tip) return;
+        if (activeBadge === badge) return;
+        hideTip();
+        activeBadge = badge;
+        savedTitle = badge.title || '';
+        // 暂存并清空原生 title，避免浏览器默认 tooltip 与自定义提示重叠。
+        badge.removeAttribute('title');
+        tipEl.textContent = badge.dataset.tip;
+        tipEl.hidden = false;
+
+        const rect = badge.getBoundingClientRect();
+        const top = rect.top + rect.height / 2;
+        const left = rect.right + 10;
+        tipEl.style.left = `${left}px`;
+        tipEl.style.top = `${top}px`;
+    });
+
+    nav.addEventListener('mouseout', (e) => {
+        if (!activeBadge) return;
+        const related = e.relatedTarget;
+        if (related && activeBadge.contains(related)) return;
+        if (e.target.closest('.nav-badge[data-tip]') === activeBadge) {
+            hideTip();
+        }
+    });
+
+    nav.addEventListener('scroll', hideTip, { passive: true });
 }
 
 setupShellEvents();

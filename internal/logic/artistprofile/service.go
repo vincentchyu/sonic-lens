@@ -21,16 +21,20 @@ type Service interface {
 	ListProfiles(ctx context.Context, limit, offset int, keyword string) (ListResult, error)
 	ListTopArtistSources(ctx context.Context, limit int) ([]string, error)
 	ListTopArtistCandidates(ctx context.Context, limit int) ([]TopArtistCandidate, error)
+	SearchArtistCandidates(ctx context.Context, keyword string, limit int) ([]TopArtistCandidate, error)
 	UploadAvatar(ctx context.Context, artistName, imageData string) (*model.ArtistProfile, error)
 	MergeProfilesIntoTopArtists(ctx context.Context, items []map[string]any) ([]map[string]any, error)
 }
 
-// TopArtistCandidate 描述带头像状态与热度统计的热门艺术家候选。
+// TopArtistCandidate 描述带建档/头像/MBID 状态与热度统计的艺术家候选。
 type TopArtistCandidate struct {
 	ArtistName    string `json:"artist_name"`
 	NormalizedKey string `json:"normalized_artist_key"`
 	PlayCount     int64  `json:"play_count"`
 	TrackCount    int64  `json:"track_count"`
+	HasProfile    bool   `json:"has_profile"`
+	ProfileID     int64  `json:"profile_id,omitempty"`
+	ArtistMBID    string `json:"artist_mbid,omitempty"`
 	HasAvatar     bool   `json:"has_avatar"`
 	AvatarURL     string `json:"avatar_url,omitempty"`
 }
@@ -42,6 +46,7 @@ type ListItem struct {
 	ID                  int64  `json:"id"`
 	ArtistName          string `json:"artist_name"`
 	NormalizedArtistKey string `json:"normalized_artist_key"`
+	ArtistMBID          string `json:"artist_mbid"`
 	AvatarURL           string `json:"avatar_url"`
 	AvatarMime          string `json:"avatar_mime"`
 	AvatarObjectKey     string `json:"avatar_object_key"`
@@ -133,6 +138,25 @@ func (s *service) ListTopArtistCandidates(ctx context.Context, limit int) ([]Top
 		}
 	}
 
+	return s.enrichArtistCandidates(ctx, rows, true)
+}
+
+// SearchArtistCandidates 按关键字检索全曲库艺术家候选并补齐建档/头像/MBID 状态。
+func (s *service) SearchArtistCandidates(ctx context.Context, keyword string, limit int) ([]TopArtistCandidate, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	rows, err := model.SearchArtistCandidatesFromTracks(ctx, keyword, limit)
+	if err != nil {
+		return nil, err
+	}
+	return s.enrichArtistCandidates(ctx, rows, false)
+}
+
+func (s *service) enrichArtistCandidates(ctx context.Context, rows []model.ArtistCandidateRow, sortMissingAvatarFirst bool) ([]TopArtistCandidate, error) {
 	names := make([]string, 0, len(rows))
 	for _, r := range rows {
 		names = append(names, r.ArtistName)
@@ -152,6 +176,9 @@ func (s *service) ListTopArtistCandidates(ctx context.Context, limit int) ([]Top
 			TrackCount:    r.TrackCount,
 		}
 		if p, ok := profiles[key]; ok {
+			cand.HasProfile = true
+			cand.ProfileID = p.ID
+			cand.ArtistMBID = strings.TrimSpace(p.ArtistMBID)
 			avatarURL := strings.TrimSpace(p.AvatarURL)
 			objectKey := strings.TrimSpace(p.AvatarObjectKey)
 			if avatarURL == "" && objectKey != "" {
@@ -167,28 +194,30 @@ func (s *service) ListTopArtistCandidates(ctx context.Context, limit int) ([]Top
 		result = append(result, cand)
 	}
 
-	// 未上传头像的艺人排在前面，同组内按播放数与曲目数降序排列。
-	slices.SortFunc(result, func(a, b TopArtistCandidate) int {
-		if a.HasAvatar != b.HasAvatar {
-			if !a.HasAvatar {
-				return -1
+	if sortMissingAvatarFirst {
+		// 未上传头像的艺人排在前面，同组内按播放数与曲目数降序排列。
+		slices.SortFunc(result, func(a, b TopArtistCandidate) int {
+			if a.HasAvatar != b.HasAvatar {
+				if !a.HasAvatar {
+					return -1
+				}
+				return 1
 			}
-			return 1
-		}
-		if a.PlayCount != b.PlayCount {
-			if a.PlayCount > b.PlayCount {
-				return -1
+			if a.PlayCount != b.PlayCount {
+				if a.PlayCount > b.PlayCount {
+					return -1
+				}
+				return 1
 			}
-			return 1
-		}
-		if a.TrackCount != b.TrackCount {
-			if a.TrackCount > b.TrackCount {
-				return -1
+			if a.TrackCount != b.TrackCount {
+				if a.TrackCount > b.TrackCount {
+					return -1
+				}
+				return 1
 			}
-			return 1
-		}
-		return strings.Compare(a.ArtistName, b.ArtistName)
-	})
+			return strings.Compare(a.ArtistName, b.ArtistName)
+		})
+	}
 	return result, nil
 }
 
@@ -273,6 +302,7 @@ func buildListItem(profile model.ArtistProfile) ListItem {
 		ID:                  profile.ID,
 		ArtistName:          profile.ArtistName,
 		NormalizedArtistKey: profile.NormalizedArtistKey,
+		ArtistMBID:          profile.ArtistMBID,
 		AvatarURL:           objectstorage.BuildPublicURL(avatarURL),
 		AvatarMime:          profile.AvatarMime,
 		AvatarObjectKey:     profile.AvatarObjectKey,

@@ -498,6 +498,7 @@ func (s *TrackServiceImpl) HandleTrackPlaybackThreshold(
 		TraceSampled:  input.TraceSampled,
 	}
 	var resolvedAlbumID int64
+	var resolvedTrackID int64
 
 	// 1. 先执行 60 秒窗口去重，避免重复写库或重复推送 Last.fm
 	if isDup, dupErr := modelIsDuplicateTrackPlayRecord(ctx, record, 60*time.Second); dupErr == nil && isDup {
@@ -558,42 +559,55 @@ func (s *TrackServiceImpl) HandleTrackPlaybackThreshold(
 		stored, getErr := modelGetTrackPlayRecordByID(ctx, record.ID)
 		if getErr != nil {
 			log.Warn(ctx, "HandleTrackPlaybackThreshold query play record err", zap.Error(getErr))
-		} else if stored != nil && stored.AlbumID > 0 {
-			resolvedAlbumID = stored.AlbumID
-			if input.CoverArtURL != "" || input.CoverArtObjectKey != "" {
-				if coverErr := artworkEnsureAlbumCover(
-					ctx,
-					artworklogic.EnsureAlbumCoverInput{
-						AlbumID:           stored.AlbumID,
-						AlbumArtist:       input.AlbumArtist,
-						Artist:            input.Artist,
-						Album:             input.Album,
-						AlbumSubtitle:     input.Metadata.AlbumSubtitle,
-						CoverArtURL:       input.CoverArtURL,
-						CoverArtMime:      input.CoverArtMime,
-						CoverArtObjectKey: input.CoverArtObjectKey,
-					},
-				); coverErr != nil {
-					log.Warn(ctx, "HandleTrackPlaybackThreshold update album cover err", zap.Error(coverErr))
+		} else if stored != nil {
+			resolvedTrackID = stored.ResolvedTrackID
+			if stored.AlbumID > 0 {
+				resolvedAlbumID = stored.AlbumID
+				if input.CoverArtURL != "" || input.CoverArtObjectKey != "" {
+					if coverErr := artworkEnsureAlbumCover(
+						ctx,
+						artworklogic.EnsureAlbumCoverInput{
+							AlbumID:           stored.AlbumID,
+							AlbumArtist:       input.AlbumArtist,
+							Artist:            input.Artist,
+							Album:             input.Album,
+							AlbumSubtitle:     input.Metadata.AlbumSubtitle,
+							CoverArtURL:       input.CoverArtURL,
+							CoverArtMime:      input.CoverArtMime,
+							CoverArtObjectKey: input.CoverArtObjectKey,
+						},
+					); coverErr != nil {
+						log.Warn(ctx, "HandleTrackPlaybackThreshold update album cover err", zap.Error(coverErr))
+					}
 				}
-			}
 
-			if metadataErr := modelUpdateAlbumTitleMetadataByID(
-				ctx, stored.AlbumID, input.AlbumTitleMetadata,
-			); metadataErr != nil {
-				log.Warn(ctx, "HandleTrackPlaybackThreshold update album title metadata err", zap.Error(metadataErr))
+				if metadataErr := modelUpdateAlbumTitleMetadataByID(
+					ctx, stored.AlbumID, input.AlbumTitleMetadata,
+				); metadataErr != nil {
+					log.Warn(ctx, "HandleTrackPlaybackThreshold update album title metadata err", zap.Error(metadataErr))
+				}
 			}
 		}
 	}
 
-	// 4. 本地流水与归因就绪后，补齐 MBID 并经调度中枢推送（任一端成功即回写 scrobbled=true）
+	// 4. 本地流水与归因就绪后，补齐规范曲名与 MBID 并经调度中枢推送（任一端成功即回写 scrobbled=true）
 	if allowsLastfmScrobble(input.PlayerSource) {
+		scrobbleArtist := input.Artist
+		scrobbleAlbum := input.Album
+		scrobbleTrack := input.Track
+		if resolvedTrackID > 0 && modelGetTrackByID != nil {
+			if canonicalTrack, err := modelGetTrackByID(ctx, resolvedTrackID); err == nil && canonicalTrack != nil {
+				scrobbleArtist = cmp.Or(strings.TrimSpace(canonicalTrack.Artist), scrobbleArtist)
+				scrobbleAlbum = cmp.Or(strings.TrimSpace(canonicalTrack.Album), scrobbleAlbum)
+				scrobbleTrack = cmp.Or(strings.TrimSpace(canonicalTrack.Track), scrobbleTrack)
+			}
+		}
 		mbids := resolvedMBIDsForInput(ctx, input, resolvedAlbumID)
 		req := scrobbleprovider.TrackPayload{
-			Artist:        input.Artist,
+			Artist:        scrobbleArtist,
 			AlbumArtist:   albumArtist,
-			Track:         input.Track,
-			Album:         input.Album,
+			Track:         scrobbleTrack,
+			Album:         scrobbleAlbum,
 			TrackNumber:   int64(input.TrackNumber),
 			DiscNumber:    int64(input.DiscNumber),
 			DurationSec:   input.Duration,

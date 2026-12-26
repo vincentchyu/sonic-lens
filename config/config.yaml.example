@@ -1,127 +1,90 @@
+# SonicLens 完整配置模板（与 config/config.go 结构体字段严格对齐）
+# 使用方式：
+#   cp config/config.yaml.example config/config.yaml
+# 详细建库与依赖强弱说明见根目录 SETUP.md
+
+# 首次对全新空库启动时设为 true（自动执行 GORM AutoMigrate 建表），日常运行可改回 false
+isDev: true
+# 开发与首次体验子配置（兼容顶层 isDev，两者满足其一即启用自动建表）
+dev:
+  autoMigrate: true                             # 启动时自动执行 GORM AutoMigrate 建表
+  seedDemoData: false                           # 仅在空库时导入「开发者 Top 10 唱片」演示数据（体验完可执行 ./sonic-lens seed clear 清空）
+
+http:
+  port: "8082"
+
 # 本地文件日志配置
 log:
-  path: ./.logs                                 # SonicLens 本地日志目录
-  level: info                                   # debug / info / warn / error
+  path: "./.logs"                               # SonicLens 本地日志目录
+  level: "info"                                 # debug / info / warn / error
 
-# Cloudflare D1 同步配置示例
-# 将此配置添加到你的 config/config.yaml 文件中
+# ==============================================================================
+# 唯一启动强依赖：MySQL 8.0+
+# 启动前请先手动创建空库：
+#   CREATE DATABASE multimedia CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+# ==============================================================================
+database:
+  mysql:
+    host: "127.0.0.1"
+    port: 3306
+    user: "root"
+    password: "your_mysql_password"
+    database: "multimedia"
+    maxOpenConns: 100
+    maxIdleConns: 10
+    connMaxLifetimeMinutes: 60
+    connMaxIdleTimeMinutes: 10
 
+# ==============================================================================
+# 以下服务与外部账号均为可选（未配置或连不上会自动跳过/降级）
+# ==============================================================================
+
+# Redis 缓存（用于读缓存、负缓存、ListenBrainz MBID 反查缓存；连不上继续运行）
+redis:
+  host: "127.0.0.1"
+  port: 6379
+  username: ""
+  password: ""
+  db: 0
+
+# Bonjour 局域网自动发现（供 macOS / iPadOS / iOS 客户端自动连接）
+bonjour:
+  enabled: true
+  name: "SonicLens"
+  serviceType: "_soniclens._tcp"
+
+# 启用监听的播放器列表（按需保留）
+# 可选值参考：Apple Music / Audirvana / Roon / Foobar2000 / NetEase Music
+scrobblers:
+  - "Apple Music"
+
+# 仪表盘统计定时刷新
 dashboard:
   statRefreshEnabled: true                      # 是否启用 dashboard 统计定时任务
-  statRefreshIntervalMinutes: 10                # 统计刷新间隔(分钟)，默认10分钟
-  heavyStatRefreshIntervalMinutes: 60           # 重型统计刷新间隔(分钟)，默认60分钟
+  statRefreshIntervalMinutes: 10                # 统计刷新间隔（分钟），默认 10 分钟
+  heavyStatRefreshIntervalMinutes: 60           # 重型统计刷新间隔（分钟），默认 60 分钟
   heavyStatOnlyOnNewPlay: true                  # 仅在有新播放记录时刷新 top_*/trend_*，默认 true
-  topN: 10                                      # 统计榜单每类保留条数，默认10
-  trendDays: 180                                # 趋势统计保留天数，默认180天
+  topN: 10                                      # 统计榜单每类保留条数，默认 10
+  trendDays: 180                                # 趋势统计保留天数，默认 180 天
   hourlyTrendDays: 0                            # 小时趋势保留天数，<=0 表示跟随 trendDays（推荐）
 
-telemetry:
-  name: "sonic-lens"                            # OpenTelemetry service.name
-  disabled: true                                # 默认关闭，排障时可改 false 或设置 TELEMETRY_DISABLED=false
-  endpoint: "http://127.0.0.1:4317"             # OTLP gRPC Collector 地址；留空则保持 noop（不会回退 stdout）
-  insecure: true                                # 本地 / 内网 collector 常见是明文 gRPC
-  sampler: 0.1                                  # 采样率 0~1；0 表示不采样，开发排障可设为 1.0
-  metricIntervalSeconds: 15                     # 指标导出周期（预留，当前未启用 meterProvider）
-  runtimeMetricsEnabled: false                  # 采集 Go runtime 指标（预留）
-  dbStatsMetricsEnabled: false                  # 采集 database/sql 连接池指标（预留）
-  environment: "dev"                            # deployment.environment
-  # 仅显式配置 batcher: "stdout" 时才会输出 span 到标准输出；
-  # 也支持通过环境变量 TELEMETRY_DISABLED / TELEMETRY_ENDPOINT / TELEMETRY_SAMPLER 临时覆盖。
-  # 当前应用代码只直连 trace；日志建议继续写本地文件，
-  # 再用 config/otelcol/filelog_signoz.yaml.example 的 filelog Collector 采集。
-  # SigNoz 的日志 retention 请在管理端单独设置，例如 1 天；它与本地文件保留天数解耦。
+# Last.fm 接入配置（留空 apiKey / sharedSecret 时自动跳过初始化）
+lastfm:
+  applicationName: "sonic-lens"
+  apiKey: ""
+  sharedSecret: ""
+  registeredTo: ""
+  userLoginToken: ""                            # 可留空；首次授权后可填入
+  userUsername: ""
+  userPassword: ""
 
-cloudflare:
-  account_id: "your_cloudflare_account_id"      # Cloudflare Account ID
-  api_token: "your_cloudflare_api_token"        # Cloudflare API Token (需要 D1 权限)
-  d1_database_id: "your_d1_database_id"         # D1 数据库 ID
-  sync_enabled: true                            # 是否启用 D1 同步
-  sync_interval: 24                             # 同步间隔(小时),默认 24 小时
-
-# 对象存储配置（MinIO / S3 / R2）
-objectStorage:
-  enabled: false
-  provider: "s3"
-  endpoint: "http://127.0.0.1:9000"
-  bucket: "album"
-  region: "auto"
-  accessKeyId: "admin"
-  secretAccessKey: "change_me"
-  cdnUrl: ""                                    # 可选，填写后优先返回 CDN 前缀地址
-  basePrefix: "v1"
-  originalPrefix: "originals/"
-  thumbnailPrefix: "thumbnails/"
-  forcePathStyle: true
-  useSSL: false
-
-# 也可通过环境变量覆盖（推荐生产环境）：
-# ENDPOINT / BUCKET / REGION / ACCESS_KEY_ID / SECRET_ACCESS_KEY / CDN_URL
-# BASE_PREFIX / ORIGINAL_PREFIX / THUMBNAIL_PREFIX
-
-# AI 大模型配置示例
-ai:
-  # 当前使用的大模型提供方，可选值示例：openai、gemini、ollama、doubao 等
-  provider: "openai"
-
-  # OpenAI 配置（推荐优先使用配置文件，其次再用环境变量）
-  openai:
-    apiKey: "your_openai_api_key"               # 也可以通过环境变量 OPENAI_API_KEY 配置
-    baseUrl: "https://api.openai.com"           # 可选，自建代理时可修改或留空
-    model: "gpt-4.1-mini"                       # 可选，留空则使用默认 gpt-4.1-mini
-
-  # Gemini 配置（当前代码中暂未实现 Provider，仅预留）
-  gemini:
-    apiKey: ""                                  # 预留字段
-    baseUrl: ""                                 # 预留字段
-    model: "gemini-3-flash-preview"             # 预留字段
-
-  # 本地 Ollama 配置（已实现，使用前请先启动 Ollama 并拉取模型）
-  ollama:
-    host: "http://localhost:11434"             # Ollama 本地服务地址，默认 http://localhost:11434
-    model: "gpt-oss:latest"                     # 使用的模型名称，如 gpt-oss:latest、llama3.2:latest
-
-  # 豆包 / 字节系模型配置（当前代码中暂未实现 Provider，仅预留）
-  doubao:
-    apiKey: ""                                  # 预留字段
-    baseUrl: ""                                 # 预留字段
-    model: ""                                   # 运行时调用使用的 endpoint / model
-    managementAccessKey: ""                     # 可选：用于动态拉取模型目录的管理侧 AK
-    managementSecretKey: ""                     # 可选：用于动态拉取模型目录的管理侧 SK
-    managementRegion: "cn-beijing"              # 可选：管理侧 Region
-    projectName: ""                             # 可选：ARK 项目名，缺失时回退当前配置模型
-
-# 注意事项:
-# 1. **安全性**: api_token 具有账户权限,切勿提交到 Git 仓库
-# 2. **获取 Account ID**: 在 Cloudflare Dashboard 右侧可以找到
-# 3. **创建 API Token**: 
-#    - 访问: https://dash.cloudflare.com/profile/api-tokens
-#    - 创建 Token,权限需要包括: "D1:Edit"
-# 4. **创建 D1 数据库**:
-#    wrangler d1 create lastfm-scrobbler-db
-#    # 复制返回的 database_id 到此处
-# 5. **初始化数据库表**:
-#    wrangler d1 execute lastfm-scrobbler-db --file=./cloudflare/d1_schema.sql
-
-# 歌词服务配置
-lyrics:
-  lrcApi:
-    baseUrl: "http://127.0.0.1:28883/api/v1/lyrics/single"
-    token: "todo"
-
-neodb:
-  baseUrl: "https://neodb.social/api"   # 默认值，可省略
-  apiToken: ""                          # 可选，或通过环境变量 NEODB_API_TOKEN 注入
-  timeoutSeconds: 8                     # 默认 8 秒
-  excludeHandles:
-    - "vincentchyu@neodb.social"
-
-# ListenBrainz 接入配置
+# ListenBrainz 接入配置（enabled: true 后注册为可选上报/收藏实现）
 listenbrainz:
-  enabled: false                        # 开启后注册为可选上报/收藏实现
+  enabled: false
   baseUrl: "https://api.listenbrainz.org"
-  userToken: ""                         # 或通过环境变量 LISTENBRAINZ_USER_TOKEN 注入
-  username: "vincentch1n"               # 或通过环境变量 LISTENBRAINZ_USERNAME 注入
-  timeoutSeconds: 8                     # 单次 HTTP 请求超时（秒），默认 10 秒
+  userToken: ""                                 # 或通过环境变量 LISTENBRAINZ_USER_TOKEN 注入
+  username: ""                                  # 或通过环境变量 LISTENBRAINZ_USERNAME 注入
+  timeoutSeconds: 15                            # 单次 HTTP 请求超时（秒）
 
 # 多端上报与收藏路由（支持 lastfm / listenbrainz，留空时自动并行启用已初始化的实现端）
 scrobbleProviders:
@@ -134,3 +97,90 @@ scrobbleProviders:
   favoriteTargets:
     - lastfm
     - listenbrainz
+
+# AI 大模型配置（仅发起音眸分析任务时按需调用）
+ai:
+  provider: "ollama"                            # 可选：omlx / gemini / ollama / doubao
+  multiStep: true                               # 是否启用多步流式分析（翻译 -> 解读 -> 总结）
+
+  # 本地 Ollama（启动 Ollama 并拉取模型后可用）
+  ollama:
+    host: "http://127.0.0.1:11434"
+    model: "qwen:latest"
+
+  # oMLX / OpenAI 兼容端点
+  omlx:
+    apiKey: ""
+    baseUrl: "http://127.0.0.1:8000/v1"
+    model: ""
+
+  # Gemini 配置
+  gemini:
+    apiKey: ""
+    baseUrl: ""
+    model: "gemini-3-flash-preview"
+
+  # 豆包 / 字节系模型配置
+  doubao:
+    apiKey: ""
+    baseUrl: ""
+    model: ""
+    managementAccessKey: ""
+    managementSecretKey: ""
+    managementRegion: "cn-beijing"
+    projectName: ""
+
+# 歌词服务配置（可选）
+lyrics:
+  lrcApi:
+    baseUrl: "http://127.0.0.1:28883/api/v1/lyrics/single"
+    token: ""
+
+musixmatch:
+  apiKey: ""
+
+# NeoDB 中文简介与社区评分（默认公开 API，apiToken 可留空）
+neodb:
+  baseUrl: "https://neodb.social/api"
+  apiToken: ""                                  # 可选，或通过环境变量 NEODB_API_TOKEN 注入
+  timeoutSeconds: 8
+  excludeHandles: []                            # 可填入自身账号以过滤自引用短评
+
+# 对象存储配置（MinIO / S3 / R2；关闭或初始化失败时回退内存封面存储）
+# 也支持环境变量：OBJECT_STORAGE_ENABLED / ENDPOINT / BUCKET / REGION / ACCESS_KEY_ID / SECRET_ACCESS_KEY / CDN_URL
+objectStorage:
+  enabled: false
+  provider: "s3"
+  endpoint: "http://127.0.0.1:9000"
+  bucket: "album"
+  region: "auto"
+  accessKeyId: ""
+  secretAccessKey: ""
+  cdnUrl: ""
+  basePrefix: "v1"
+  originalPrefix: "originals/"
+  thumbnailPrefix: "thumbnails/"
+  forcePathStyle: true
+  useSSL: false
+
+# Cloudflare D1 增量同步配置（默认关闭）
+# 若启用，需先执行：wrangler d1 execute <db_name> --file=./cloudflare/d1_schema.sql
+cloudflare:
+  accountId: ""
+  apiToken: ""
+  d1DatabaseId: ""
+  syncEnabled: false
+  syncInterval: 24                              # 同步间隔（小时）
+
+# OpenTelemetry / SigNoz 链路追踪配置（默认关闭）
+# 支持环境变量覆盖：TELEMETRY_DISABLED / TELEMETRY_ENDPOINT / TELEMETRY_SAMPLER
+telemetry:
+  name: "sonic-lens"
+  disabled: true
+  endpoint: "http://127.0.0.1:4317"             # OTLP gRPC Collector 地址
+  insecure: true
+  sampler: 0.1
+  metricIntervalSeconds: 15
+  runtimeMetricsEnabled: false
+  dbStatsMetricsEnabled: false
+  environment: "dev"

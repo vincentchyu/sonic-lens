@@ -81,6 +81,8 @@ func initServer() error {
 	}
 	// Initialize genre cache with refresh timer
 	cancelFuncCacheInitializeGenreCache := cache.InitializeGenreCache(ctx)
+	// Initialize artist alias cache with built-in seed sync and refresh timer
+	cancelFuncArtistAliasCache := cache.InitializeArtistAliasCache(ctx)
 
 	// Start D1 sync scheduler
 	telemetry.GoOnlySafe(
@@ -114,6 +116,7 @@ func initServer() error {
 	defer func() {
 		ctx := context.Background()
 		stopBonjour()
+		cancelFuncArtistAliasCache()
 		cancelFuncCacheInitializeGenreCache()
 		musicbrainz.Close(ctx)
 		err := telemetry.Shutdown(ctx)
