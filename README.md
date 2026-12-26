@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="static/logo.svg" alt="SonicLens Logo" width="76" />
+  <img src="https://raw.githubusercontent.com/vincentchyu/sonic-lens/main/static/logo.svg" alt="SonicLens Logo" width="76" />
 </p>
 
 <h1 align="center">SonicLens</h1>
@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <img src="static/img/promo/01_dashboard.gif" alt="SonicLens 声音志主页预览" width="90%" />
+  <img src="https://raw.githubusercontent.com/vincentchyu/sonic-lens/main/static/img/promo/01_dashboard.gif" alt="SonicLens 声音志主页预览" width="90%" />
 </p>
 
 SonicLens 将分散在 Apple Music、Audirvana、Roon 等播放器中的听歌历史统一沉淀为本地数据资产，通过纯原生 SwiftUI 三端客户端（`soniclens-bridge`）和零构建 Web 数据控制台（Data Console），把零散的播放记录整理为可检索、可统计、可精读的「个人声音志」。
@@ -44,13 +44,13 @@ SonicLens 将分散在 Apple Music、Audirvana、Roon 等播放器中的听歌�
 
 高密度封面墙下钻至专辑详情，聚合 NeoDB 社区评分与短评、近 12 个月听歌轨迹、昼夜聆听生物钟，以及多版本 AI 专辑总评。
 
-![SonicLens 专辑档案馆与下钻](static/img/promo/02_albums_flow.gif)
+![SonicLens 专辑档案馆与下钻](https://raw.githubusercontent.com/vincentchyu/sonic-lens/main/static/img/promo/02_albums_flow.gif)
 
 ### 正在播放舞台
 
 `Cmd+J` 一键唤起沉浸式播放舞台，实时同步进度并高亮滚动歌词；切换顶部「音眸」胶囊即可边听边读。
 
-![SonicLens 正在播放舞台](static/img/promo/04_now_playing.gif)
+![SonicLens 正在播放舞台](https://raw.githubusercontent.com/vincentchyu/sonic-lens/main/static/img/promo/04_now_playing.gif)
 
 <details>
 <summary>展开更多 macOS 客户端演示：曲目双栏精读 / 音眸工作台</summary>
@@ -59,13 +59,13 @@ SonicLens 将分散在 Apple Music、Audirvana、Roon 等播放器中的听歌�
 
 SQLite + FTS5 毫秒检索与收藏同步；曲目详情左栏排布结构化 LRC 歌词，右栏展示 AI 解读与英中对照。
 
-![SonicLens 曲目全库与双栏精读](static/img/promo/03_tracks_flow.gif)
+![SonicLens 曲目全库与双栏精读](https://raw.githubusercontent.com/vincentchyu/sonic-lens/main/static/img/promo/03_tracks_flow.gif)
 
 #### 音眸工作台与 Liner Notes 手记
 
 汇总全部曲目与专辑级 AI 乐评，点击即可进入唱片内页手记长文阅读。
 
-![SonicLens 音眸工作台](static/img/promo/05_insights_flow.gif)
+![SonicLens 音眸工作台](https://raw.githubusercontent.com/vincentchyu/sonic-lens/main/static/img/promo/05_insights_flow.gif)
 
 </details>
 
@@ -77,32 +77,32 @@ SQLite + FTS5 毫秒检索与收藏同步；曲目详情左栏排布结构化 LR
 
 28 张业务表实时拓扑、深浅双主题切换、外部上报端熔断与播放器采集器实时健康监控。
 
-![SonicLens Admin 运维总览与运行健康](static/img/promo/admin/01_overview_and_health.gif)
+![SonicLens Admin 运维总览与运行健康](https://raw.githubusercontent.com/vincentchyu/sonic-lens/main/static/img/promo/admin/01_overview_and_health.gif)
 
 #### 专辑下钻工作台与外部元数据预审
 
 一站式串联「基础信息 → 曲目与碟轨 → MusicBrainz 预审 Diff → NeoDB 中文资料 → 专辑音眸 → 播放流水」。
 
-![SonicLens Admin 专辑工作台与 MB 预审](static/img/promo/admin/02_catalog_and_album_workbench.gif)
+![SonicLens Admin 专辑工作台与 MB 预审](https://raw.githubusercontent.com/vincentchyu/sonic-lens/main/static/img/promo/admin/02_catalog_and_album_workbench.gif)
 
 <details>
 <summary>展开更多后台专题：曲目工作台 / 流水与同步 / 待归因工单 / 音眸与数据治理</summary>
 
 #### 曲目工作台与歌词维护
 
-![SonicLens Admin 曲目工作台](static/img/promo/admin/03_track_workbench.gif)
+![SonicLens Admin 曲目工作台](https://raw.githubusercontent.com/vincentchyu/sonic-lens/main/static/img/promo/admin/03_track_workbench.gif)
 
 #### 播放流水、收藏事件与上报外发队列
 
-![SonicLens Admin 流水与多端同步](static/img/promo/admin/04_playback_and_sync.gif)
+![SonicLens Admin 流水与多端同步](https://raw.githubusercontent.com/vincentchyu/sonic-lens/main/static/img/promo/admin/04_playback_and_sync.gif)
 
 #### 待归因工单与外部元数据缓存库
 
-![SonicLens Admin 待归因工单与外部元数据](static/img/promo/admin/05_pending_and_external_meta.gif)
+![SonicLens Admin 待归因工单与外部元数据](https://raw.githubusercontent.com/vincentchyu/sonic-lens/main/static/img/promo/admin/05_pending_and_external_meta.gif)
 
 #### 音眸流水线与数据治理快照
 
-![SonicLens Admin 音眸流水线与数据治理](static/img/promo/admin/06_ai_insights_and_governance.gif)
+![SonicLens Admin 音眸流水线与数据治理](https://raw.githubusercontent.com/vincentchyu/sonic-lens/main/static/img/promo/admin/06_ai_insights_and_governance.gif)
 
 </details>
 
@@ -113,8 +113,8 @@ SQLite + FTS5 毫秒检索与收藏同步；曲目详情左栏排布结构化 LR
 
 | | | |
 | :---: | :---: | :---: |
-| ![iPhone 首页 1](static/img/apple/IPHONE/1-home1.PNG) | ![iPhone 首页 2](static/img/apple/IPHONE/1-home2.PNG) | ![iPhone 专辑页](static/img/apple/IPHONE/2-专辑1.PNG) |
-| ![iPhone 曲目页](static/img/apple/IPHONE/3-曲目1.PNG) | ![iPhone 正在播放](static/img/apple/IPHONE/正在播放1.PNG) | ![iPhone 灵动岛](static/img/apple/IPHONE/4-灵动岛-1.PNG) |
+| ![iPhone 首页 1](https://raw.githubusercontent.com/vincentchyu/sonic-lens/main/static/img/apple/IPHONE/1-home1.PNG) | ![iPhone 首页 2](https://raw.githubusercontent.com/vincentchyu/sonic-lens/main/static/img/apple/IPHONE/1-home2.PNG) | ![iPhone 专辑页](https://raw.githubusercontent.com/vincentchyu/sonic-lens/main/static/img/apple/IPHONE/2-专辑1.PNG) |
+| ![iPhone 曲目页](https://raw.githubusercontent.com/vincentchyu/sonic-lens/main/static/img/apple/IPHONE/3-曲目1.PNG) | ![iPhone 正在播放](https://raw.githubusercontent.com/vincentchyu/sonic-lens/main/static/img/apple/IPHONE/正在播放1.PNG) | ![iPhone 灵动岛](https://raw.githubusercontent.com/vincentchyu/sonic-lens/main/static/img/apple/IPHONE/4-灵动岛-1.PNG) |
 
 </details>
 
