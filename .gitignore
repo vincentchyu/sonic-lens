@@ -18,6 +18,7 @@
 # bin
 /shell/bin/sonic-lens
 /shell/bin/sonic-applemusic-helper
+shell/bin/sonic-audirvana-helper
 /shell/bin/nowplaying-cli-mac
 
 # dev
@@ -52,52 +53,12 @@ build/
 *.xcuserstate
 # *.xcworkspace/xcuserdata/
 # *.xcodeproj/xcuserdata/
-
-.codex/*
-web/dashboard-v2/*
-output/imagegen/sophie-zelmani-sing-and-dance-poster.png
-/output/
 /.antigravity/
 /.agents/
-scratch/exact_historical_genres.json
-scratch/extract_exact_binlog_genres.py
-scratch/generate_6000_genres.py
-scratch/original_genres.json
-scratch/parse_exact_binlog_rows.py
-scratch/parse_genre_binlog_rows.py
-scratch/real_binlog_dump.sql
-scratch/recover_genres_from_binlog.py
-scratch/restore_exact_binlog_genres_to_db.py
-scratch/binlogs/binlog.000010
-scratch/binlogs/binlog.000011
-scratch/binlogs/binlog.000012
-scratch/binlogs/binlog.000013
-scratch/binlogs/binlog.000014
-scratch/binlogs/binlog.000015
-scratch/binlogs/binlog.000016
-scratch/binlogs/binlog.000017
-scratch/binlogs/binlog.000018
-scratch/binlogs/binlog.000019
-scratch/binlogs/binlog.000020
-scratch/binlogs/parsed_binlog.sql
+.codex/*
+
+output/*
+scratch/*
 /dist/
-shell/bin/sonic-audirvana-helper
-/tools/sonic-audirvana-helper/main.swift
-dist.pre-v2.0.0/checksums.txt
-dist.pre-v2.0.0/SoniclensBridge-macOS-v1.0.1.dmg
-dist.pre-v2.0.0/SoniclensBridge-macOS-v1.0.1.zip
-dist.pre-v2.0.0/SoniclensBridge-macOS-v1.1.0.dmg
-dist.pre-v2.0.0/SoniclensBridge-macOS-v1.1.0.zip
-dist.pre-v2.0.0/Soniclens Bridge.app/Contents/Info.plist
-dist.pre-v2.0.0/Soniclens Bridge.app/Contents/PkgInfo
-dist.pre-v2.0.0/Soniclens Bridge.app/Contents/Library/LoginItems/SoniclensMenuAgent.app/Contents/Info.plist
-dist.pre-v2.0.0/Soniclens Bridge.app/Contents/Library/LoginItems/SoniclensMenuAgent.app/Contents/PkgInfo
-dist.pre-v2.0.0/Soniclens Bridge.app/Contents/Library/LoginItems/SoniclensMenuAgent.app/Contents/MacOS/SoniclensMenuAgent
-dist.pre-v2.0.0/Soniclens Bridge.app/Contents/Library/LoginItems/SoniclensMenuAgent.app/Contents/Resources/AppIcon.icns
-dist.pre-v2.0.0/Soniclens Bridge.app/Contents/Library/LoginItems/SoniclensMenuAgent.app/Contents/Resources/Assets.car
-dist.pre-v2.0.0/Soniclens Bridge.app/Contents/Library/LoginItems/SoniclensMenuAgent.app/Contents/_CodeSignature/CodeResources
-dist.pre-v2.0.0/Soniclens Bridge.app/Contents/MacOS/SoniclensBridgeMac
-dist.pre-v2.0.0/Soniclens Bridge.app/Contents/Resources/AppIcon.icns
-dist.pre-v2.0.0/Soniclens Bridge.app/Contents/Resources/Assets.car
-dist.pre-v2.0.0/Soniclens Bridge.app/Contents/_CodeSignature/CodeResources
+dist.pre-v2.0.0/*
 config/tracereadme.txt
