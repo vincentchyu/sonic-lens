@@ -87,7 +87,8 @@ func TestBuildInsightJobNormalizesTrackIdentityFromLibrary(t *testing.T) {
 			bundle_id TEXT DEFAULT '',
 			unique_id TEXT DEFAULT '',
 			created_at DATETIME,
-			updated_at DATETIME
+			updated_at DATETIME,
+			merged_into_track_id INTEGER NOT NULL DEFAULT 0
 		);
 		CREATE TABLE IF NOT EXISTS library_change_log (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,

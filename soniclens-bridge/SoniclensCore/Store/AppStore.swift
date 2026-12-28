@@ -1022,6 +1022,7 @@ final class AppStore: ObservableObject {
         playbackStore.nowPlaying = NowPlaying(
             artist: nowPlaying.artist,
             album: nowPlaying.album,
+            albumID: nowPlaying.albumID,
             albumSubtitle: nowPlaying.albumSubtitle,
             track: nowPlaying.track,
             duration: nowPlaying.duration,
@@ -1111,6 +1112,7 @@ final class AppStore: ObservableObject {
                 self.playbackStore.nowPlaying = NowPlaying(
                     artist: current.artist,
                     album: current.album,
+                    albumID: current.albumID,
                     albumSubtitle: current.albumSubtitle,
                     track: current.track,
                     duration: current.duration,

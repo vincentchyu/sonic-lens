@@ -27,6 +27,7 @@ type Config struct {
 	ObjectStorage ObjectStorageConfig `yaml:"objectStorage"`
 	AI            AIConfig            `yaml:"ai"`
 	NeoDB         NeoDBConfig         `yaml:"neodb"`
+	ArtistAvatar  ArtistAvatarConfig  `yaml:"artistAvatar"`
 	Scrobblers    []string            `yaml:"scrobblers"`
 	IsDev         bool                `yaml:"isDev"`
 	Dev           DevConfig           `yaml:"dev"`
@@ -154,19 +155,45 @@ type CloudflareConfig struct {
 
 // ObjectStorageConfig 对象存储配置（MinIO/S3/R2/cloudflare 兼容）。
 type ObjectStorageConfig struct {
-	Enabled         bool   `yaml:"enabled"`
-	Provider        string `yaml:"provider"`
-	Endpoint        string `yaml:"endpoint"`
-	Bucket          string `yaml:"bucket"`
-	Region          string `yaml:"region"`
-	AccessKeyID     string `yaml:"accessKeyId"`
-	SecretAccessKey string `yaml:"secretAccessKey"`
-	CDNURL          string `yaml:"cdnUrl"`
-	BasePrefix      string `yaml:"basePrefix"`
-	OriginalPrefix  string `yaml:"originalPrefix"`
-	ThumbnailPrefix string `yaml:"thumbnailPrefix"`
-	ForcePathStyle  bool   `yaml:"forcePathStyle"`
-	UseSSL          bool   `yaml:"useSSL"`
+	Enabled  bool   `yaml:"enabled"`
+	Provider string `yaml:"provider"`
+	Endpoint string `yaml:"endpoint"`
+	// Buckets 声明当前启用的独立物理 bucket 列表（如 ["album", "artist"]），
+	// 所有业务域平权使用 <bucket>/<object_path> 逻辑键寻址。
+	Buckets         []string `yaml:"buckets"`
+	Region          string   `yaml:"region"`
+	AccessKeyID     string   `yaml:"accessKeyId"`
+	SecretAccessKey string   `yaml:"secretAccessKey"`
+	CDNURL          string   `yaml:"cdnUrl"`
+	BasePrefix      string   `yaml:"basePrefix"`
+	OriginalPrefix  string   `yaml:"originalPrefix"`
+	ThumbnailPrefix string   `yaml:"thumbnailPrefix"`
+	ForcePathStyle  bool     `yaml:"forcePathStyle"`
+	UseSSL          bool     `yaml:"useSSL"`
+}
+
+// NormalizedBuckets 返回清洗、保序去重后的独立物理 bucket 列表。
+func (c ObjectStorageConfig) NormalizedBuckets() []string {
+	if len(c.Buckets) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(c.Buckets))
+	result := make([]string, 0, len(c.Buckets))
+	for _, raw := range c.Buckets {
+		b := strings.Trim(strings.TrimSpace(raw), "/")
+		if b == "" {
+			continue
+		}
+		if _, ok := seen[b]; ok {
+			continue
+		}
+		seen[b] = struct{}{}
+		result = append(result, b)
+	}
+	if len(result) == 0 {
+		return nil
+	}
+	return result
 }
 
 // AIConfig 大模型相关配置
@@ -265,6 +292,61 @@ type NeoDBConfig struct {
 	ExcludeHandles []string `yaml:"excludeHandles"`
 }
 
+// ArtistAvatarConfig 控制艺术家头像自动补齐的可插拔数据源与优先级顺序。
+// Providers 支持 fanarttv / deezer / lastfm，留空时默认 ["fanarttv", "deezer"]。
+type ArtistAvatarConfig struct {
+	Providers []string       `yaml:"providers"`
+	FanartTV  FanartTVConfig `yaml:"fanartTv"`
+	Deezer    DeezerConfig   `yaml:"deezer"`
+}
+
+// FanartTVConfig 描述 Fanart.tv API 接入配置（按 MusicBrainz Artist MBID 精确获取高清头像）。
+type FanartTVConfig struct {
+	APIKey         string `yaml:"apiKey"`
+	BaseURL        string `yaml:"baseUrl"`
+	TimeoutSeconds int    `yaml:"timeoutSeconds"`
+}
+
+// DeezerConfig 描述 Deezer 公开艺术家检索 API 配置（免 API Key）。
+type DeezerConfig struct {
+	Enabled        *bool  `yaml:"enabled"`
+	BaseURL        string `yaml:"baseUrl"`
+	TimeoutSeconds int    `yaml:"timeoutSeconds"`
+}
+
+// IsEnabled 返回 Deezer 源是否启用；未显式配置时默认开启（免 Key 开箱可用）。
+func (c DeezerConfig) IsEnabled() bool {
+	if c.Enabled == nil {
+		return true
+	}
+	return *c.Enabled
+}
+
+// ResolvedProviders 返回归一化后的头像源优先级列表。
+func (c ArtistAvatarConfig) ResolvedProviders() []common.ArtistAvatarSource {
+	raw := c.Providers
+	if len(raw) == 0 {
+		raw = []string{
+			string(common.ArtistAvatarSourceFanartTV),
+			string(common.ArtistAvatarSourceDeezer),
+		}
+	}
+	seen := make(map[common.ArtistAvatarSource]struct{}, len(raw))
+	out := make([]common.ArtistAvatarSource, 0, len(raw))
+	for _, item := range raw {
+		source := common.ParseArtistAvatarSource(item)
+		if !source.IsAutoProvider() {
+			continue
+		}
+		if _, ok := seen[source]; ok {
+			continue
+		}
+		seen[source] = struct{}{}
+		out = append(out, source)
+	}
+	return out
+}
+
 func InitConfig(filePath string) {
 	viper.SetConfigFile(filePath)
 	viper.SetConfigType("yaml")
@@ -284,6 +366,9 @@ func InitConfig(filePath string) {
 	_ = viper.BindEnv("neodb.baseUrl", "NEODB_BASE_URL")
 	_ = viper.BindEnv("neodb.apiToken", "NEODB_API_TOKEN")
 	_ = viper.BindEnv("neodb.timeoutSeconds", "NEODB_TIMEOUT_SECONDS")
+	_ = viper.BindEnv("artistAvatar.fanartTv.apiKey", "FANART_TV_API_KEY")
+	_ = viper.BindEnv("artistAvatar.fanartTv.baseUrl", "FANART_TV_BASE_URL")
+	_ = viper.BindEnv("artistAvatar.deezer.baseUrl", "DEEZER_BASE_URL")
 	_ = viper.BindEnv("listenbrainz.enabled", "LISTENBRAINZ_ENABLED")
 	_ = viper.BindEnv("listenbrainz.baseUrl", "LISTENBRAINZ_BASE_URL")
 	_ = viper.BindEnv("listenbrainz.userToken", "LISTENBRAINZ_USER_TOKEN")

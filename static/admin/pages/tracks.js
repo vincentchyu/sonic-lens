@@ -1,10 +1,11 @@
-import { api } from '../core/api.js';
-import { esc, fmtDuration, fmtTime, filterChip } from '../core/format.js';
-import { renderDataTable } from '../components/data_table.js';
-import { openEditDrawer } from '../components/edit_drawer.js';
-import { openMergeModal } from '../components/merge_modal.js';
-import { showToast } from '../components/toast.js';
-import { PLAYER_SOURCE_OPTIONS } from '../core/enums.js';
+import {api} from '../core/api.js';
+import {artistLinkHTML} from '../core/artist_nav.js';
+import {esc, filterChip, fmtDuration, fmtTime} from '../core/format.js';
+import {renderDataTable} from '../components/data_table.js';
+import {openEditDrawer} from '../components/edit_drawer.js';
+import {openMergeModal} from '../components/merge_modal.js';
+import {showToast} from '../components/toast.js';
+import {PLAYER_SOURCE_OPTIONS} from '../core/enums.js';
 
 function formatSourceLabel(src) {
     const raw = String(src || '');
@@ -73,10 +74,10 @@ export async function renderTracks(root, ctx) {
 
     const trackFields = [
         { name: 'track', label: '曲名 (track)' },
-        { name: 'artist', label: '艺术家 (artist)' },
+        {name: 'artist', label: '艺术家 (artist)', type: 'artist'},
         { name: 'album', label: '专辑 (album)' },
         { name: 'album_subtitle', label: '版本说明 (album_subtitle)' },
-        { name: 'album_artist', label: '专辑艺人' },
+        {name: 'album_artist', label: '专辑艺人', type: 'artist'},
         { name: 'genre', label: '流派 (genre)', type: 'relation', relation: 'genre', allowCustom: true },
         { name: 'disc_number', label: '碟号', type: 'number' },
         { name: 'track_number', label: '轨号', type: 'number' },
@@ -140,7 +141,7 @@ export async function renderTracks(root, ctx) {
             },
             columns: [
                 { key: 'id', label: 'ID', sortable: true, cls: 'cell-mono cell-nowrap', width: '60px' },
-                { key: 'track', label: '曲目 / 艺人', sortable: true, cls: 'cell-main', render: (r) => `<a class="entity-link" href="#/tracks/${r.id}">${esc(r.track)}</a><div class="form-hint cell-truncate">${esc(r.artist)}</div>` },
+                { key: 'track', label: '曲目 / 艺人', sortable: true, cls: 'cell-main', render: (r) => `<a class="entity-link" href="#/tracks/${r.id}" title="${esc(r.track)}">${esc(r.track)}</a><div class="form-hint cell-truncate" title="${esc(r.artist)}">${artistLinkHTML(r.artist, 0, { cls: 'form-hint' })}</div>` },
                 { key: 'album', label: '专辑 / 位置', sortable: true, cls: 'cell-sub', render: (r) => `<span class="cell-truncate" style="display:inline-block;max-width:170px;vertical-align:middle;">${esc(r.album)}</span> <span class="code-inline">D${r.disc_number || 1}-${r.track_number || 0}</span>` },
                 { key: 'genre', label: '流派', cls: 'cell-nowrap', render: (r) => r.genre ? filterChip(r.genre, '', 'genre', r.genre) : filterChip('缺失', 'warn', 'missing_genre', '1') },
                 { key: 'source', label: '来源', cls: 'cell-nowrap', render: (r) => r.source ? filterChip(formatSourceLabel(r.source), 'info', 'source', r.source, r.source) : '-' },

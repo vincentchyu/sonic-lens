@@ -37,30 +37,31 @@ import (
 	UpdatedAt       time.Time `json:"updated_at"`
 }*/
 type Track struct {
-	ID              int64     `gorm:"column:id;type:bigint;primaryKey;autoIncrement" json:"id"`
-	Artist          string    `gorm:"column:artist;type:varchar(180);not null;uniqueIndex:uidx_t_aaastdntn" json:"artist"`
-	Album           string    `gorm:"column:album;type:varchar(180);not null;index:idx_track_album;uniqueIndex:uidx_t_aaastdntn" json:"album"`
-	AlbumSubtitle   string    `gorm:"column:album_subtitle;type:varchar(60);uniqueIndex:uidx_t_aaastdntn" json:"album_subtitle"`
-	Track           string    `gorm:"column:track;type:varchar(180);not null;index:idx_track_track;uniqueIndex:uidx_t_aaastdntn" json:"track"`
-	PlayCount       int       `gorm:"column:play_count;type:bigint;default:0;index:idx_track_play_count" json:"play_count"`
+	ID                int64     `gorm:"column:id;type:bigint;primaryKey;autoIncrement" json:"id"`
+	Artist            string    `gorm:"column:artist;type:varchar(180);not null;uniqueIndex:uidx_t_aaastdntn" json:"artist"`
+	Album             string    `gorm:"column:album;type:varchar(180);not null;index:idx_track_album;uniqueIndex:uidx_t_aaastdntn" json:"album"`
+	AlbumSubtitle     string    `gorm:"column:album_subtitle;type:varchar(60);uniqueIndex:uidx_t_aaastdntn" json:"album_subtitle"`
+	Track             string    `gorm:"column:track;type:varchar(180);not null;index:idx_track_track;uniqueIndex:uidx_t_aaastdntn" json:"track"`
+	PlayCount         int       `gorm:"column:play_count;type:bigint;default:0;index:idx_track_play_count" json:"play_count"`
 	IsAppleMusicFav   bool      `gorm:"column:is_apple_music_fav;type:tinyint(1);default:0" json:"is_apple_music_fav"`
 	IsLastFmFav       bool      `gorm:"column:is_last_fm_fav;type:tinyint(1);default:0" json:"is_last_fm_fav"`
 	IsListenBrainzFav bool      `gorm:"column:is_listenbrainz_fav;type:tinyint(1);default:0" json:"is_listenbrainz_fav"`
-	Version         int       `gorm:"column:version;type:bigint;default:1" json:"version"`
-	AlbumArtist     string    `gorm:"column:album_artist;type:varchar(255)" json:"album_artist"`
-	TrackNumber     int8      `gorm:"column:track_number;type:tinyint;uniqueIndex:uidx_t_aaastdntn" json:"track_number"`
-	DiscNumber      int8      `gorm:"column:disc_number;type:tinyint;default:1;uniqueIndex:uidx_t_aaastdntn" json:"disc_number"` // 碟号
-	Duration        int64     `gorm:"column:duration;type:bigint" json:"duration"`
-	Genre           string    `gorm:"column:genre;type:varchar(255);index:idx_track_genre" json:"genre"`
-	Composer        string    `gorm:"column:composer;type:varchar(255)" json:"composer"`
-	ReleaseDate     string    `gorm:"column:release_date;type:varchar(50)" json:"release_date"`
-	MusicBrainzID   string    `gorm:"column:music_brainz_id;type:varchar(255)" json:"music_brainz_id"`
-	Source          string    `gorm:"column:source;type:varchar(255);index:idx_track_source" json:"source"`
-	BundleID        string    `gorm:"column:bundle_id;type:varchar(255)" json:"bundle_id"`
-	UniqueID        string    `gorm:"column:unique_id;type:varchar(255);index:idx_track_unique_id" json:"unique_id"`
-	HasInsight      bool      `gorm:"-" json:"has_insight"`
-	CreatedAt       time.Time `gorm:"column:created_at;type:timestamp;default:CURRENT_TIMESTAMP;index:idx_track_created_at" json:"created_at"`
-	UpdatedAt       time.Time `gorm:"column:updated_at;type:timestamp;default:CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP;index:idx_track_updated_at" json:"updated_at"`
+	Version           int       `gorm:"column:version;type:bigint;default:1" json:"version"`
+	AlbumArtist       string    `gorm:"column:album_artist;type:varchar(255)" json:"album_artist"`
+	TrackNumber       int8      `gorm:"column:track_number;type:tinyint;uniqueIndex:uidx_t_aaastdntn" json:"track_number"`
+	DiscNumber        int8      `gorm:"column:disc_number;type:tinyint;default:1;uniqueIndex:uidx_t_aaastdntn" json:"disc_number"` // 碟号
+	Duration          int64     `gorm:"column:duration;type:bigint" json:"duration"`
+	Genre             string    `gorm:"column:genre;type:varchar(255);index:idx_track_genre" json:"genre"`
+	Composer          string    `gorm:"column:composer;type:varchar(255)" json:"composer"`
+	ReleaseDate       string    `gorm:"column:release_date;type:varchar(50)" json:"release_date"`
+	MusicBrainzID     string    `gorm:"column:music_brainz_id;type:varchar(255)" json:"music_brainz_id"`
+	Source            string    `gorm:"column:source;type:varchar(255);index:idx_track_source" json:"source"`
+	BundleID          string    `gorm:"column:bundle_id;type:varchar(255)" json:"bundle_id"`
+	UniqueID          string    `gorm:"column:unique_id;type:varchar(255);index:idx_track_unique_id" json:"unique_id"`
+	MergedIntoTrackID int64     `gorm:"column:merged_into_track_id;type:bigint;not null;default:0;index:idx_track_merged_into" json:"merged_into_track_id,omitempty"`
+	HasInsight        bool      `gorm:"-" json:"has_insight"`
+	CreatedAt         time.Time `gorm:"column:created_at;type:timestamp;default:CURRENT_TIMESTAMP;index:idx_track_created_at" json:"created_at"`
+	UpdatedAt         time.Time `gorm:"column:updated_at;type:timestamp;default:CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP;index:idx_track_updated_at" json:"updated_at"`
 }
 
 // TableName sets the table name for the Track model
@@ -283,6 +284,20 @@ func findTrackByIdentityWithOptions(
 		}
 		err := q.First(&record).Error
 		if err == nil {
+			authoritative, bindingErr := HasAuthoritativeTrackAlbumBindingTx(tx, record.ID)
+			if bindingErr != nil {
+				return nil, bindingErr
+			}
+			if authoritative {
+				return &record, nil
+			}
+			if boundTrack, boundErr := findAuthoritativeTrackByPositionTx(
+				tx, identity, options.durationSec,
+			); boundErr == nil {
+				return boundTrack, nil
+			} else if !errors.Is(boundErr, gorm.ErrRecordNotFound) {
+				return nil, boundErr
+			}
 			return &record, nil
 		}
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -290,7 +305,7 @@ func findTrackByIdentityWithOptions(
 		}
 
 		// 精确匹配失败，尝试进行位置优先的模糊对比 fallback
-		if fuzzyTrack, err := findTrackByFuzzyIdentityTx(tx, identity, options.durationSec); err == nil {
+		if fuzzyTrack, err := FindTrackByFuzzyIdentityTx(tx, identity, options.durationSec); err == nil {
 			return fuzzyTrack, nil
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, err
@@ -358,7 +373,65 @@ func findUniqueTrackByNormalizedTitleTx(tx *gorm.DB, identity TrackIdentity) (*T
 	return matched, nil
 }
 
+// findAuthoritativeTrackByPositionTx 通过深度同步专辑的唯一物理位置修正无绑定孤儿命中。
+func findAuthoritativeTrackByPositionTx(tx *gorm.DB, identity TrackIdentity, durationSec int64) (*Track, error) {
+	if identity.Artist == "" || identity.Album == "" || identity.TrackNumber <= 0 || identity.DiscNumber <= 0 || durationSec <= 0 {
+		return nil, gorm.ErrRecordNotFound
+	}
+
+	type candidate struct {
+		Track
+		AlbumName          string `gorm:"column:album_name"`
+		AlbumSubtitle      string `gorm:"column:album_subtitle_name"`
+		AlbumSyncStatus    int    `gorm:"column:album_sync_status"`
+		BindingTrackNumber int8   `gorm:"column:binding_track_number"`
+		BindingDiscNumber  int8   `gorm:"column:binding_disc_number"`
+	}
+	var candidates []candidate
+	err := tx.Table("track").
+		Select("track.*, album.name AS album_name, album.name_subtitle AS album_subtitle_name, album.sync_status AS album_sync_status, track_album.track_number AS binding_track_number, track_album.disc_number AS binding_disc_number").
+		Joins("JOIN track_album ON track_album.track_id = track.id").
+		Joins("JOIN album ON album.id = track_album.album_id").
+		Where(
+			"track.artist = ? AND track_album.track_number = ? AND track_album.disc_number = ? AND album.sync_status = ?",
+			identity.Artist, identity.TrackNumber, identity.DiscNumber, 3,
+		).
+		Find(&candidates).Error
+	if err != nil {
+		return nil, err
+	}
+
+	var matched *Track
+	for i := range candidates {
+		item := &candidates[i]
+		if common.NormalizeForIdentity(item.AlbumName) != common.NormalizeForIdentity(identity.Album) ||
+			common.NormalizeForIdentity(item.AlbumSubtitle) != common.NormalizeForIdentity(identity.AlbumSubtitle) {
+			continue
+		}
+		diff := item.Duration - durationSec
+		if diff < 0 {
+			diff = -diff
+		}
+		if item.Duration <= 0 || diff > 3 {
+			continue
+		}
+		if matched != nil {
+			return nil, gorm.ErrRecordNotFound
+		}
+		matched = &item.Track
+	}
+	if matched == nil {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return matched, nil
+}
+
 func findTrackByFuzzyIdentityTx(tx *gorm.DB, identity TrackIdentity, durationSec int64) (*Track, error) {
+	return FindTrackByFuzzyIdentityTx(tx, identity, durationSec)
+}
+
+// FindTrackByFuzzyIdentityTx 按曲库身份、物理位置和权威绑定安全匹配曲目，供播放解析与流水修复共用。
+func FindTrackByFuzzyIdentityTx(tx *gorm.DB, identity TrackIdentity, durationSec int64) (*Track, error) {
 	if identity.Artist == "" || identity.Album == "" || (identity.TrackNumber <= 0 && identity.DiscNumber <= 0) {
 		return nil, gorm.ErrRecordNotFound
 	}
@@ -520,12 +593,23 @@ func resolveTrackIdentityWithOptions(
 	}
 
 	if metadata.MusicBrainzID != "" {
-		var byMusicBrainzID Track
-		err := tx.Where(
+		mbQuery := tx.Where(
 			"music_brainz_id = ? AND artist = ? AND album = ? AND track = ?",
 			metadata.MusicBrainzID, artist, album, track,
-		).First(&byMusicBrainzID).Error
-		if err == nil {
+		)
+		if identity.TrackNumber > 0 {
+			mbQuery = mbQuery.Where("track_number = ?", identity.TrackNumber)
+		}
+		if identity.DiscNumber > 0 {
+			mbQuery = mbQuery.Where("disc_number = ?", identity.DiscNumber)
+		}
+		var mbCandidates []Track
+		err := mbQuery.Order("disc_number ASC, track_number ASC, id ASC").Limit(2).Find(&mbCandidates).Error
+		if err != nil {
+			return identity, nil, err
+		}
+		if len(mbCandidates) == 1 {
+			byMusicBrainzID := mbCandidates[0]
 			resolvedIdentity := mergeTrackIdentityWithMetadata(
 				TrackIdentity{
 					Artist:        byMusicBrainzID.Artist,
@@ -537,31 +621,6 @@ func resolveTrackIdentityWithOptions(
 				}, metadata,
 			)
 			return resolvedIdentity, &byMusicBrainzID, nil
-		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return identity, nil, err
-		}
-	}
-
-	if metadata.Duration > 0 {
-		byDuration, err := findUniqueTrackByDuration(
-			tx, artist, album, metadata.AlbumSubtitle, track, metadata.Duration,
-		)
-		if err == nil {
-			resolvedIdentity := mergeTrackIdentityWithMetadata(
-				TrackIdentity{
-					Artist:        byDuration.Artist,
-					Album:         byDuration.Album,
-					AlbumSubtitle: byDuration.AlbumSubtitle,
-					Track:         byDuration.Track,
-					TrackNumber:   byDuration.TrackNumber,
-					DiscNumber:    byDuration.DiscNumber,
-				}, metadata,
-			)
-			return resolvedIdentity, byDuration, nil
-		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return identity, nil, err
 		}
 	}
 
@@ -586,7 +645,31 @@ func resolveTrackIdentityWithOptions(
 		return identity, nil, err
 	}
 
-	if compilationTrack, compErr := findCompilationTrackByAlbumPositionTx(tx, identity, metadata.AlbumArtist); compErr == nil {
+	if metadata.Duration > 0 {
+		byDuration, err := findUniqueTrackByDuration(
+			tx, artist, album, metadata.AlbumSubtitle, track, metadata.Duration,
+		)
+		if err == nil {
+			resolvedIdentity := mergeTrackIdentityWithMetadata(
+				TrackIdentity{
+					Artist:        byDuration.Artist,
+					Album:         byDuration.Album,
+					AlbumSubtitle: byDuration.AlbumSubtitle,
+					Track:         byDuration.Track,
+					TrackNumber:   byDuration.TrackNumber,
+					DiscNumber:    byDuration.DiscNumber,
+				}, metadata,
+			)
+			return resolvedIdentity, byDuration, nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return identity, nil, err
+		}
+	}
+
+	if compilationTrack, compErr := findCompilationTrackByAlbumPositionTx(
+		tx, identity, metadata.AlbumArtist,
+	); compErr == nil {
 		resolvedIdentity := mergeTrackIdentityWithMetadata(
 			TrackIdentity{
 				Artist:        compilationTrack.Artist,
@@ -1300,7 +1383,7 @@ func GetTracks(ctx context.Context, limit, offset int, keyword string) ([]*Track
 	}
 
 	var records []*Track
-	db := GetDB().WithContext(ctx)
+	db := GetDB().WithContext(ctx).Model(&Track{}).Where("merged_into_track_id = 0")
 	if keyword != "" {
 		db = db.Where("MATCH(track, artist) AGAINST(? IN BOOLEAN MODE)", keyword)
 	}
@@ -1318,7 +1401,7 @@ func GetTrackCounts(ctx context.Context) (int64, error) {
 		return stat.TotalTracks, nil
 	}
 	var count int64
-	err = GetDB().WithContext(ctx).Model(&Track{}).Count(&count).Error
+	err = GetDB().WithContext(ctx).Model(&Track{}).Where("merged_into_track_id = 0").Count(&count).Error
 	if err != nil {
 		return 0, err
 	}
@@ -1522,7 +1605,9 @@ func normalizeCuratedTrackForStorage(track *Track) {
 	track.UniqueID = strings.TrimSpace(track.UniqueID)
 }
 
-func getOrCreateTrackByIdentityWithOptionsTx(tx *gorm.DB, candidate *Track, preserveOriginalScript bool) (*Track, error) {
+func getOrCreateTrackByIdentityWithOptionsTx(tx *gorm.DB, candidate *Track, preserveOriginalScript bool) (
+	*Track, error,
+) {
 	if candidate == nil {
 		return nil, errors.New("candidate track is nil")
 	}
@@ -2114,7 +2199,7 @@ func UpdateTrackWithTrackMetadata(track *Track, newTrack *TrackMetadata) {
 // GetTracksOrderedByAlbum retrieves tracks ordered by album name, disc number and track number
 func GetTracksOrderedByAlbum(ctx context.Context, limit, offset int, keyword string) ([]*Track, error) {
 	var tracks []*Track
-	db := GetDB().WithContext(ctx)
+	db := GetDB().WithContext(ctx).Model(&Track{}).Where("merged_into_track_id = 0")
 	if keyword != "" {
 		kw := "%" + keyword + "%"
 		db = db.Where("track LIKE ? OR artist LIKE ? OR album LIKE ?", kw, kw, kw)
@@ -2125,7 +2210,7 @@ func GetTracksOrderedByAlbum(ctx context.Context, limit, offset int, keyword str
 
 func GetTracksOrderedByAlbumCount(ctx context.Context, keyword string) (int64, error) {
 	var count int64
-	db := GetDB().WithContext(ctx).Model(&Track{})
+	db := GetDB().WithContext(ctx).Model(&Track{}).Where("merged_into_track_id = 0")
 	if keyword != "" {
 		kw := "%" + keyword + "%"
 		db = db.Where("track LIKE ? OR artist LIKE ? OR album LIKE ?", kw, kw, kw)
@@ -2179,7 +2264,9 @@ func ReconcileTrackPlayCountsTx(tx *gorm.DB, targetTrackIDs ...int64) error {
 	for _, s := range stats {
 		if s.TrackID > 0 {
 			if current, ok := currentPlayMap[s.TrackID]; ok && current != s.PlayCount {
-				if err := tx.Model(&Track{}).Where("id = ?", s.TrackID).Update("play_count", s.PlayCount).Error; err != nil {
+				if err := tx.Model(&Track{}).Where("id = ?", s.TrackID).Update(
+					"play_count", s.PlayCount,
+				).Error; err != nil {
 					return err
 				}
 			}
@@ -2191,7 +2278,11 @@ func ReconcileTrackPlayCountsTx(tx *gorm.DB, targetTrackIDs ...int64) error {
 	if len(targetTrackIDs) > 0 {
 		for _, tid := range targetTrackIDs {
 			if !processedIDs[tid] {
-				tx.Model(&Track{}).Where("id = ? AND play_count != 0", tid).Update("play_count", 0)
+				if err := tx.Model(&Track{}).Where("id = ? AND play_count != 0", tid).Update(
+					"play_count", 0,
+				).Error; err != nil {
+					return err
+				}
 			}
 		}
 	} else if len(processedIDs) > 0 {
@@ -2199,7 +2290,9 @@ func ReconcileTrackPlayCountsTx(tx *gorm.DB, targetTrackIDs ...int64) error {
 		for id := range processedIDs {
 			ids = append(ids, id)
 		}
-		if err := tx.Where("id NOT IN (?) AND play_count != 0", ids).Model(&Track{}).Update("play_count", 0).Error; err != nil {
+		if err := tx.Where("id NOT IN (?) AND play_count != 0", ids).Model(&Track{}).Update(
+			"play_count", 0,
+		).Error; err != nil {
 			return err
 		}
 	} else {
@@ -2213,7 +2306,9 @@ func ReconcileTrackPlayCountsTx(tx *gorm.DB, targetTrackIDs ...int64) error {
 
 // ReconcileTrackPlayCounts 对全量或指定曲目执行播放对账
 func ReconcileTrackPlayCounts(ctx context.Context, targetTrackIDs ...int64) error {
-	return InTx(ctx, func(tx *gorm.DB) error {
-		return ReconcileTrackPlayCountsTx(tx, targetTrackIDs...)
-	})
+	return InTx(
+		ctx, func(tx *gorm.DB) error {
+			return ReconcileTrackPlayCountsTx(tx, targetTrackIDs...)
+		},
+	)
 }

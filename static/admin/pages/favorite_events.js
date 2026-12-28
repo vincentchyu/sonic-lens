@@ -1,4 +1,5 @@
 import { api } from '../core/api.js';
+import { artistLinkHTML } from '../core/artist_nav.js';
 import { esc, fmtTime, resolutionStatusMeta, filterChip } from '../core/format.js';
 import { renderDataTable } from '../components/data_table.js';
 import { openEditDrawer } from '../components/edit_drawer.js';
@@ -22,9 +23,6 @@ export async function renderFavoriteEvents(root, ctx) {
             <div>
                 <h1 class="page-title">收藏意图事件 (track_favorite_event)</h1>
                 <p class="page-subtitle">Tier 1 只改不删 · 点击意图、来源或状态胶囊可直接筛选</p>
-            </div>
-            <div class="page-actions">
-                <button class="btn btn-primary" id="feApplyBtn">批量应用选中事件</button>
             </div>
         </div>
         <div class="filter-bar">
@@ -72,6 +70,16 @@ export async function renderFavoriteEvents(root, ctx) {
             resolution_status: state.resolution_status, provider_favorite: state.provider_favorite,
             limit: state.limit, offset: state.offset,
         });
+        // 与播放流水页对齐：批量操作按钮收口到分页栏，勾选计数实时回显。
+        const buildFooterActionsHtml = () => {
+            const selectedHint = state.selected.size > 0
+                ? `<span class="pagination-selected-hint">已选 <strong>${state.selected.size}</strong> 条</span>`
+                : '';
+            return `
+                ${selectedHint}
+                <button class="btn btn-sm btn-primary" data-footer-action="apply" title="将勾选的收藏意图事件回写至曲库 track 表">批量应用选中事件</button>
+            `;
+        };
         renderDataTable({
             container: root.querySelector('#feTableHost'),
             rows: res.items || [],
@@ -80,7 +88,11 @@ export async function renderFavoriteEvents(root, ctx) {
             offset: state.offset,
             selectable: true,
             selectedIds: state.selected,
-            onSelectionChange: () => {},
+            footerActionsHtml: buildFooterActionsHtml(),
+            onFooterAction: (act) => {
+                if (act === 'apply') applySelected();
+            },
+            onSelectionChange: () => { syncFooterSelectionHint(); },
             onPageChange: (next) => { state.offset = next; load(); },
             onChipFilter: (key, val) => {
                 if (key === 'source') state.source = val;
@@ -139,7 +151,7 @@ export async function renderFavoriteEvents(root, ctx) {
                 { key: 'id', label: 'ID', cls: 'cell-mono' },
                 { key: 'source', label: '来源', render: (r) => filterChip(r.source, 'info', 'source', r.source) },
                 { key: 'provider_favorite', label: '意图', render: (r) => filterChip(r.provider_favorite ? '收藏' : '取消收藏', r.provider_favorite ? 'accent' : '', 'provider_favorite', r.provider_favorite ? '1' : '0', r.provider_favorite ? 'provider_favorite=1：目标意图为收藏（点击筛选）' : 'provider_favorite=0：目标意图为取消收藏（点击筛选）') },
-                { key: 'track', label: '曲目 / 艺人', render: (r) => `<strong>${esc(r.track)}</strong><div class="form-hint">${esc(r.artist)} · ${esc(r.album)}</div>` },
+                { key: 'track', label: '曲目 / 艺人', render: (r) => `<strong>${esc(r.track)}</strong><div class="form-hint">${artistLinkHTML(r.artist, 0, { cls: 'form-hint' })} · ${esc(r.album)}</div>` },
                 { key: 'resolved_track_id', label: 'track_id', render: (r) => r.resolved_track_id > 0 ? `<a class="fk-link" href="#/tracks/${r.resolved_track_id}">#${r.resolved_track_id}</a>` : '<span class="chip warn" title="resolved_track_id=0：尚未匹配归因到曲目实体">0 · 未归因</span>' },
                 { key: 'applied', label: '状态', render: (r) => {
                     const rm = resolutionStatusMeta(r.resolution_status);
@@ -172,7 +184,24 @@ export async function renderFavoriteEvents(root, ctx) {
         state.applied = ''; state.resolution_status = ''; state.offset = 0;
         syncControlsFromState(); load();
     };
-    root.querySelector('#feApplyBtn').onclick = async () => {
+
+    const syncFooterSelectionHint = () => {
+        const actionsEl = root.querySelector('#feTableHost .pagination-bulk-actions');
+        if (!actionsEl) return;
+        let hint = actionsEl.querySelector('.pagination-selected-hint');
+        if (state.selected.size === 0) {
+            hint?.remove();
+            return;
+        }
+        if (!hint) {
+            hint = document.createElement('span');
+            hint.className = 'pagination-selected-hint';
+            actionsEl.prepend(hint);
+        }
+        hint.innerHTML = `已选 <strong>${state.selected.size}</strong> 条`;
+    };
+
+    const applySelected = async () => {
         const ids = Array.from(state.selected);
         if (!ids.length) { showToast('请先勾选事件', 'warn'); return; }
         await api.post('/api/admin/favorite-events/apply', { event_ids: ids });

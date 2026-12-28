@@ -1,14 +1,14 @@
-import { api } from '../core/api.js';
-import { navigate } from '../core/router.js';
-import { esc, fmtTime, prettyJSON, mediaURL, pendingWorkStatusMeta } from '../core/format.js';
-import { openJSONDrawer } from '../components/edit_drawer.js';
-import { openMBReleaseVisualDrawer } from '../components/mb_release_drawer.js';
-import { extractMBID, mountMBPreviewEditor } from '../components/mb_preview_editor.js';
-import { mountMBCandidatePicker } from '../components/mb_candidate_picker.js';
-import { showToast } from '../components/toast.js';
-import { withButtonBusy } from '../core/ui.js';
-import { mountRelationPicker } from '../components/relation_picker.js';
-import { RELEASE_TYPE_OPTIONS, renderSelectOptionsHTML } from '../core/enums.js';
+import {api} from '../core/api.js';
+import {navigate} from '../core/router.js';
+import {artistLinkHTML} from '../core/artist_nav.js';
+import {esc, fmtTime, mediaURL, pendingWorkStatusMeta, prettyJSON} from '../core/format.js';
+import {openMBReleaseVisualDrawer} from '../components/mb_release_drawer.js';
+import {mountMBPreviewEditor} from '../components/mb_preview_editor.js';
+import {mountMBCandidatePicker} from '../components/mb_candidate_picker.js';
+import {showToast} from '../components/toast.js';
+import {withButtonBusy} from '../core/ui.js';
+import {mountRelationPicker} from '../components/relation_picker.js';
+import {RELEASE_TYPE_OPTIONS, renderSelectOptionsHTML} from '../core/enums.js';
 
 export async function renderPendingAlbumDetail(root, ctx) {
     const workItemId = Number(ctx.id);
@@ -142,7 +142,7 @@ export async function renderPendingAlbumDetail(root, ctx) {
                             ${esc(wi.album || '-')}
                             ${wi.album_subtitle ? `<span class="chip accent">${esc(wi.album_subtitle)}</span>` : ''}
                         </h1>
-                        <div class="entity-subtitle">${esc(wi.album_artist || wi.artist || '-')} · 工单 #${wi.id} · 更新于 ${fmtTime(wi.updated_at)}</div>
+                        <div class="entity-subtitle">${artistLinkHTML(wi.album_artist || wi.artist, 0, { cls: '' })} · 工单 #${wi.id} · 更新于 ${fmtTime(wi.updated_at)}</div>
                         <div class="entity-pills">
                             <span class="chip ${st.cls}" title="${esc(st.desc)}">${esc(st.text)}</span>
                             ${wi.selected_mbid ? `<span class="code-inline">MBID: ${esc(wi.selected_mbid)}</span>` : '<span class="chip">未绑定 MBID</span>'}
@@ -244,10 +244,12 @@ export async function renderPendingAlbumDetail(root, ctx) {
                 <div>
                     <section class="panel">
                         <div class="panel-header"><h3 class="panel-title">上下文曲目摘要 (${tracks.length})</h3></div>
-                        <div class="table-wrap"><table class="data-table"><thead><tr><th>曲目</th><th>播放</th><th>点赞</th><th>来源</th></tr></thead><tbody>
-                            ${tracks.length === 0 ? '<tr><td colspan="4" class="empty-state">暂无上下文曲目</td></tr>' : tracks.map((t) => `
+                        <div class="table-wrap"><table class="data-table"><thead><tr><th>曲目</th><th>碟号</th><th>曲目号</th><th>播放</th><th>点赞</th><th>来源</th></tr></thead><tbody>
+                            ${tracks.length === 0 ? '<tr><td colspan="6" class="empty-state">暂无上下文曲目</td></tr>' : tracks.map((t) => `
                                 <tr>
                                     <td><strong>${esc(t.track)}</strong></td>
+                                    <td class="cell-mono">${t.disc_number || '-'}</td>
+                                    <td class="cell-mono">${t.track_number || '-'}</td>
                                     <td class="cell-mono">${t.play_record_count || 0}</td>
                                     <td class="cell-mono">${t.favorite_count || 0}</td>
                                     <td>${(t.sources || []).map((s) => `<span class="chip">${esc(s)}</span>`).join(' ')}</td>

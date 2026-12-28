@@ -56,5 +56,13 @@ enum UIAccessibilityID {
     static let albumNeoDBManageSheet = "album.neodb.manageSheet"
     static let albumNeoDBLoadingChip = "album.neodb.loadingChip"
     static let albumNeoDBUnmatchedChip = "album.neodb.unmatchedChip"
+    static let albumNeoDBListenedChip = "album.neodb.listenedChip"
     static let albumNeoDBCandidatePreviewLink = "album.neodb.candidate.previewLink"
+
+    static let artistDetailScrollView = "artist.detail.scrollView"
+    static let artistDetailHero = "artist.detail.hero"
+    static let artistDetailLink = "artist.detail.link"
+
+    static let artistsScrollView = "artists.scrollView"
+    static let artistsGrid = "artists.grid"
 }

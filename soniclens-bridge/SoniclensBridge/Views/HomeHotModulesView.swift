@@ -2474,6 +2474,8 @@ struct SonicJournalArtistStrip: View, Equatable {
         lhs.compact == rhs.compact
     }
 
+    @Environment(\.openArtistsTabAction) private var openArtistsTab
+
     private var activeItems: [HomeHotArtistPresentationItem] {
         switch mode {
         case .plays:
@@ -2536,10 +2538,32 @@ struct SonicJournalArtistStrip: View, Equatable {
                     Spacer()
 
                     if let totalArtistsCount, totalArtistsCount > 0 {
-                        Text("\(compactCount(totalArtistsCount)) 位档案艺人")
-                            .font(SonicTypography.metaLabel(compact: compact))
-                            .monospacedDigit()
-                            .foregroundStyle(SonicTheme.textSecondary)
+                        if let openArtistsTab {
+                            Button {
+                                openArtistsTab()
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Text("全部 \(compactCount(totalArtistsCount)) 位")
+                                        .font(SonicTypography.metaLabel(compact: compact))
+                                        .monospacedDigit()
+                                    Image(systemName: "arrow.right")
+                                        .font(.system(size: 10, weight: .semibold))
+                                }
+                                .foregroundStyle(SonicTheme.primary)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            #if os(macOS)
+                            .onHover { hovering in
+                                if hovering { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+                            }
+                            #endif
+                        } else {
+                            Text("\(compactCount(totalArtistsCount)) 位档案艺人")
+                                .font(SonicTypography.metaLabel(compact: compact))
+                                .monospacedDigit()
+                                .foregroundStyle(SonicTheme.textSecondary)
+                        }
                     }
                 }
 
@@ -2567,28 +2591,31 @@ struct SonicJournalArtistStrip: View, Equatable {
 
     private func artistTile(_ item: HomeHotArtistPresentationItem, width: CGFloat?) -> some View {
         let countSuffix = mode == .tracks ? "首" : "次"
-        return VStack(spacing: 8) {
-            ArtistAvatarView(
-                title: item.title,
-                artworkPath: item.artworkPath,
-                artworkBaseURL: artworkBaseURL,
-                accentKey: .amber,
-                size: compact ? 52 : 56,
-                monogramSize: compact ? 17 : 18
-            )
-            .equatable()
+        return ArtistNavigationTrigger(artistName: item.title) {
+            VStack(spacing: 8) {
+                ArtistAvatarView(
+                    title: item.title,
+                    artworkPath: item.artworkPath,
+                    artworkBaseURL: artworkBaseURL,
+                    accentKey: .amber,
+                    size: compact ? 52 : 56,
+                    monogramSize: compact ? 17 : 18
+                )
+                .equatable()
 
-            VStack(spacing: 2) {
-                Text(item.title)
-                    .font(SonicTypography.metaValue(compact: compact))
-                    .foregroundStyle(SonicTheme.textPrimary)
-                    .lineLimit(1)
-                Text("\(compactCount(item.count))\(countSuffix)")
-                    .font(SonicTypography.metaLabel(compact: compact))
-                    .monospacedDigit()
-                    .foregroundStyle(SonicTheme.textSecondary)
+                VStack(spacing: 2) {
+                    Text(item.title)
+                        .font(SonicTypography.metaValue(compact: compact))
+                        .foregroundStyle(SonicTheme.textPrimary)
+                        .lineLimit(1)
+                    Text("\(compactCount(item.count))\(countSuffix)")
+                        .font(SonicTypography.metaLabel(compact: compact))
+                        .monospacedDigit()
+                        .foregroundStyle(SonicTheme.textSecondary)
+                }
+                .frame(width: width)
             }
-            .frame(width: width)
+            .contentShape(Rectangle())
         }
     }
 }

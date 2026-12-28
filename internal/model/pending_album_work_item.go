@@ -82,6 +82,8 @@ type PendingAlbumGroup struct {
 // PendingAlbumContextTrack 描述同一待归因专辑下的上下文曲目摘要。
 type PendingAlbumContextTrack struct {
 	Track            string   `json:"track"`
+	DiscNumber       int8     `json:"disc_number"`
+	TrackNumber      int8     `json:"track_number"`
 	PlayRecordCount  int      `json:"play_record_count"`
 	FavoriteCount    int      `json:"favorite_count"`
 	Sources          []string `json:"sources"`
@@ -129,9 +131,11 @@ func matchesPendingAlbumGroupKeyword(group *PendingAlbumGroup, normalizedKeyword
 			return true
 		}
 	}
-	return slices.ContainsFunc(group.TrackNames, func(title string) bool {
-		return strings.Contains(normalizePendingAlbumSearchText(title), normalizedKeyword)
-	})
+	return slices.ContainsFunc(
+		group.TrackNames, func(title string) bool {
+			return strings.Contains(normalizePendingAlbumSearchText(title), normalizedKeyword)
+		},
+	)
 }
 
 func comparePendingAlbumTimeDesc(a, b time.Time) int {
@@ -340,7 +344,9 @@ func GetPendingAlbumGroupsPageWithOptions(
 	}
 
 	for _, record := range playRecords {
-		effectiveAlbumArtist := resolveEffectiveAlbumArtist(record.Artist, record.AlbumArtist, record.Album, record.AlbumSubtitle)
+		effectiveAlbumArtist := resolveEffectiveAlbumArtist(
+			record.Artist, record.AlbumArtist, record.Album, record.AlbumSubtitle,
+		)
 		key := normalizePendingAlbumIdentity(record.Artist, effectiveAlbumArtist, record.Album, record.AlbumSubtitle)
 		group := getGroup(key, record.Artist, effectiveAlbumArtist, record.Album, record.AlbumSubtitle)
 		if _, exists := playRecordIDSets[key][record.ID]; !exists {
@@ -364,7 +370,9 @@ func GetPendingAlbumGroupsPageWithOptions(
 	}
 
 	for _, event := range favoriteEvents {
-		effectiveAlbumArtist := resolveEffectiveAlbumArtist(event.Artist, event.AlbumArtist, event.Album, event.AlbumSubtitle)
+		effectiveAlbumArtist := resolveEffectiveAlbumArtist(
+			event.Artist, event.AlbumArtist, event.Album, event.AlbumSubtitle,
+		)
 		key := normalizePendingAlbumIdentity(event.Artist, effectiveAlbumArtist, event.Album, event.AlbumSubtitle)
 		group := getGroup(key, event.Artist, effectiveAlbumArtist, event.Album, event.AlbumSubtitle)
 		if _, exists := favoriteEventIDSets[key][event.ID]; !exists {
@@ -465,7 +473,9 @@ func GetPendingAlbumGroupsPageWithOptions(
 }
 
 // GetPendingAlbumGroupsWithOptions 按指定过滤与分页选项获取待归因专辑分组列表。
-func GetPendingAlbumGroupsWithOptions(ctx context.Context, opts PendingAlbumGroupQueryOptions) ([]*PendingAlbumGroup, error) {
+func GetPendingAlbumGroupsWithOptions(ctx context.Context, opts PendingAlbumGroupQueryOptions) (
+	[]*PendingAlbumGroup, error,
+) {
 	groups, _, err := GetPendingAlbumGroupsPageWithOptions(ctx, opts)
 	return groups, err
 }
@@ -476,7 +486,9 @@ func GetPendingAlbumGroups(ctx context.Context, limit int) ([]*PendingAlbumGroup
 }
 
 // ListPendingAlbumWorkItems 返回分页的工作项列表。
-func ListPendingAlbumWorkItems(ctx context.Context, limit, offset int, keyword string, statusGroup string) ([]*PendingAlbumWorkItem, int64, error) {
+func ListPendingAlbumWorkItems(
+	ctx context.Context, limit, offset int, keyword string, statusGroup string,
+) ([]*PendingAlbumWorkItem, int64, error) {
 	db := GetDB().WithContext(ctx).Model(&PendingAlbumWorkItem{})
 	if keyword != "" {
 		key := "%" + keyword + "%"
@@ -544,7 +556,9 @@ func GetPendingAlbumWorkItemByID(ctx context.Context, id int64) (*PendingAlbumWo
 	}
 	if item.ResolvedAlbumID > 0 && item.Status != PendingAlbumWorkItemStatusCompleted {
 		item.Status = PendingAlbumWorkItemStatusCompleted
-		_ = GetDB().WithContext(ctx).Model(&PendingAlbumWorkItem{}).Where("id = ?", item.ID).Update("status", PendingAlbumWorkItemStatusCompleted).Error
+		_ = GetDB().WithContext(ctx).Model(&PendingAlbumWorkItem{}).Where("id = ?", item.ID).Update(
+			"status", PendingAlbumWorkItemStatusCompleted,
+		).Error
 	}
 	return &item, nil
 }
@@ -576,7 +590,9 @@ func UpdatePendingAlbumWorkItemSelection(ctx context.Context, workItemID, releas
 }
 
 // SavePendingAlbumWorkItemStagingDraft 保存工作项的预审草稿并推进到 staged 状态。
-func SavePendingAlbumWorkItemStagingDraft(ctx context.Context, workItemID, releaseMBID int64, mbid, draftJSON string) error {
+func SavePendingAlbumWorkItemStagingDraft(
+	ctx context.Context, workItemID, releaseMBID int64, mbid, draftJSON string,
+) error {
 	var item PendingAlbumWorkItem
 	if err := GetDB().WithContext(ctx).First(&item, workItemID).Error; err != nil {
 		return err
@@ -729,7 +745,9 @@ func GetPendingAlbumWorkItemDetail(ctx context.Context, workItemID int64) (*Pend
 			}
 			contextStale = len(playRecordIDs) > 0 || len(favoriteEventIDs) > 0
 		} else {
-			contextStale = !sameInt64SliceSet(playRecordIDs, liveGroup.PlayRecordIDs) || !sameInt64SliceSet(favoriteEventIDs, liveGroup.FavoriteEventIDs)
+			contextStale = !sameInt64SliceSet(
+				playRecordIDs, liveGroup.PlayRecordIDs,
+			) || !sameInt64SliceSet(favoriteEventIDs, liveGroup.FavoriteEventIDs)
 		}
 	}
 
@@ -742,6 +760,12 @@ func GetPendingAlbumWorkItemDetail(ctx context.Context, workItemID int64) (*Pend
 			trackMap[key] = entry
 		}
 		entry.PlayRecordCount++
+		if entry.DiscNumber <= 0 && record.DiscNumber > 0 {
+			entry.DiscNumber = record.DiscNumber
+		}
+		if entry.TrackNumber <= 0 && record.TrackNumber > 0 {
+			entry.TrackNumber = record.TrackNumber
+		}
 		entry.PlayRecordIDs = append(entry.PlayRecordIDs, record.ID)
 		if record.Source != "" && !slices.Contains(entry.Sources, record.Source) {
 			entry.Sources = append(entry.Sources, record.Source)
@@ -755,6 +779,12 @@ func GetPendingAlbumWorkItemDetail(ctx context.Context, workItemID int64) (*Pend
 			trackMap[key] = entry
 		}
 		entry.FavoriteCount++
+		if entry.DiscNumber <= 0 && event.DiscNumber > 0 {
+			entry.DiscNumber = event.DiscNumber
+		}
+		if entry.TrackNumber <= 0 && event.TrackNumber > 0 {
+			entry.TrackNumber = event.TrackNumber
+		}
 		entry.FavoriteEventIDs = append(entry.FavoriteEventIDs, event.ID)
 		if event.Source != "" && !slices.Contains(entry.Sources, event.Source) {
 			entry.Sources = append(entry.Sources, event.Source)
@@ -816,7 +846,9 @@ func RefreshPendingAlbumWorkItemContext(ctx context.Context, workItemID int64) (
 		"favorite_event_ids_json": encodeInt64Slice(liveGroup.FavoriteEventIDs),
 		"last_error":              "",
 	}
-	if err := GetDB().WithContext(ctx).Model(&PendingAlbumWorkItem{}).Where("id = ?", workItemID).Updates(fields).Error; err != nil {
+	if err := GetDB().WithContext(ctx).Model(&PendingAlbumWorkItem{}).Where(
+		"id = ?", workItemID,
+	).Updates(fields).Error; err != nil {
 		return nil, err
 	}
 	return GetPendingAlbumWorkItemByID(ctx, workItemID)

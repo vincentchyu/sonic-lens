@@ -24,21 +24,21 @@ type AlbumIndexRow struct {
 
 // TrackIndexRow 表示曲目列表页使用的轻量索引行
 type TrackIndexRow struct {
-	ID              int64     `json:"id"`
-	Artist          string    `json:"artist"`
-	Album           string    `json:"album"`
-	AlbumSubtitle   string    `json:"album_subtitle"`
-	Track           string    `json:"track"`
-	PlayCount       int       `json:"play_count"`
-	TrackNumber     int8      `json:"track_number"`
-	DiscNumber      int8      `json:"disc_number"`
-	Duration        int64     `json:"duration"`
+	ID                int64     `json:"id"`
+	Artist            string    `json:"artist"`
+	Album             string    `json:"album"`
+	AlbumSubtitle     string    `json:"album_subtitle"`
+	Track             string    `json:"track"`
+	PlayCount         int       `json:"play_count"`
+	TrackNumber       int8      `json:"track_number"`
+	DiscNumber        int8      `json:"disc_number"`
+	Duration          int64     `json:"duration"`
 	IsAppleMusicFav   bool      `json:"is_apple_music_fav"`
 	IsLastFmFav       bool      `json:"is_last_fm_fav"`
 	IsListenBrainzFav bool      `json:"is_listenbrainz_fav"`
-	HasInsight      bool      `json:"has_insight"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	HasInsight        bool      `json:"has_insight"`
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
 }
 
 // LibrarySyncDelta 表示资料库索引同步增量
@@ -203,6 +203,7 @@ t.created_at, t.updated_at`,
 	if !since.IsZero() {
 		query = query.Where("t.updated_at >= ?", since)
 	}
+	query = query.Where("t.merged_into_track_id = 0")
 
 	err := query.Order("t.id ASC").Scan(&rows).Error
 	if err != nil {
@@ -228,7 +229,7 @@ func GetTrackIndexRowsByIDs(ctx context.Context, ids []int64) ([]*TrackIndexRow,
 t.is_apple_music_fav, t.is_last_fm_fav, t.is_listenbrainz_fav,
 t.created_at, t.updated_at`,
 		).
-		Where("t.id IN ?", ids).
+		Where("t.id IN ? AND t.merged_into_track_id = 0", ids).
 		Order("t.id ASC").
 		Scan(&rows).Error
 	if err != nil {

@@ -698,3 +698,77 @@ func signParams(params map[string]string, secret string) string {
 	sum := md5.Sum([]byte(builder.String()))
 	return hex.EncodeToString(sum[:])
 }
+
+// ArtistImage 描述 artist.getInfo 返回的单张艺术家图片（含 Last.fm 尺寸标签）。
+type ArtistImage struct {
+	Size string `xml:"size,attr"`
+	URL  string `xml:",chardata"`
+}
+
+// ArtistGetInfoResult 表示 artist.getInfo 接口的结构化 XML 解析结果。
+// Last.fm 的 artist.image 会返回 extralarge/mega/large/medium/small 多个尺寸，空 URL 表示该尺寸无图。
+type ArtistGetInfoResult struct {
+	XMLName xml.Name      `xml:"artist"`
+	Name    string        `xml:"name"`
+	Mbid    string        `xml:"mbid"`
+	URL     string        `xml:"url"`
+	Images  []ArtistImage `xml:"image"`
+}
+
+// ArtistSearchItem 表示 artist.search 返回的单个艺术家候选。
+type ArtistSearchItem struct {
+	Name          string `xml:"name"`
+	Mbid          string `xml:"mbid"`
+	URL           string `xml:"url"`
+	Match         string `xml:"match"`
+}
+
+// ArtistSearchResult 表示 artist.search 接口的结构化 XML 解析结果（按匹配度排序）。
+// Last.fm 真实响应格式为 <results><opensearch:totalResults>...</opensearch:totalResults><artistmatches><artist>...</artist></artistmatches></results>。
+type ArtistSearchResult struct {
+	XMLName      xml.Name           `xml:"results"`
+	TotalResults int                `xml:"totalResults"`
+	Artists      []ArtistSearchItem `xml:"artistmatches>artist"`
+}
+
+// ArtistGetInfo 调用 artist.getInfo 拉取艺术家资料与多尺寸头像列表。
+// mbid 与 artist 至少提供一个；mbid 优先，可避免同名艺人错配。
+func (c *Client) ArtistGetInfo(ctx context.Context, mbid, artist string) (*ArtistGetInfoResult, error) {
+	params := make(map[string]string, 2)
+	if mbid = strings.TrimSpace(mbid); mbid != "" {
+		params["mbid"] = mbid
+	}
+	if artist = strings.TrimSpace(artist); artist != "" && params["mbid"] == "" {
+		params["artist"] = artist
+	}
+	if len(params) == 0 {
+		return nil, fmt.Errorf("artist.getInfo requires mbid or artist")
+	}
+	var res ArtistGetInfoResult
+	if err := c.doRequest(ctx, http.MethodGet, "artist.getInfo", params, requestOptions{
+		timeout:   lastfmReadTimeout,
+		retryable: true,
+	}, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}
+
+// ArtistSearch 调用 artist.search 按名字检索艺术家，返回按匹配度排序的候选列表。
+func (c *Client) ArtistSearch(ctx context.Context, artist string) (*ArtistSearchResult, error) {
+	artist = strings.TrimSpace(artist)
+	if artist == "" {
+		return nil, fmt.Errorf("artist.search requires artist name")
+	}
+	var res ArtistSearchResult
+	if err := c.doRequest(ctx, http.MethodGet, "artist.search", map[string]string{
+		"artist": artist,
+		"limit":  "10",
+	}, requestOptions{
+		timeout:   lastfmReadTimeout,
+		retryable: true,
+	}, &res); err != nil {
+		return nil, err
+	}
+	return &res, nil
+}

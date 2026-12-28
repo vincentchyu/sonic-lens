@@ -1,4 +1,5 @@
 import { api } from '../core/api.js';
+import { artistLinkHTML } from '../core/artist_nav.js';
 import { esc, fmtTime, jobStatusMeta, filterChip } from '../core/format.js';
 import { renderDataTable } from '../components/data_table.js';
 import { openInsightViewer } from '../components/insight_viewer.js';
@@ -93,6 +94,9 @@ export async function renderInsightJobs(root, ctx) {
 
         const host = root.querySelector('#ijContentHost');
         if (state.tab === 'monitor') {
+            // 监控页不走 renderDataTable，需清掉列表页遗留的置底弹性标记，恢复自然文档流。
+            host.classList.remove('table-host-fill');
+            root.querySelector('.console-content')?.classList.remove('console-content-fill');
             const active = allJobs.filter((j) => j.status === 'queued' || j.status === 'running');
             const needAction = allJobs.filter((j) => j.status === 'failed' || j.status === 'canceled');
             const recentDone = allJobs.filter((j) => j.status === 'completed').slice(0, 8);
@@ -108,7 +112,7 @@ export async function renderInsightJobs(root, ctx) {
                                 <span class="chip ${jm.cls}">${esc(jm.text)} ${j.progress || 0}%</span>
                             </div>
                             <div class="cand-meta">
-                                <span>${esc(j.artist || '')}</span>
+                                <span>${artistLinkHTML(j.artist, 0, { cls: '' })}</span>
                                 <span>${esc(j.analysis_target_type)}</span>
                                 <span>${esc(j.provider_display_name || j.provider)} / ${esc(j.model_display_name || j.model)}</span>
                             </div>
@@ -187,7 +191,7 @@ export async function renderInsightJobs(root, ctx) {
             },
             columns: [
                 { key: 'id', label: 'Job ID', cls: 'cell-mono', render: (r) => `<a class="fk-link" href="#/insight-jobs/${encodeURIComponent(r.id)}">${esc(String(r.id).slice(0, 10))}…</a>` },
-                { key: 'target', label: '任务对象（点击查看详情）', render: (r) => `<a class="entity-link" href="#/insight-jobs/${encodeURIComponent(r.id)}">${esc(r.track || r.album)}</a><div class="form-hint">${esc(r.artist)} · ${esc(r.analysis_target_type)}</div>` },
+                { key: 'target', label: '任务对象（点击查看详情）', render: (r) => `<a class="entity-link" href="#/insight-jobs/${encodeURIComponent(r.id)}">${esc(r.track || r.album)}</a><div class="form-hint">${artistLinkHTML(r.artist, 0, { cls: 'form-hint' })} · ${esc(r.analysis_target_type)}</div>` },
                 { key: 'model', label: '平台/模型', render: (r) => `${esc(r.provider_display_name || r.provider)} / ${esc(r.model_display_name || r.model)}` },
                 { key: 'status', label: '状态/进度', render: (r) => {
                     const jm = jobStatusMeta(r.status);

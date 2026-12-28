@@ -61,7 +61,8 @@ func setupAdminTestSchema(t *testing.T) func() {
 			bundle_id TEXT DEFAULT '',
 			unique_id TEXT DEFAULT '',
 			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+			merged_into_track_id INTEGER NOT NULL DEFAULT 0
 		);
 		CREATE TABLE track_album (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -212,6 +213,7 @@ func setupAdminTestSchema(t *testing.T) func() {
 			track_list TEXT DEFAULT '',
 			raw_json TEXT DEFAULT '',
 			fetched_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+			listened_marked_at DATETIME DEFAULT NULL,
 			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 		);
@@ -341,8 +343,15 @@ func TestMergeTracksNoPhysicalDelete(t *testing.T) {
 	require.NoError(t, GetDB().First(&srcAfter, src.ID).Error) // 源曲目必须仍然存在
 	require.NoError(t, GetDB().First(&dstAfter, dst.ID).Error)
 	assert.Equal(t, 0, srcAfter.PlayCount)
+	assert.Equal(t, dst.ID, srcAfter.MergedIntoTrackID)
 	assert.Equal(t, 7, dstAfter.PlayCount)
 	assert.True(t, dstAfter.IsAppleMusicFav)
+
+	visibleTracks, total, err := AdminListTracks(ctx, AdminTrackFilter{Limit: 20})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), total)
+	require.Len(t, visibleTracks, 1)
+	require.Equal(t, dst.ID, visibleTracks[0].ID)
 }
 
 func TestAdminListTrackAlbumsScansMBRecordingID(t *testing.T) {
@@ -369,7 +378,6 @@ func TestAdminListTrackAlbumsScansMBRecordingID(t *testing.T) {
 	require.Len(t, rows, 1)
 	assert.Equal(t, "50344f3c-a004-44ed-9691-0be6a884eabb", rows[0].MusicBrainzRecordingID)
 }
-
 
 func TestTerminalStateGuards(t *testing.T) {
 	cleanup := setupAdminTestSchema(t)

@@ -299,6 +299,34 @@ a:hover { text-decoration: underline; }
     padding: 18px 22px 48px;
 }
 
+/* 置底分页布局：由 data_table.js 在 stickyFooter 模式下给 .console-content 加此类，
+   容器收口为纵向 flex，表格宿主独占剩余高度，数据区内部滚动、分页栏贴容器底边。 */
+.console-content.console-content-fill {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    /* 置底模式下收掉底部内边距，让分页栏真正贴住容器底边，不再悬空 48px。 */
+    padding-bottom: 0;
+}
+/* 除表格宿主外的直接子元素（标题/筛选栏等）不参与伸缩；
+   宿主必须保留可收缩能力，否则头部较高时分页栏会被挤出可视区。 */
+.console-content.console-content-fill > :not(.table-host-fill) {
+    flex-shrink: 0;
+}
+.table-host-fill {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+}
+.table-host-fill > .table-wrap-scroll {
+    flex: 1 1 auto;
+    min-height: 120px;
+}
+.table-host-fill > .pagination-bar-sticky {
+    flex-shrink: 0;
+}
+
 /* Controls & Buttons */
 .btn, .icon-btn {
     display: inline-flex;
@@ -466,6 +494,10 @@ a:hover { text-decoration: underline; }
     border-radius: 8px;
     overflow: auto;
 }
+/* 独立滚动模式：max-height 由 data_table.js 动态计算（到批量操作栏顶部为止），超出部分内部滚动 */
+.table-wrap.table-wrap-scroll {
+    overflow-y: auto;
+}
 table.data-table {
     width: 100%;
     border-collapse: collapse;
@@ -523,17 +555,86 @@ table.data-table tbody tr:last-child td { border-bottom: none; }
 .chip.danger { background: var(--danger-soft); color: var(--danger); }
 .chip.info { background: var(--info-soft); color: var(--info); }
 .chip.accent { background: var(--accent-soft); color: var(--accent); }
+a.chip.ext-link:hover { filter: brightness(1.1); text-decoration: none; }
+
+/* NeoDB 评分高亮：沿用全站「暖琥珀金」强调色体系，与 chip accent 同源 */
+.rating-highlight {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 8px;
+    border-radius: 4px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-family: var(--mono);
+    font-weight: 700;
+    letter-spacing: -0.02em;
+}
 
 /* Pagination */
 .pagination-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px 16px;
     padding: 10px 4px;
     font-size: 12px;
     color: var(--text-muted);
 }
+
+.pagination-bar-sticky {
+    padding: 10px 12px;
+    margin-top: 8px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+}
+
+.pagination-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+
+.pagination-select-all {
+    color: var(--text-main);
+    font-weight: 500;
+    user-select: none;
+}
+
+.pagination-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-left: auto;
+}
+
+.pagination-bulk-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+/* 批处理工具区与分页器分区：细线分隔，避免整条工具栏挤在一起失去层次 */
+.pagination-bulk-actions:not(:empty) {
+    padding-right: 12px;
+    border-right: 1px solid var(--border);
+}
+
+.pagination-selected-hint {
+    font-size: 12px;
+    color: var(--accent);
+    white-space: nowrap;
+}
 .pagination-controls { display: flex; align-items: center; gap: 8px; }
+
+.pagination-ellipsis {
+    color: var(--text-muted);
+    padding: 0 2px;
+    user-select: none;
+}
 
 /* Drawer */
 .drawer-backdrop {
@@ -998,8 +1099,25 @@ table.data-table tbody tr:last-child td { border-bottom: none; }
 .cell-num { white-space: nowrap; font-family: var(--mono); text-align: right; }
 .cell-links { white-space: nowrap; }
 .cell-links .fk-link + .fk-link { margin-left: 4px; }
-table.data-table td.cell-main { min-width: 180px; max-width: 280px; }
-table.data-table td.cell-sub { min-width: 140px; max-width: 240px; }
+/* 长文本主列固定宽度阈值：超长一律单行省略，仅靠加高（行内 hint/多行 chip）承载，禁止横向挤压其他列 */
+table.data-table td.cell-main { width: 280px; max-width: 280px; overflow: hidden; }
+table.data-table td.cell-sub { width: 240px; max-width: 240px; overflow: hidden; }
+/* 主列内的长文本统一单行省略：曲名/专辑名等 entity-link 与 entity-wrap 包裹层收口，完整内容走 title 悬浮提示 */
+table.data-table td.cell-main > a.entity-link,
+table.data-table td.cell-main > .entity-wrap,
+table.data-table td.cell-sub > .entity-wrap {
+    display: block;
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+table.data-table td.cell-main .entity-wrap .entity-ellipsis,
+table.data-table td.cell-sub .entity-wrap .entity-ellipsis {
+    overflow: inherit;
+    text-overflow: inherit;
+    white-space: inherit;
+}
 
 /* --- 关联表搜索选择器 & 组合框 --- */
 .picker-slot {

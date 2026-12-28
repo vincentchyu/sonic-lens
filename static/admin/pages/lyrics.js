@@ -1,4 +1,5 @@
 import { api } from '../core/api.js';
+import { artistLinkHTML } from '../core/artist_nav.js';
 import { esc, fmtTime, filterChip } from '../core/format.js';
 import { renderDataTable } from '../components/data_table.js';
 import { openEditDrawer } from '../components/edit_drawer.js';
@@ -98,7 +99,7 @@ export async function renderLyrics(root, ctx) {
             },
             columns: [
                 { key: 'id', label: 'ID', cls: 'cell-mono' },
-                { key: 'track', label: '曲目 / 艺人', render: (r) => `<strong>${esc(r.track)}</strong><div class="form-hint">${esc(r.artist)} · ${esc(r.album)}</div>` },
+                { key: 'track', label: '曲目 / 艺人', render: (r) => `<strong>${esc(r.track)}</strong><div class="form-hint">${artistLinkHTML(r.artist, 0, { cls: 'form-hint' })} · ${esc(r.album)}</div>` },
                 { key: 'track_id', label: 'track_id', render: (r) => r.track_id > 0 ? `<a class="fk-link" href="#/tracks/${r.track_id}">#${r.track_id}</a>` : '<span class="chip warn">0</span>' },
                 { key: 'lyrics_source', label: '来源', render: (r) => r.lyrics_source ? filterChip(r.lyrics_source, '', 'source', r.lyrics_source) : '-' },
                 { key: 'synced', label: '格式', render: (r) => filterChip(r.synced ? 'LRC 同步' : '纯文本', r.synced ? 'ok' : '', 'synced', r.synced ? '1' : '0') },

@@ -46,6 +46,14 @@ func NewService(deps Dependencies) *Service {
 	return &Service{deps: deps}
 }
 
+// ArtistProfileService 暴露艺术家资料子域服务，供 API 层直接编排 Last.fm 头像补齐等跨子域操作。
+func (s *Service) ArtistProfileService() artistprofilelogic.Service {
+	if s == nil {
+		return nil
+	}
+	return s.deps.ArtistProfileService
+}
+
 func (s *Service) clearOverviewCache() {
 	if s == nil {
 		return

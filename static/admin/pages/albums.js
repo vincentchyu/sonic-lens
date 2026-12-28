@@ -1,13 +1,12 @@
-import { api } from '../core/api.js';
-import { esc, fmtTime, albumSyncStatusMeta, releaseTypeMeta, filterChip } from '../core/format.js';
-import { renderDataTable } from '../components/data_table.js';
-import { openEditDrawer } from '../components/edit_drawer.js';
-import { openMergeModal } from '../components/merge_modal.js';
-import { showToast } from '../components/toast.js';
-import {
-    RELEASE_TYPE_OPTIONS,
-    ALBUM_SYNC_STATUS_OPTIONS,
-} from '../core/enums.js';
+import {api} from '../core/api.js';
+import {albumSyncStatusMeta, esc, filterChip, fmtTime, releaseTypeMeta} from '../core/format.js';
+import {saveAlbumNavSnapshot} from '../core/album_nav.js';
+import {artistLinkHTML} from '../core/artist_nav.js';
+import {renderDataTable} from '../components/data_table.js';
+import {openEditDrawer} from '../components/edit_drawer.js';
+import {openMergeModal} from '../components/merge_modal.js';
+import {showToast} from '../components/toast.js';
+import {ALBUM_SYNC_STATUS_OPTIONS, RELEASE_TYPE_OPTIONS,} from '../core/enums.js';
 
 export async function renderAlbums(root, ctx) {
     const state = {
@@ -17,6 +16,7 @@ export async function renderAlbums(root, ctx) {
         missing_cover: ctx.params.missing_cover === '1',
         missing_genre: ctx.params.missing_genre === '1',
         sync_status: ctx.params.sync_status ?? '',
+        neodb: ['bound', 'unbound', 'marked', 'unmarked'].includes(ctx.params.neodb) ? ctx.params.neodb : '',
         sort_by: 'play_count',
         sort_order: 'desc',
         limit: 50,
@@ -26,7 +26,7 @@ export async function renderAlbums(root, ctx) {
     const albumFields = [
         { name: 'name', label: '专辑名 (name)' },
         { name: 'name_subtitle', label: '版本说明 (name_subtitle)' },
-        { name: 'artist', label: '艺术家 (artist)' },
+        {name: 'artist', label: '艺术家 (artist)', type: 'artist'},
         { name: 'release_type', label: '发行格式 (release_type)', type: 'select', options: RELEASE_TYPE_OPTIONS },
         { name: 'release_date', label: '发行日期' },
         { name: 'original_release_date', label: '原始发行日期' },
@@ -79,6 +79,13 @@ export async function renderAlbums(root, ctx) {
             </select>
             <label class="checkbox-inline"><input type="checkbox" id="alMissCover" ${state.missing_cover ? 'checked' : ''} /> 缺封面</label>
             <label class="checkbox-inline"><input type="checkbox" id="alMissGenre" ${state.missing_genre ? 'checked' : ''} /> 缺流派</label>
+            <select class="select" id="alNeoDB" title="按 NeoDB 绑定/已标记状态筛选">
+                <option value="">NeoDB · 全部</option>
+                <option value="bound" ${state.neodb === 'bound' ? 'selected' : ''}>已绑定 NeoDB</option>
+                <option value="unbound" ${state.neodb === 'unbound' ? 'selected' : ''}>未绑定 NeoDB</option>
+                <option value="marked" ${state.neodb === 'marked' ? 'selected' : ''}>已标记已听</option>
+                <option value="unmarked" ${state.neodb === 'unmarked' ? 'selected' : ''}>已绑定未听</option>
+            </select>
             <button class="btn btn-primary" id="alSearchBtn">查询</button>
             <button class="btn" id="alResetBtn">重置</button>
         </div>
@@ -90,6 +97,7 @@ export async function renderAlbums(root, ctx) {
         root.querySelector('#alReleaseType').value = state.release_type;
         root.querySelector('#alGenre').value = state.genre;
         root.querySelector('#alSync').value = state.sync_status;
+        root.querySelector('#alNeoDB').value = state.neodb;
         root.querySelector('#alSort').value = state.sort_by;
         root.querySelector('#alMissCover').checked = state.missing_cover;
         root.querySelector('#alMissGenre').checked = state.missing_genre;
@@ -101,6 +109,7 @@ export async function renderAlbums(root, ctx) {
             release_type: state.release_type,
             genre: state.genre,
             sync_status: state.sync_status,
+            neodb: state.neodb,
             missing_cover: state.missing_cover ? '1' : '',
             missing_genre: state.missing_genre ? '1' : '',
             sort_by: state.sort_by,
@@ -108,6 +117,21 @@ export async function renderAlbums(root, ctx) {
             limit: state.limit,
             offset: state.offset,
         });
+        // 写入当前视图顺序快照，供详情页「下一张专辑」按当前排序/筛选顺序切换（跨分页需重新进入）。
+        saveAlbumNavSnapshot(
+            (res.items || []).map((r) => r.id),
+            state.sort_by,
+            state.sort_order,
+            {
+                keyword: state.keyword,
+                release_type: state.release_type,
+                genre: state.genre,
+                sync_status: state.sync_status,
+                neodb: state.neodb,
+                missing_cover: state.missing_cover,
+                missing_genre: state.missing_genre,
+            },
+        );
         renderDataTable({
             container: root.querySelector('#alTableHost'),
             rows: res.items || [],
@@ -123,6 +147,9 @@ export async function renderAlbums(root, ctx) {
                 else if (key === 'genre') { state.genre = val; state.missing_genre = false; }
                 else if (key === 'missing_genre') { state.missing_genre = true; state.genre = ''; }
                 else if (key === 'sync_status') state.sync_status = String(val);
+                else if (key === 'neodb_bound') { state.neodb = 'bound'; }
+                else if (key === 'neodb_unbound') { state.neodb = 'unbound'; }
+                else if (key === 'neodb_unmarked') { state.neodb = 'unmarked'; }
                 state.offset = 0;
                 syncControlsFromState();
                 load();
@@ -147,7 +174,7 @@ export async function renderAlbums(root, ctx) {
             },
             columns: [
                 { key: 'id', label: 'ID', sortable: true, cls: 'cell-mono cell-nowrap', width: '60px' },
-                { key: 'name', label: '专辑 / 艺人', sortable: true, cls: 'cell-main', render: (r) => `<a class="entity-link" href="#/albums/${r.id}">${esc(r.name)}</a>${r.name_subtitle ? ` <span class="chip">${esc(r.name_subtitle)}</span>` : ''}<div class="form-hint cell-truncate">${esc(r.artist)}</div>` },
+                { key: 'name', label: '专辑 / 艺人', sortable: true, cls: 'cell-main', render: (r) => `<a class="entity-link" href="#/albums/${r.id}" title="${esc(r.name)}">${esc(r.name)}</a>${r.name_subtitle ? ` <span class="chip" title="${esc(r.name_subtitle)}">${esc(r.name_subtitle)}</span>` : ''}<div class="form-hint cell-truncate" title="${esc(r.artist)}">${artistLinkHTML(r.artist, 0, { cls: 'form-hint' })}</div>` },
                 { key: 'release_date', label: '发行日', sortable: true, cls: 'cell-nowrap', width: '96px' },
                 { key: 'release_type', label: '格式', cls: 'cell-nowrap', render: (r) => {
                     const m = releaseTypeMeta(r.release_type);
@@ -163,6 +190,13 @@ export async function renderAlbums(root, ctx) {
                 { key: 'play_count', label: '播放', sortable: true, cls: 'cell-num', width: '64px' },
                 { key: 'updated_at', label: '更新时间', sortable: true, cls: 'cell-time', width: '126px', render: (r) => fmtTime(r.updated_at) },
                 { key: 'created_at', label: '创建时间', sortable: true, cls: 'cell-time', width: '126px', render: (r) => fmtTime(r.created_at) },
+                { key: 'neodb', label: 'NeoDB', cls: 'cell-nowrap', width: '96px', render: (r) => {
+                    if (!r.neodb_bound) return filterChip('未绑定', '', 'neodb_unbound', '1', '点击筛选未绑定 NeoDB 的专辑');
+                    if (r.neodb_listened_marked_at) {
+                        return filterChip(`✓ 已听 ${String(r.neodb_listened_marked_at).slice(0, 10)}`, 'ok', 'neodb_bound', 'bound', `已于 ${fmtTime(r.neodb_listened_marked_at)} 标记已听（点击筛选已绑定）`);
+                    }
+                    return filterChip('已绑定', 'warn', 'neodb_unmarked', 'unmarked', '已绑定但未标记已听（点击筛选已绑定未听）');
+                } },
                 { key: 'links', label: '直达', cls: 'cell-links', width: '132px', render: (r) => `<a class="fk-link" href="#/albums/${r.id}?tab=tracks">曲目</a><a class="fk-link" href="#/albums/${r.id}?tab=mb">MB</a><a class="fk-link" href="#/albums/${r.id}?tab=neodb">NeoDB</a>` },
                 { key: 'actions', label: '操作', cls: 'cell-nowrap', width: '148px', render: (r) => {
                     const isLocked = Number(r.sync_status) === 4;
@@ -180,6 +214,7 @@ export async function renderAlbums(root, ctx) {
         state.release_type = root.querySelector('#alReleaseType').value;
         state.genre = root.querySelector('#alGenre').value.trim();
         state.sync_status = root.querySelector('#alSync').value;
+        state.neodb = root.querySelector('#alNeoDB').value;
         state.sort_by = root.querySelector('#alSort').value;
         state.missing_cover = root.querySelector('#alMissCover').checked;
         state.missing_genre = root.querySelector('#alMissGenre').checked;
@@ -191,6 +226,7 @@ export async function renderAlbums(root, ctx) {
     root.querySelector('#alResetBtn').onclick = () => {
         state.keyword = ''; state.release_type = ''; state.genre = '';
         state.sync_status = ''; state.missing_cover = false; state.missing_genre = false;
+        state.neodb = '';
         state.offset = 0; syncControlsFromState(); load();
     };
     root.querySelector('#alMergeBtn').onclick = () => openMergeModal({ title: '安全合并专辑', endpoint: '/api/admin/albums/merge', label: 'Album ID', entityType: 'album', onMerged: load });

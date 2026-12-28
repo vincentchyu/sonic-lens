@@ -225,6 +225,11 @@ func TestNormalizeForIdentity(t *testing.T) {
 			a:    "Symphony, Vol. II",
 			b:    "Symphony Volume 2",
 		},
+		{
+			name: "ASCII ellipsis vs Unicode ellipsis",
+			a:    "Once in a Long, Long While...",
+			b:    "Once in a Long, Long While…",
+		},
 	}
 
 	for _, tc := range equalPairs {

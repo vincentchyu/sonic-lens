@@ -36,8 +36,9 @@ const (
 
 // S3Provider 使用 S3 兼容接口（MinIO/R2/AWS）实现对象存储能力。
 type S3Provider struct {
-	client *s3.Client
-	cfg    config.ObjectStorageConfig
+	client  *s3.Client
+	cfg     config.ObjectStorageConfig
+	buckets map[string]struct{}
 }
 
 func newS3HTTPClient() *http.Client {
@@ -80,20 +81,57 @@ func NewS3Provider(cfg config.ObjectStorageConfig) (*S3Provider, error) {
 		},
 	)
 
+	bucketList := cfg.NormalizedBuckets()
+	if len(bucketList) == 0 {
+		return nil, fmt.Errorf("object storage buckets is empty")
+	}
+	allowedBuckets := make(map[string]struct{}, len(bucketList))
+	for _, b := range bucketList {
+		allowedBuckets[b] = struct{}{}
+	}
+
 	provider := &S3Provider{
-		client: client,
-		cfg:    cfg,
+		client:  client,
+		cfg:     cfg,
+		buckets: allowedBuckets,
 	}
 	ensureCtx, cancel := context.WithTimeout(context.Background(), s3EnsureBucketTimeout)
 	defer cancel()
-	if err := provider.ensureBucket(ensureCtx); err != nil {
-		return nil, err
+	for _, bucket := range bucketList {
+		if err := provider.ensureBucket(ensureCtx, bucket); err != nil {
+			return nil, err
+		}
 	}
 	return provider, nil
 }
 
-func (s *S3Provider) ensureBucket(ctx context.Context) error {
-	bucket := strings.TrimSpace(s.cfg.Bucket)
+// parseBucketAndKey 按 <bucket>/<object_path> 规范解析物理 bucket 与对象键，
+// 并校验 bucket 是否在已声明的配置白名单内。
+func (s *S3Provider) parseBucketAndKey(objectKey string) (string, string, error) {
+	normalized := JoinObjectKey(objectKey)
+	bucket, key, ok := strings.Cut(normalized, "/")
+	if !ok || bucket == "" || key == "" {
+		return "", "", fmt.Errorf("invalid object key %q: expected <bucket>/<key>", objectKey)
+	}
+	allowed := s.buckets
+	if len(allowed) == 0 {
+		if bucketList := s.cfg.NormalizedBuckets(); len(bucketList) > 0 {
+			allowed = make(map[string]struct{}, len(bucketList))
+			for _, b := range bucketList {
+				allowed[b] = struct{}{}
+			}
+		}
+	}
+	if len(allowed) > 0 {
+		if _, exists := allowed[bucket]; !exists {
+			return "", "", fmt.Errorf("object storage bucket %q is not configured", bucket)
+		}
+	}
+	return bucket, key, nil
+}
+
+func (s *S3Provider) ensureBucket(ctx context.Context, bucket string) error {
+	bucket = strings.TrimSpace(bucket)
 	if bucket == "" {
 		return fmt.Errorf("object storage bucket is empty")
 	}
@@ -112,16 +150,19 @@ func (s *S3Provider) ensureBucket(ctx context.Context) error {
 		},
 	)
 	if createErr != nil {
-		return fmt.Errorf("head/create bucket failed: %w", err)
+		return fmt.Errorf("head/create bucket %s failed: %w", bucket, errors.Join(err, createErr))
 	}
 	return nil
 }
 
 func (s *S3Provider) CheckObjectExists(ctx context.Context, objectKey string) (bool, string, error) {
-	key := JoinObjectKey(objectKey)
+	bucket, key, err := s.parseBucketAndKey(objectKey)
+	if err != nil {
+		return false, "", err
+	}
 	out, err := s.client.HeadObject(
 		ctx, &s3.HeadObjectInput{
-			Bucket: aws.String(s.cfg.Bucket),
+			Bucket: aws.String(bucket),
 			Key:    aws.String(key),
 		},
 	)
@@ -147,27 +188,33 @@ func (s *S3Provider) UploadFileToObject(ctx context.Context, objectKey, filePath
 }
 
 func (s *S3Provider) UploadBytesToObject(ctx context.Context, objectKey string, payload []byte, contentType string) error {
-	key := JoinObjectKey(objectKey)
 	if len(payload) == 0 {
 		return nil
 	}
+	bucket, key, err := s.parseBucketAndKey(objectKey)
+	if err != nil {
+		return err
+	}
 	input := &s3.PutObjectInput{
-		Bucket: aws.String(s.cfg.Bucket),
+		Bucket: aws.String(bucket),
 		Key:    aws.String(key),
 		Body:   bytes.NewReader(payload),
 	}
 	if strings.TrimSpace(contentType) != "" {
 		input.ContentType = aws.String(strings.TrimSpace(contentType))
 	}
-	_, err := s.client.PutObject(ctx, input)
+	_, err = s.client.PutObject(ctx, input)
 	return err
 }
 
 func (s *S3Provider) DeleteObject(ctx context.Context, objectKey string) error {
-	key := JoinObjectKey(objectKey)
-	_, err := s.client.DeleteObject(
+	bucket, key, err := s.parseBucketAndKey(objectKey)
+	if err != nil {
+		return err
+	}
+	_, err = s.client.DeleteObject(
 		ctx, &s3.DeleteObjectInput{
-			Bucket: aws.String(s.cfg.Bucket),
+			Bucket: aws.String(bucket),
 			Key:    aws.String(key),
 		},
 	)
@@ -178,56 +225,75 @@ func (s *S3Provider) DeleteObjects(ctx context.Context, objectKeys []string) err
 	if len(objectKeys) == 0 {
 		return nil
 	}
-	objects := make([]types.ObjectIdentifier, 0, len(objectKeys))
-	for _, key := range objectKeys {
-		normalized := JoinObjectKey(key)
-		if normalized == "" {
+	grouped := make(map[string][]types.ObjectIdentifier)
+	for _, rawKey := range objectKeys {
+		if strings.TrimSpace(rawKey) == "" {
 			continue
 		}
-		objects = append(objects, types.ObjectIdentifier{Key: aws.String(normalized)})
+		bucket, key, err := s.parseBucketAndKey(rawKey)
+		if err != nil {
+			return err
+		}
+		grouped[bucket] = append(grouped[bucket], types.ObjectIdentifier{Key: aws.String(key)})
 	}
-	if len(objects) == 0 {
-		return nil
-	}
-
-	_, err := s.client.DeleteObjects(
-		ctx, &s3.DeleteObjectsInput{
-			Bucket: aws.String(s.cfg.Bucket),
-			Delete: &types.Delete{
-				Objects: objects,
-				Quiet:   aws.Bool(true),
+	for bucket, objects := range grouped {
+		if len(objects) == 0 {
+			continue
+		}
+		_, err := s.client.DeleteObjects(
+			ctx, &s3.DeleteObjectsInput{
+				Bucket: aws.String(bucket),
+				Delete: &types.Delete{
+					Objects: objects,
+					Quiet:   aws.Bool(true),
+				},
 			},
-		},
-	)
-	return err
+		)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *S3Provider) GetObjectCDNURL(objectKey string) string {
-	key := JoinObjectKey(objectKey)
-	if key == "" {
-		return ""
-	}
-	cdn := strings.TrimSpace(s.cfg.CDNURL)
-	if cdn != "" {
-		// 仅返回相对路径，不返回域名，交由调用方按当前服务地址拼接。
-		if strings.HasPrefix(cdn, "/") {
-			return strings.TrimRight(cdn, "/") + "/" + escapeObjectKey(key)
-		}
-		if parsed, err := url.Parse(cdn); err == nil {
-			base := strings.TrimRight(parsed.Path, "/")
-			if base == "" {
-				base = "/" + strings.Trim(strings.TrimSpace(s.cfg.Bucket), "/")
-			}
-			return base + "/" + escapeObjectKey(key)
-		}
-	}
-	return "/" + strings.Trim(strings.TrimSpace(s.cfg.Bucket), "/") + "/" + escapeObjectKey(key)
+	return BuildObjectCDNURL(s.cfg, objectKey)
 }
 
-func (s *S3Provider) BuildOriginalObjectKey(seed string) string {
+// BuildObjectCDNURL 将 <bucket>/<object_path> 逻辑键转换为带 bucket 隔离的相对访问路径。
+// - 未配置 CDNURL 或仅配置纯域名时，返回 /<bucket>/<escapedKey>；
+// - 若 CDNURL 自带路径前缀且与 bucket 同名（兼容历史单 bucket 配置如 /album），不重复拼接 bucket；
+// - 其余带路径前缀的 CDNURL（如 /media）返回 /media/<bucket>/<escapedKey>，避免多 bucket 路径撞车。
+func BuildObjectCDNURL(cfg config.ObjectStorageConfig, objectKey string) string {
+	normalized := JoinObjectKey(objectKey)
+	bucket, key, ok := strings.Cut(normalized, "/")
+	if !ok || bucket == "" || key == "" {
+		return ""
+	}
+	escaped := escapeObjectKey(key)
+	cdn := strings.TrimSpace(cfg.CDNURL)
+	if cdn != "" {
+		base := ""
+		if strings.HasPrefix(cdn, "/") {
+			base = strings.TrimRight(cdn, "/")
+		} else if parsed, err := url.Parse(cdn); err == nil {
+			base = strings.TrimRight(parsed.Path, "/")
+		}
+		if base != "" && base != "/"+bucket {
+			return base + "/" + bucket + "/" + escaped
+		}
+	}
+	return "/" + bucket + "/" + escaped
+}
+
+func (s *S3Provider) BuildOriginalObjectKey(bucket, seed string) string {
+	cleanedBucket := strings.Trim(strings.TrimSpace(bucket), "/")
+	if cleanedBucket == "" {
+		return ""
+	}
 	sum := sha1.Sum([]byte(strings.TrimSpace(seed)))
 	hash := hex.EncodeToString(sum[:])
-	return JoinObjectKey(s.cfg.BasePrefix, s.cfg.OriginalPrefix, hash)
+	return JoinObjectKey(cleanedBucket, s.cfg.BasePrefix, s.cfg.OriginalPrefix, hash)
 }
 
 // ResolvePublicBaseURL 从对象存储配置解析可直接用于浏览器的公开 origin（scheme://host[:port]）。
@@ -247,14 +313,36 @@ func ResolvePublicBaseURL(cfg config.ObjectStorageConfig) string {
 	return ""
 }
 
-// BuildPublicURL 将对象存储相对路径拼接为可直接渲染的绝对 URL；
-// 若已为绝对 URL 或空字符串则原样返回。
+// BuildPublicURL 将对象存储相对路径拼接为可直接渲染的绝对 URL。
+// - 空值、data:、blob:、/static/ 主服务静态资源与非回环绝对 URL 原样返回；
+// - 历史固化的回环绝对 URL（127.0.0.1 / localhost / ::1）仅在当前配置了非回环公开 origin 时替换 origin，
+//   避免本机开发场景下丢失对象存储端口（如 :9000）；
+// - 相对路径在公开 origin 可用时拼接为绝对 URL，否则保持相对路径。
 func BuildPublicURL(raw string) string {
+	return BuildPublicURLWithBase(raw, ResolvePublicBaseURL(config.ConfigObj.ObjectStorage))
+}
+
+// BuildPublicURLWithBase 无全局状态版本，便于单元测试与显式传入公开 origin。
+func BuildPublicURLWithBase(raw, base string) string {
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || strings.HasPrefix(trimmed, "http://") || strings.HasPrefix(trimmed, "https://") || strings.HasPrefix(trimmed, "data:") {
+	if trimmed == "" || strings.HasPrefix(trimmed, "data:") || strings.HasPrefix(trimmed, "blob:") || strings.HasPrefix(trimmed, "/static/") {
 		return trimmed
 	}
-	base := ResolvePublicBaseURL(config.ConfigObj.ObjectStorage)
+	base = strings.TrimRight(strings.TrimSpace(base), "/")
+	if strings.HasPrefix(trimmed, "http://") || strings.HasPrefix(trimmed, "https://") {
+		if base == "" {
+			return trimmed
+		}
+		parsed, err := url.Parse(trimmed)
+		if err != nil || parsed.Host == "" || !isLoopbackHost(parsed.Hostname()) {
+			return trimmed
+		}
+		baseParsed, err := url.Parse(base)
+		if err != nil || baseParsed.Host == "" || isLoopbackHost(baseParsed.Hostname()) {
+			return trimmed
+		}
+		return base + parsed.RequestURI()
+	}
 	if base == "" {
 		return trimmed
 	}
@@ -262,6 +350,15 @@ func BuildPublicURL(raw string) string {
 		trimmed = "/" + trimmed
 	}
 	return base + trimmed
+}
+
+func isLoopbackHost(host string) bool {
+	switch strings.ToLower(strings.Trim(strings.TrimSpace(host), "[]")) {
+	case "127.0.0.1", "localhost", "::1":
+		return true
+	default:
+		return false
+	}
 }
 
 func normalizeEndpoint(endpoint string, useSSL bool) string {

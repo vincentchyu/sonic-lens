@@ -346,3 +346,117 @@ func TestProRequiredCooldownShortCircuitsExtendedAPIs(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int32(1), scrobbleCalls.Load())
 }
+
+func TestClientArtistGetInfoParsesImages(t *testing.T) {
+	client, _ := setupMockLastfmServer(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		require.Equal(t, "artist.getInfo", q.Get("method"))
+		require.Equal(t, "mb-123", q.Get("mbid"))
+		require.Empty(t, q.Get("artist"))
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<lfm status="ok">
+  <artist>
+    <name>Radiohead</name>
+    <mbid>mb-123</mbid>
+    <url>https://www.last.fm/music/Radiohead</url>
+    <image size="small">https://lastfm.freetls.fastly.net/i/u/74x74/small.jpg</image>
+    <image size="medium">https://lastfm.freetls.fastly.net/i/u/174x174/medium.jpg</image>
+    <image size="large"></image>
+    <image size="extralarge">https://lastfm.freetls.fastly.net/i/u/300x300/big.jpg</image>
+  </artist>
+</lfm>`))
+	})
+
+	res, err := client.ArtistGetInfo(t.Context(), "mb-123", "")
+	require.NoError(t, err)
+	require.Equal(t, "Radiohead", res.Name)
+	require.Len(t, res.Images, 4)
+	require.Equal(t, "small", res.Images[0].Size)
+	require.Equal(t, "extralarge", res.Images[3].Size)
+}
+
+func TestClientArtistGetInfoRequiresParam(t *testing.T) {
+	client, _ := setupMockLastfmServer(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Fatal("不应发出 HTTP 请求")
+	})
+	_, err := client.ArtistGetInfo(t.Context(), "", "  ")
+	require.Error(t, err)
+}
+
+func TestClientArtistSearchParsesCandidates(t *testing.T) {
+	client, _ := setupMockLastfmServer(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		require.Equal(t, "artist.search", q.Get("method"))
+		require.Equal(t, "Radiohead", q.Get("artist"))
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<lfm status="ok">
+  <results for="Radiohead" xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/">
+    <opensearch:totalResults>2</opensearch:totalResults>
+    <artistmatches>
+      <artist>
+        <name>Radiohead</name>
+        <mbid>mb-123</mbid>
+        <url>https://www.last.fm/music/Radiohead</url>
+        <match>0.95</match>
+      </artist>
+      <artist>
+        <name>Radiohead Tribute</name>
+        <mbid></mbid>
+        <url>https://www.last.fm/music/Radiohead+Tribute</url>
+        <match>0.40</match>
+      </artist>
+    </artistmatches>
+  </results>
+</lfm>`))
+	})
+
+	res, err := client.ArtistSearch(t.Context(), "Radiohead")
+	require.NoError(t, err)
+	require.Equal(t, 2, res.TotalResults)
+	require.Len(t, res.Artists, 2)
+	require.Equal(t, "mb-123", res.Artists[0].Mbid)
+}
+
+func TestFetchArtistImagesSkipsEmptyURLs(t *testing.T) {
+	_, _ = setupMockLastfmServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<lfm status="ok">
+  <artist>
+    <name>Test Artist</name>
+    <mbid>mb-1</mbid>
+    <image size="large"></image>
+    <image size="medium">https://example.com/m.jpg</image>
+  </artist>
+</lfm>`))
+	})
+
+	images, raw, err := FetchArtistImages(t.Context(), "mb-1", "")
+	require.NoError(t, err)
+	require.Len(t, images, 1)
+	require.Equal(t, "medium", images[0].Size)
+	require.NotNil(t, raw)
+	require.Equal(t, "Test Artist", raw.Name)
+}
+
+func TestSearchArtistMBIDSkipsEmptyCandidates(t *testing.T) {
+	_, _ = setupMockLastfmServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="utf-8"?>
+<lfm status="ok">
+  <results for="Unknown Band" xmlns:opensearch="http://a9.com/-/spec/opensearch/1.1/">
+    <opensearch:totalResults>1</opensearch:totalResults>
+    <artistmatches>
+      <artist>
+        <name>Unknown Band</name>
+        <mbid></mbid>
+        <url>https://www.last.fm/music/Unknown+Band</url>
+        <match>0.9</match>
+      </artist>
+    </artistmatches>
+  </results>
+</lfm>`))
+	})
+
+	mbid, _, err := SearchArtistMBID(t.Context(), "Unknown Band")
+	require.Error(t, err)
+	require.Empty(t, mbid)
+}

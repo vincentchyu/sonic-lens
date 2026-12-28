@@ -110,6 +110,8 @@ func setupRouter(name string) *gin.Engine {
 	adminStatic.Static("/", "./static/admin")
 	// 托管演示种子内置的离线封面与艺人头像。
 	r.Static("/static/seed", "./static/seed")
+	// 同源只读反向代理对象存储媒体资源（/{bucket}/* 与历史 /artist/*），解决局域网/.local 访问裂图。
+	registerMediaProxyRoutes(r, config.ConfigObj.ObjectStorage)
 
 	artworkService := artworklogic.NewService()
 	artistProfileService := artistprofilelogic.NewService()
@@ -1312,8 +1314,10 @@ func setupRouter(name string) *gin.Engine {
 			ctx := c.Request.Context()
 			limit, _ := strconv.Atoi(c.DefaultQuery("limit", "20"))
 			offset, _ := strconv.Atoi(c.DefaultQuery("offset", "0"))
+			missingAvatarRaw := strings.TrimSpace(strings.ToLower(c.Query("missing_avatar")))
+			missingAvatarOnly := missingAvatarRaw == "1" || missingAvatarRaw == "true"
 
-			result, err := artistProfileService.ListProfiles(ctx, limit, offset, c.Query("keyword"))
+			result, err := artistProfileService.ListProfilesWithFilter(ctx, limit, offset, c.Query("keyword"), missingAvatarOnly)
 			if err != nil {
 				log.Error(ctx, "获取艺术家资料列表失败", zap.Error(err))
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "获取艺术家资料列表失败"})
@@ -1321,6 +1325,25 @@ func setupRouter(name string) *gin.Engine {
 			}
 
 			c.JSON(http.StatusOK, result)
+		},
+	)
+
+	// 获取面向客户端的轻量艺术家详情（关键统计、别名、关联专辑与热门曲目；支持按已确认别名反查）
+	r.GET(
+		"/api/artist-profiles/detail", redisCache(2*time.Minute), func(c *gin.Context) {
+			ctx := c.Request.Context()
+			name := strings.TrimSpace(c.Query("name"))
+			if name == "" {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "name 不能为空"})
+				return
+			}
+			detail, err := artistProfileService.GetPublicDetail(ctx, name)
+			if err != nil {
+				log.Error(ctx, "获取艺术家详情失败", zap.String("artist", name), zap.Error(err))
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "获取艺术家详情失败"})
+				return
+			}
+			c.JSON(http.StatusOK, detail)
 		},
 	)
 

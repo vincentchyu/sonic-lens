@@ -24,6 +24,326 @@ const STATUS_META = {
     ignored: { label: '已忽略', cls: '' },
 };
 
+const AVATAR_SOURCE_META = {
+    fanarttv: { label: 'Fanart.tv', hint: '按 MBID 精确匹配，高质量首选', cls: 'ok' },
+    deezer: { label: 'Deezer', hint: '按名检索兜底，请确认是否为本人', cls: 'info' },
+    lastfm: { label: 'Last.fm', hint: '需 Pro 订阅', cls: 'warn' },
+};
+
+const AVATAR_SIZE_LABELS = {
+    artistthumb: '高清头像',
+    xl: 'XL',
+    big: '大',
+    extralarge: '超大',
+    mega: '特大',
+    large: '大',
+    medium: '中',
+    small: '小',
+    default: '默认',
+};
+
+const AVATAR_STATUS_META = {
+    fetched: { label: '已补齐', cls: 'ok' },
+    skipped_existing: { label: '已有跳过', cls: '' },
+    needs_review: { label: '待人工确认', cls: 'warn' },
+    failed: { label: '失败', cls: 'danger' },
+};
+
+// openBatchAvatarReportModal 展示批量补齐头像的逐条结果明细，支持对待确认/失败艺人直接手动处理。
+function openBatchAvatarReportModal({ requestedNames = [], results = [], onPickArtist }) {
+    const counts = { fetched: 0, skipped_existing: 0, needs_review: 0, failed: 0 };
+    results.forEach((r) => {
+        if (counts[r.status] !== undefined) counts[r.status] += 1;
+    });
+
+    const backdrop = document.createElement('div');
+    backdrop.className = 'modal-backdrop';
+    backdrop.innerHTML = `
+        <div class="modal-box" style="width:min(860px,95vw);max-height:86vh;display:flex;flex-direction:column;">
+            <div class="modal-header">
+                <h3 class="drawer-title">批量补齐头像结果明细（共 ${requestedNames.length || results.length} 位）</h3>
+                <button class="btn btn-sm" data-close>×</button>
+            </div>
+            <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;overflow:auto;">
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                    <span class="chip ok">已补齐 ${counts.fetched}</span>
+                    <span class="chip">已有跳过 ${counts.skipped_existing}</span>
+                    <span class="chip warn">待人工确认 ${counts.needs_review}</span>
+                    <span class="chip danger">失败 ${counts.failed}</span>
+                    <span class="form-hint">仅对命中权威 MBID 源的结果自动入库；待确认与失败项可直接点右侧按钮手动挑图或本地上传。</span>
+                </div>
+                <div class="table-wrap" style="max-height:420px;overflow-y:auto;">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>艺术家</th>
+                                <th style="width:100px;">结果</th>
+                                <th style="width:96px;">数据源</th>
+                                <th>明细 / 原因</th>
+                                <th style="width:92px;">操作</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            ${results.length === 0
+                                ? '<tr><td colspan="5" class="empty-state">无返回明细</td></tr>'
+                                : results.map((r) => {
+                                    const st = AVATAR_STATUS_META[r.status] || { label: r.status || '未知', cls: '' };
+                                    const srcLabel = r.source ? (AVATAR_SOURCE_META[r.source]?.label || r.source) : '-';
+                                    const canManual = r.status === 'needs_review' || r.status === 'failed';
+                                    return `
+                                        <tr>
+                                            <td><strong>${esc(r.artist_name)}</strong></td>
+                                            <td><span class="chip ${st.cls}">${esc(st.label)}</span></td>
+                                            <td>${esc(srcLabel)}</td>
+                                            <td class="form-hint">${esc(r.reason || (r.status === 'fetched' ? '已转存对象存储并写入档案' : '-'))}</td>
+                                            <td>${canManual ? `<button class="btn btn-sm" data-manual-avatar="${esc(r.artist_name)}">手动处理</button>` : '<span class="form-hint">-</span>'}</td>
+                                        </tr>
+                                    `;
+                                }).join('')}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            <div class="modal-footer" style="display:flex;justify-content:flex-end;">
+                <button class="btn btn-primary" data-close>关闭</button>
+            </div>
+        </div>
+    `;
+    document.body.appendChild(backdrop);
+
+    const close = () => backdrop.remove();
+    backdrop.querySelectorAll('[data-close]').forEach((btn) => btn.addEventListener('click', close));
+    backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
+    backdrop.querySelectorAll('[data-manual-avatar]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const name = btn.dataset.manualAvatar;
+            if (name && onPickArtist) onPickArtist(name);
+        });
+    });
+}
+
+// openAvatarSourceModal 收口单个艺术家的头像管理：支持外部源候选预览保存与本地图片上传。
+function openAvatarSourceModal({ artistName, currentAvatarURL = '', initialTab = 'external', onFetched }) {
+    const backdrop = document.createElement('div');
+    backdrop.className = 'modal-backdrop';
+    backdrop.innerHTML = `
+        <div class="modal-box" style="width:min(900px,95vw);max-height:88vh;display:flex;flex-direction:column;">
+            <div class="modal-header">
+                <h3 class="drawer-title">头像管理 · ${esc(artistName)}</h3>
+                <button class="btn btn-sm" data-close>×</button>
+            </div>
+            <div class="modal-body" style="display:flex;flex-direction:column;gap:12px;overflow:auto;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+                    <div class="tabs-bar" style="margin-bottom:0;border-bottom:none;">
+                        <button class="tab-btn ${initialTab === 'external' ? 'active' : ''}" data-av-tab="external">外部源匹配</button>
+                        <button class="tab-btn ${initialTab === 'upload' ? 'active' : ''}" data-av-tab="upload">本地上传</button>
+                    </div>
+                    ${currentAvatarURL ? `<div style="display:flex;align-items:center;gap:8px;"><span class="form-hint">当前头像</span><img src="${esc(mediaURL(currentAvatarURL))}" style="width:32px;height:32px;border-radius:50%;object-fit:cover;border:1px solid var(--border);" /></div>` : '<span class="chip">当前无头像</span>'}
+                </div>
+                <div id="avExternalPane" style="display:${initialTab === 'external' ? 'flex' : 'none'};flex-direction:column;gap:12px;">
+                    <div id="avStatus" class="form-hint">正在按配置顺序检索外部头像源...</div>
+                    <div id="avSourceErrors" style="display:none;flex-direction:column;gap:4px;"></div>
+                    <div id="avCandidates" style="display:flex;flex-direction:column;gap:14px;"></div>
+                    <details id="avRawWrap" style="display:none;">
+                        <summary class="form-hint" style="cursor:pointer;">查看原始响应 JSON（溯源存档，将随头像写入 artist_profile.avatar_source_meta）</summary>
+                        <textarea class="textarea" id="avRawJson" rows="5" readonly style="width:100%;font-size:11px;margin-top:6px;"></textarea>
+                    </details>
+                </div>
+                <div id="avUploadPane" style="display:${initialTab === 'upload' ? 'flex' : 'none'};flex-direction:column;gap:12px;">
+                    <div class="panel" style="margin-bottom:0;display:flex;flex-direction:column;gap:12px;">
+                        <div class="form-hint">选择本地图片上传至对象存储，并直接覆盖 <strong>${esc(artistName)}</strong> 的头像。</div>
+                        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+                            <input type="file" id="avLocalFile" accept="image/*" />
+                        </div>
+                        <div id="avLocalPreview" style="display:none;align-items:center;gap:12px;">
+                            <img id="avLocalPreviewImg" style="width:112px;height:112px;object-fit:cover;border-radius:8px;border:1px solid var(--border);" />
+                            <div class="form-hint" id="avLocalFileMeta"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer" style="display:flex;justify-content:space-between;align-items:center;">
+                <span class="form-hint" id="avFooterHint">${initialTab === 'upload' ? '确认预览无误后点击上传保存。' : '选择一张头像后点击保存；已有头像将被新选中的头像覆盖。'}</span>
+                <div style="display:flex;gap:8px;">
+                    <button class="btn" data-close>取消</button>
+                    <button class="btn btn-primary" id="avSaveBtn" disabled style="display:${initialTab === 'external' ? '' : 'none'};">保存选中头像</button>
+                    <button class="btn btn-primary" id="avLocalUploadBtn" disabled style="display:${initialTab === 'upload' ? '' : 'none'};">上传本地头像</button>
+                </div>
+            </div>
+        </div>
+    `;
+    document.body.appendChild(backdrop);
+
+    let selectedCandidate = null;
+    let rawJsonPayload = '';
+    let localDataURL = '';
+    let externalLoaded = false;
+    const close = () => backdrop.remove();
+    backdrop.querySelectorAll('[data-close]').forEach((btn) => btn.addEventListener('click', close));
+    backdrop.addEventListener('click', (e) => { if (e.target === backdrop) close(); });
+
+    const saveBtn = backdrop.querySelector('#avSaveBtn');
+    const localUploadBtn = backdrop.querySelector('#avLocalUploadBtn');
+    const footerHint = backdrop.querySelector('#avFooterHint');
+
+    const loadExternalCandidates = async () => {
+        if (externalLoaded) return;
+        externalLoaded = true;
+        try {
+            const preview = await api.post('/api/admin/artist-profiles/avatar/preview', { artist_name: artistName });
+            const statusEl = backdrop.querySelector('#avStatus');
+            const errEl = backdrop.querySelector('#avSourceErrors');
+            const host = backdrop.querySelector('#avCandidates');
+            const providers = (preview.providers || []).map((p) => AVATAR_SOURCE_META[p]?.label || p).join(' → ');
+            const candidates = preview.candidates || [];
+            rawJsonPayload = preview.raw_json || '';
+            statusEl.innerHTML = `MBID：<span class="cell-mono">${esc(preview.mbid || '-')}</span> · 数据源：${esc(providers || '-')} · 共 ${candidates.length} 个候选`;
+
+            if (preview.source_errors && preview.source_errors.length) {
+                errEl.style.display = 'flex';
+                errEl.innerHTML = preview.source_errors.map((se) => {
+                    const label = AVATAR_SOURCE_META[se.source]?.label || se.source;
+                    return `<div class="form-hint"><span class="chip">${esc(label)}</span> ${esc(se.reason)}</div>`;
+                }).join('');
+            }
+
+            if (!candidates.length) {
+                host.innerHTML = '<div class="form-hint">未找到可用的外部头像候选，可切换至「本地上传」上传图片。</div>';
+                return;
+            }
+
+            // 按数据源分组渲染，便于先看 MBID 精确匹配源，再核对按名检索兜底源。
+            const grouped = new Map();
+            candidates.forEach((c, idx) => {
+                if (!grouped.has(c.source)) grouped.set(c.source, []);
+                grouped.get(c.source).push({ c, idx });
+            });
+
+            host.innerHTML = Array.from(grouped.entries()).map(([source, items]) => {
+                const meta = AVATAR_SOURCE_META[source] || { label: source, hint: '', cls: '' };
+                const cards = items.map(({ c, idx }) => {
+                    const stats = c.fans
+                        ? `粉丝 ${Number(c.fans).toLocaleString('zh-CN')}`
+                        : (c.likes ? `赞 ${c.likes}` : '');
+                    const matchBadge = c.exact_match
+                        ? '<span class="chip ok">精确匹配</span>'
+                        : '<span class="chip warn">需核对</span>';
+                    return `
+                        <label class="panel" style="padding:8px;cursor:pointer;text-align:center;border:2px solid transparent;width:142px;" data-idx="${idx}">
+                            <img src="${esc(mediaURL(c.url))}" referrerpolicy="no-referrer" style="width:122px;height:122px;object-fit:cover;border-radius:8px;display:block;margin:0 auto;" />
+                            <div style="margin-top:6px;font-size:12px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(c.source_artist_name || artistName)}">${esc(c.source_artist_name || artistName)}</div>
+                            <div style="margin-top:4px;display:flex;gap:4px;justify-content:center;flex-wrap:wrap;">
+                                <span class="chip ${meta.cls}">${esc(AVATAR_SIZE_LABELS[c.size] || c.size)}</span>
+                                ${matchBadge}
+                            </div>
+                            ${stats ? `<div class="form-hint" style="margin-top:3px;font-size:11px;">${esc(stats)}</div>` : ''}
+                        </label>
+                    `;
+                }).join('');
+                return `
+                    <div>
+                        <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
+                            <span class="chip ${meta.cls}">${esc(meta.label)}</span>
+                            <span class="form-hint">${esc(meta.hint)}</span>
+                        </div>
+                        <div style="display:flex;gap:10px;flex-wrap:wrap;">${cards}</div>
+                    </div>
+                `;
+            }).join('');
+
+            if (rawJsonPayload) {
+                backdrop.querySelector('#avRawWrap').style.display = '';
+                backdrop.querySelector('#avRawJson').value = rawJsonPayload;
+            }
+            host.querySelectorAll('[data-idx]').forEach((el) => {
+                el.addEventListener('click', () => {
+                    selectedCandidate = candidates[Number(el.dataset.idx)];
+                    host.querySelectorAll('[data-idx]').forEach((other) => { other.style.borderColor = 'transparent'; });
+                    el.style.borderColor = 'var(--accent, #d97706)';
+                    saveBtn.disabled = false;
+                });
+            });
+        } catch (err) {
+            backdrop.querySelector('#avStatus').innerHTML = `<span class="chip warn">拉取失败</span> ${esc(err.message || '')}`;
+        }
+    };
+
+    backdrop.querySelectorAll('[data-av-tab]').forEach((tabBtn) => {
+        tabBtn.addEventListener('click', () => {
+            const isUpload = tabBtn.dataset.avTab === 'upload';
+            backdrop.querySelectorAll('[data-av-tab]').forEach((b) => b.classList.toggle('active', b === tabBtn));
+            backdrop.querySelector('#avExternalPane').style.display = isUpload ? 'none' : 'flex';
+            backdrop.querySelector('#avUploadPane').style.display = isUpload ? 'flex' : 'none';
+            saveBtn.style.display = isUpload ? 'none' : '';
+            localUploadBtn.style.display = isUpload ? '' : 'none';
+            footerHint.textContent = isUpload ? '确认预览无误后点击上传保存。' : '选择一张头像后点击保存；已有头像将被新选中的头像覆盖。';
+            if (!isUpload) loadExternalCandidates();
+        });
+    });
+
+    backdrop.querySelector('#avLocalFile').addEventListener('change', (e) => {
+        const file = e.target.files?.[0];
+        localDataURL = '';
+        localUploadBtn.disabled = true;
+        const previewBox = backdrop.querySelector('#avLocalPreview');
+        if (!file) {
+            previewBox.style.display = 'none';
+            return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+            localDataURL = String(reader.result || '');
+            backdrop.querySelector('#avLocalPreviewImg').src = localDataURL;
+            backdrop.querySelector('#avLocalFileMeta').textContent = `${file.name} · ${(file.size / 1024).toFixed(1)} KB`;
+            previewBox.style.display = 'flex';
+            localUploadBtn.disabled = !localDataURL;
+        };
+        reader.readAsDataURL(file);
+    });
+
+    localUploadBtn.addEventListener('click', async () => {
+        if (!localDataURL) return;
+        localUploadBtn.disabled = true;
+        try {
+            await api.post('/api/artist-profiles/avatar', { artist_name: artistName, data: localDataURL });
+            showToast(`已上传 ${artistName} 头像`, 'ok');
+            close();
+            onFetched?.();
+        } catch {
+            localUploadBtn.disabled = false;
+        }
+    });
+
+    saveBtn.addEventListener('click', async () => {
+        if (!selectedCandidate) return;
+        saveBtn.disabled = true;
+        try {
+            const res = await api.post('/api/admin/artist-profiles/avatar/fetch', {
+                artist_name: artistName,
+                source: selectedCandidate.source,
+                candidate_url: selectedCandidate.url,
+                size: selectedCandidate.size,
+                raw_json: rawJsonPayload,
+                overwrite: true,
+            });
+            const srcLabel = AVATAR_SOURCE_META[selectedCandidate.source]?.label || selectedCandidate.source;
+            if (res.status === 'skipped_existing') {
+                showToast(`${artistName} 已有头像，未覆盖`, 'warn');
+            } else {
+                showToast(`已从 ${srcLabel} 为 ${artistName} 补齐头像`, 'ok');
+            }
+            close();
+            onFetched?.();
+        } catch {
+            saveBtn.disabled = false;
+        }
+    });
+
+    if (initialTab === 'external') {
+        loadExternalCandidates();
+    }
+}
+
 function openMBAliasModal({ profile, onImported }) {
     const backdrop = document.createElement('div');
     backdrop.className = 'modal-backdrop';
@@ -485,8 +805,11 @@ export async function renderArtists(root, ctx) {
     const state = {
         tab: ctx.params.tab === 'aliases' ? 'aliases' : 'profiles',
         keyword: ctx.params.keyword || '',
+        missingAvatar: ctx.params.missing_avatar === '1' || ctx.params.missing_avatar === 'true',
         limit: 50,
         offset: 0,
+        selectedIds: new Set(),
+        selectedNames: new Map(),
         aliasStatus: ctx.params.status || '',
         aliasKeyword: '',
         aliasLimit: 50,
@@ -545,25 +868,21 @@ export async function renderArtists(root, ctx) {
         <div id="arProfilesPane">
             <div class="panel">
                 <div class="panel-header">
-                    <h3 class="panel-title">快速添加艺术家 / 上传头像（头像可选）</h3>
-                    <div style="display:flex;align-items:center;gap:12px;">
-                        <span class="form-hint" id="arCandidateStats"></span>
-                        <label class="checkbox-inline"><input type="checkbox" id="arOnlyMissingAvatar" /> 仅看缺头像</label>
-                    </div>
+                    <h3 class="panel-title">快速添加艺术家</h3>
+                    <span class="form-hint" id="arCandidateStats"></span>
                 </div>
                 <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;position:relative;">
-                    <div style="position:relative;min-width:280px;flex:1;max-width:380px;">
-                        <input class="input" id="arCandidateSearch" placeholder="搜索全曲库歌手（支持任意 keyword）..." autocomplete="off" style="width:100%;" />
+                    <div style="position:relative;min-width:280px;flex:1;max-width:460px;">
+                        <input class="input" id="arCandidateSearch" placeholder="搜索全曲库歌手，或直接输入任意艺术家名称..." autocomplete="off" style="width:100%;" />
                         <div id="arCandidateDropdown" style="display:none;position:absolute;top:100%;left:0;right:0;z-index:30;max-height:280px;overflow-y:auto;margin-top:4px;background:var(--bg-elevated, #1c1f26);border:1px solid var(--border, #2e3440);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,0.35);"></div>
                     </div>
-                    <input class="input" id="arUploadName" placeholder="或直接输入任意艺术家名称..." style="width:220px;" />
-                    <button class="btn" id="arAddWithoutAvatarBtn">跳过头像加入</button>
-                    <input type="file" id="arUploadFile" accept="image/*" />
-                    <button class="btn btn-primary" id="arUploadBtn">上传头像</button>
+                    <button class="btn" id="arQuickAddBtn">加入资料库</button>
+                    <button class="btn btn-primary" id="arQuickAddAndAvatarBtn">加入并设头像</button>
                 </div>
             </div>
             <div class="filter-bar">
                 <input class="input" id="arKeyword" placeholder="搜索艺术家或 ID..." value="${esc(state.keyword)}" style="width:220px;" />
+                <label class="checkbox-inline"><input type="checkbox" id="arOnlyMissingAvatar" ${state.missingAvatar ? 'checked' : ''} /> 仅看缺头像</label>
                 <button class="btn" id="arSearchBtn">查询</button>
             </div>
             <div id="arTableHost"></div>
@@ -602,18 +921,127 @@ export async function renderArtists(root, ctx) {
         });
         root.querySelector('#arProfilesPane').style.display = isProfiles ? '' : 'none';
         root.querySelector('#arAliasesPane').style.display = isProfiles ? 'none' : '';
+        // 同步置底弹性标记到当前激活的标签面板与表格宿主：避免隐藏面板残留标记，
+        // 也确保切换瞬间激活面板与宿主的 flex 置底链路完整。
+        const activePane = root.querySelector(isProfiles ? '#arProfilesPane' : '#arAliasesPane');
+        const inactivePane = root.querySelector(isProfiles ? '#arAliasesPane' : '#arProfilesPane');
+        const activeHost = root.querySelector(isProfiles ? '#arTableHost' : '#aaTableHost');
+        const inactiveHost = root.querySelector(isProfiles ? '#aaTableHost' : '#arTableHost');
+        activePane?.classList.add('table-host-fill');
+        activeHost?.classList.add('table-host-fill');
+        inactivePane?.classList.remove('table-host-fill');
+        inactiveHost?.classList.remove('table-host-fill');
         root.querySelector('#arCreateBtn').style.display = isProfiles ? '' : 'none';
         root.querySelector('#aaCreateBtn').style.display = isProfiles ? 'none' : '';
     };
 
+    let currentProfileRows = [];
+
+    const syncSelectedNamesFromRows = (rows) => {
+        const rowMap = new Map(rows.map((r) => [r.id, r.artist_name]));
+        // 清理已取消勾选的记录，并补齐当前页新勾选的艺术家名称。
+        for (const id of Array.from(state.selectedNames.keys())) {
+            if (!state.selectedIds.has(id)) state.selectedNames.delete(id);
+        }
+        state.selectedIds.forEach((id) => {
+            if (rowMap.has(id)) state.selectedNames.set(id, rowMap.get(id));
+        });
+    };
+
+    const buildProfileFooterActionsHtml = () => {
+        const count = state.selectedIds.size;
+        const clearBtn = count > 0
+            ? `<button class="btn btn-sm" data-footer-action="clear-selection">清空选择</button>`
+            : '';
+        return `${clearBtn}<button class="btn btn-sm btn-primary" data-footer-action="batch-avatar" ${count === 0 ? 'disabled' : ''}>批量补齐选中头像${count > 0 ? ` (${count})` : ''}</button>`;
+    };
+
+    const updateProfileFooterActions = () => {
+        const host = root.querySelector('#arTableHost .pagination-bulk-actions');
+        if (host) host.innerHTML = buildProfileFooterActionsHtml();
+    };
+
+    const handleBatchAvatar = async (btn) => {
+        syncSelectedNamesFromRows(currentProfileRows);
+        const targets = Array.from(state.selectedNames.values()).filter(Boolean);
+        if (!targets.length) {
+            showToast('请先在列表中勾选需要补齐头像的艺术家', 'warn');
+            return;
+        }
+        const ok = await confirmAction({
+            title: '批量补齐选中艺术家头像',
+            message: `将对已勾选的 <strong>${targets.length}</strong> 位艺术家按配置顺序（默认 Fanart.tv → Deezer）执行补齐。已有头像会自动跳过；仅命中按名检索源的艺人会标记为「待人工确认」，完成后弹出明细列表。`,
+            confirmText: '开始补齐',
+        });
+        if (!ok) return;
+        const origText = btn?.textContent || '';
+        if (btn) {
+            btn.disabled = true;
+            btn.textContent = '补齐中...';
+        }
+        try {
+            const res = await api.post('/api/admin/artist-profiles/avatar/fetch-batch', { artist_names: targets });
+            const results = res.results || [];
+            const fetched = results.filter((r) => r.status === 'fetched').length;
+            const skipped = results.filter((r) => r.status === 'skipped_existing').length;
+            const review = results.filter((r) => r.status === 'needs_review').length;
+            const failed = results.filter((r) => r.status === 'failed').length;
+            showToast(`批量补齐完成：已补齐 ${fetched} · 跳过 ${skipped} · 待确认 ${review} · 失败 ${failed}`, (failed || review) ? 'warn' : 'ok');
+            openBatchAvatarReportModal({
+                requestedNames: targets,
+                results,
+                onPickArtist: (name) => {
+                    const matched = currentProfileRows.find((r) => r.artist_name === name);
+                    openAvatarSourceModal({
+                        artistName: name,
+                        currentAvatarURL: matched?.avatar_url || '',
+                        onFetched: () => { loadProfiles(); loadTopArtists(); },
+                    });
+                },
+            });
+            state.selectedIds.clear();
+            state.selectedNames.clear();
+            loadProfiles();
+            loadTopArtists();
+        } catch {
+            // api 层已 toast 错误
+        } finally {
+            if (btn) {
+                btn.disabled = state.selectedIds.size === 0;
+                btn.textContent = origText || '批量补齐选中头像';
+            }
+        }
+    };
+
     const loadProfiles = async () => {
-        const res = await api.get('/api/artist-profiles', { keyword: state.keyword, limit: state.limit, offset: state.offset });
+        const res = await api.get('/api/artist-profiles', {
+            keyword: state.keyword,
+            missing_avatar: state.missingAvatar ? '1' : '',
+            limit: state.limit,
+            offset: state.offset,
+        });
+        currentProfileRows = res.items || [];
         renderDataTable({
             container: root.querySelector('#arTableHost'),
-            rows: res.items || [],
+            rows: currentProfileRows,
             total: res.total || 0,
             limit: state.limit,
             offset: state.offset,
+            selectable: true,
+            selectedIds: state.selectedIds,
+            footerActionsHtml: buildProfileFooterActionsHtml(),
+            onSelectionChange: () => {
+                syncSelectedNamesFromRows(currentProfileRows);
+                updateProfileFooterActions();
+            },
+            onFooterAction: (act, btn) => {
+                if (act === 'batch-avatar') handleBatchAvatar(btn);
+                else if (act === 'clear-selection') {
+                    state.selectedIds.clear();
+                    state.selectedNames.clear();
+                    loadProfiles();
+                }
+            },
             onPageChange: (n) => { state.offset = n; loadProfiles(); },
             onRowAction: async (act, row) => {
                 if (act === 'edit') {
@@ -626,6 +1054,12 @@ export async function renderArtists(root, ctx) {
                         profile: row,
                         onImported: () => { loadProfiles(); loadAliases(); },
                     });
+                } else if (act === 'auto_avatar') {
+                    openAvatarSourceModal({
+                        artistName: row.artist_name,
+                        currentAvatarURL: row.avatar_url || '',
+                        onFetched: () => { loadProfiles(); loadTopArtists(); },
+                    });
                 } else if (act === 'backfill') {
                     openArtistBackfillModal({
                         sourceArtist: row.artist_name,
@@ -636,6 +1070,8 @@ export async function renderArtists(root, ctx) {
                     const ok = await confirmAction({ title: '删除艺术家资料', message: `确认删除 <strong>${esc(row.artist_name)}</strong> 的资料记录？`, confirmText: '删除', danger: true });
                     if (!ok) return;
                     await api.del(`/api/admin/artist-profiles/${row.id}`);
+                    state.selectedIds.delete(row.id);
+                    state.selectedNames.delete(row.id);
                     showToast('已删除', 'ok');
                     loadProfiles();
                     loadTopArtists();
@@ -644,7 +1080,7 @@ export async function renderArtists(root, ctx) {
             columns: [
                 { key: 'id', label: 'ID', cls: 'cell-mono' },
                 { key: 'avatar', label: '头像', render: (r) => r.avatar_url ? `<img src="${esc(mediaURL(r.avatar_url))}" style="width:28px;height:28px;border-radius:50%;object-fit:cover;" />` : '<span class="chip">无</span>' },
-                { key: 'artist_name', label: '名称', render: (r) => `<a href="#/albums?keyword=${encodeURIComponent(r.artist_name)}"><strong>${esc(r.artist_name)}</strong></a>` },
+                { key: 'artist_name', label: '名称', render: (r) => `<a class="entity-link" href="#/artists/${r.id}"><strong>${esc(r.artist_name)}</strong></a>` },
                 {
                     key: 'artist_mbid', label: 'MBID', cls: 'cell-mono',
                     render: (r) => r.artist_mbid
@@ -653,7 +1089,7 @@ export async function renderArtists(root, ctx) {
                 },
                 { key: 'normalized_artist_key', label: '归一化 Key', cls: 'cell-mono' },
                 { key: 'updated_at', label: '更新时间', render: (r) => fmtTime(r.updated_at) },
-                { key: 'actions', label: '操作', render: () => `<div class="cell-actions"><button class="btn btn-sm" data-row-action="mb_aliases">MB 别名</button><button class="btn btn-sm" data-row-action="backfill">纠偏</button><button class="btn btn-sm" data-row-action="edit">编辑</button><button class="btn btn-sm btn-danger" data-row-action="delete">删除</button></div>` },
+                { key: 'actions', label: '操作', render: () => `<div class="cell-actions"><button class="btn btn-sm" data-row-action="auto_avatar">头像管理</button><button class="btn btn-sm" data-row-action="mb_aliases">MB 别名</button><button class="btn btn-sm" data-row-action="backfill">纠偏</button><button class="btn btn-sm" data-row-action="edit">编辑</button><button class="btn btn-sm btn-danger" data-row-action="delete">删除</button></div>` },
             ],
         });
     };
@@ -735,14 +1171,12 @@ export async function renderArtists(root, ctx) {
     const renderCandidateDropdown = (items) => {
         const dropdown = root.querySelector('#arCandidateDropdown');
         if (!dropdown) return;
-        const onlyMissing = root.querySelector('#arOnlyMissingAvatar')?.checked;
-        const filtered = onlyMissing ? items.filter((c) => !c.has_avatar) : items;
 
-        if (!filtered.length) {
-            dropdown.innerHTML = '<div class="form-hint" style="padding:10px 12px;">未匹配到曲库艺人，可直接点「跳过头像加入」手动建档。</div>';
+        if (!items.length) {
+            dropdown.innerHTML = '<div class="form-hint" style="padding:10px 12px;">未匹配到曲库艺人，可直接点「加入资料库」手动建档。</div>';
             return;
         }
-        dropdown.innerHTML = filtered.map((c) => {
+        dropdown.innerHTML = items.map((c) => {
             const avatarTag = c.has_avatar ? '<span class="chip ok">有头像</span>' : '<span class="chip">无头像</span>';
             const profileTag = c.has_profile ? '<span class="chip info">已建档</span>' : '<span class="chip warn">未建档</span>';
             const mbTag = c.artist_mbid ? '<span class="chip accent">MBID</span>' : '';
@@ -763,7 +1197,6 @@ export async function renderArtists(root, ctx) {
                 e.preventDefault();
                 const name = el.dataset.pickArtist;
                 root.querySelector('#arCandidateSearch').value = name;
-                root.querySelector('#arUploadName').value = name;
                 dropdown.style.display = 'none';
             });
         });
@@ -833,51 +1266,57 @@ export async function renderArtists(root, ctx) {
         setTimeout(() => { candidateDropdown.style.display = 'none'; }, 150);
     });
     candidateSearchInput.addEventListener('input', () => {
-        root.querySelector('#arUploadName').value = candidateSearchInput.value.trim();
         candidateDropdown.style.display = 'block';
         clearTimeout(searchTimer);
         searchTimer = setTimeout(() => searchCandidates(candidateSearchInput.value), 220);
     });
-    root.querySelector('#arOnlyMissingAvatar').onchange = () => {
-        if (candidateDropdown.style.display !== 'none') {
-            searchCandidates(candidateSearchInput.value);
-        }
-    };
 
-    root.querySelector('#arAddWithoutAvatarBtn').onclick = async () => {
-        const name = (root.querySelector('#arUploadName').value || candidateSearchInput.value || '').trim();
-        if (!name) { showToast('请先选择或输入艺术家名称', 'warn'); return; }
-        const btn = root.querySelector('#arAddWithoutAvatarBtn');
+    const quickAddArtist = async (openAvatarAfter) => {
+        const name = (candidateSearchInput.value || '').trim();
+        if (!name) { showToast('请先搜索选择或输入艺术家名称', 'warn'); return; }
+        const btn = root.querySelector(openAvatarAfter ? '#arQuickAddAndAvatarBtn' : '#arQuickAddBtn');
         btn.disabled = true;
         try {
             await api.post('/api/admin/artist-profiles', { artist_name: name });
             showToast(`已添加艺术家资料：${name}`, 'ok');
             loadProfiles();
             loadTopArtists();
+            if (openAvatarAfter) {
+                openAvatarSourceModal({
+                    artistName: name,
+                    onFetched: () => { loadProfiles(); loadTopArtists(); },
+                });
+            }
         } catch (err) {
-            showToast(err.message || '添加失败（可能已存在）', 'warn');
+            if (openAvatarAfter) {
+                // 若资料已存在，仍直接打开该艺人的头像管理弹窗方便继续操作。
+                openAvatarSourceModal({
+                    artistName: name,
+                    onFetched: () => { loadProfiles(); loadTopArtists(); },
+                });
+            } else {
+                showToast(err.message || '添加失败（可能已存在）', 'warn');
+            }
         } finally {
             btn.disabled = false;
         }
     };
 
-    root.querySelector('#arUploadBtn').onclick = () => {
-        const name = root.querySelector('#arUploadName').value.trim();
-        const file = root.querySelector('#arUploadFile').files?.[0];
-        if (!name || !file) { showToast('请填写艺术家名称并选择图片', 'warn'); return; }
-        const reader = new FileReader();
-        reader.onload = async () => {
-            await api.post('/api/artist-profiles/avatar', { artist_name: name, data: reader.result });
-            showToast(`已上传 ${name} 头像`, 'ok');
-            root.querySelector('#arUploadFile').value = '';
-            loadProfiles();
-            loadTopArtists();
-        };
-        reader.readAsDataURL(file);
+    root.querySelector('#arQuickAddBtn').onclick = () => quickAddArtist(false);
+    root.querySelector('#arQuickAddAndAvatarBtn').onclick = () => quickAddArtist(true);
+    root.querySelector('#arOnlyMissingAvatar').onchange = (e) => {
+        state.missingAvatar = Boolean(e.target.checked);
+        state.offset = 0;
+        state.selectedIds.clear();
+        state.selectedNames.clear();
+        loadProfiles();
     };
     root.querySelector('#arSearchBtn').onclick = () => {
         state.keyword = root.querySelector('#arKeyword').value.trim();
+        state.missingAvatar = Boolean(root.querySelector('#arOnlyMissingAvatar')?.checked);
         state.offset = 0;
+        state.selectedIds.clear();
+        state.selectedNames.clear();
         loadProfiles();
     };
     root.querySelector('#arKeyword').addEventListener('keydown', (e) => {

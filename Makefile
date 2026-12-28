@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-.PHONY: help init backend start stop restart reload status logs sonic-applemusic-helper sonic-audirvana-helper macos dmg install-macos client-install ios ipad test test-go test-bridge ui-snapshots ui-verify-ios release-local release clean
+.PHONY: help init backend start stop restart reload status logs sonic-helper macos dmg install-macos client-install ios ipad test test-go test-bridge ui-snapshots ui-verify-ios release-local release clean
 
 # 自动探测 Go 编译器（优先 PATH，其次 asdf 活跃版本）
 GO_BIN := $(shell command -v go 2>/dev/null)
@@ -21,11 +21,11 @@ help:
 	@echo "  make init            编译后端并安装/重载 launchd 守护服务"
 	@echo "  make start           启动 launchd 托管的 sonic-lens 服务"
 	@echo "  make stop            停止 launchd 服务"
-	@echo "  make restart         停止、重新编译最新 Go 后端并启动"
-	@echo "  make reload          不编译直接重启已有二进制服务"
+	@echo "  make restart         先原子编译最新 Go 后端，再原地重启 (kickstart -k)"
+	@echo "  make reload          不编译直接原地重启已有二进制服务 (kickstart -k)"
 	@echo "  make status          查看 launchd 任务与 8082 端口状态"
 	@echo "  make logs            实时追踪服务 stdout/stderr 日志"
-	@echo "  make sonic-applemusic-helper 编译 Apple Music 原生事件采集 Helper"
+	@echo "  make sonic-helper    编译 Apple Music 与 Audirvana 原生事件采集 Helper"
 	@echo ""
 	@echo "🍏 macOS 客户端 (Soniclens Bridge):"
 	@echo "  make macos           仅编译 Release 版 Soniclens Bridge.app"
@@ -73,14 +73,11 @@ status:
 logs:
 	@zsh ./sonic-lens-run.sh logs
 
-sonic-applemusic-helper:
+sonic-helper:
 	@mkdir -p ./shell/bin
 	@swiftc -O -framework Foundation -framework AppKit -framework ScriptingBridge ./tools/sonic-applemusic-helper/main.swift -o ./shell/bin/sonic-applemusic-helper
 	@chmod +x ./shell/bin/sonic-applemusic-helper
 	@echo "✅ 编译完成: ./shell/bin/sonic-applemusic-helper"
-
-sonic-audirvana-helper:
-	@mkdir -p ./shell/bin
 	@swiftc -O -framework Foundation -framework AppKit ./tools/sonic-audirvana-helper/main.swift -o ./shell/bin/sonic-audirvana-helper
 	@chmod +x ./shell/bin/sonic-audirvana-helper
 	@echo "✅ 编译完成: ./shell/bin/sonic-audirvana-helper"

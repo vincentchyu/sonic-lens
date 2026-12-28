@@ -268,7 +268,8 @@ final class WindowResizeLayoutTests: XCTestCase {
             ratingDistribution: [0, 2, 8, 25, 65],
             tags: ["2010s", "2014", "folk", "indie", "rock"],
             externalResources: [],
-            trackList: nil
+            trackList: nil,
+            listenedMarkedAt: nil
         )
     }
 

@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,18 +12,21 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	neodbsdk "github.com/vincentchyu/neodb-go"
 
 	neodblogic "github.com/vincentchyu/sonic-lens/internal/logic/neodb"
 )
 
 type stubNeoDBService struct {
-	getFn        func(ctx context.Context, albumID int64) (*neodblogic.AlbumNeoDBView, error)
-	candidatesFn func(ctx context.Context, albumID int64, customQuery string) ([]neodblogic.CandidateView, error)
-	bindFn       func(ctx context.Context, albumID int64, uuidOrURL string, confirmed bool) (*neodblogic.AlbumNeoDBView, error)
-	refreshFn    func(ctx context.Context, albumID int64) (*neodblogic.AlbumNeoDBView, error)
-	unbindFn     func(ctx context.Context, albumID int64) error
-	previewFn    func(ctx context.Context, albumID int64, commentLimit, reviewLimit int) (*neodblogic.ContextPreview, error)
-	autoMatchFn  func(ctx context.Context, albumID int64, commentLimit, reviewLimit int, autoMatch bool) (*neodblogic.ContextPreview, error)
+	getFn          func(ctx context.Context, albumID int64) (*neodblogic.AlbumNeoDBView, error)
+	candidatesFn   func(ctx context.Context, albumID int64, customQuery string) ([]neodblogic.CandidateView, error)
+	bindFn         func(ctx context.Context, albumID int64, uuidOrURL string, confirmed bool) (*neodblogic.AlbumNeoDBView, error)
+	refreshFn      func(ctx context.Context, albumID int64) (*neodblogic.AlbumNeoDBView, error)
+	unbindFn       func(ctx context.Context, albumID int64) error
+	previewFn      func(ctx context.Context, albumID int64, commentLimit, reviewLimit int) (*neodblogic.ContextPreview, error)
+	autoMatchFn    func(ctx context.Context, albumID int64, commentLimit, reviewLimit int, autoMatch bool) (*neodblogic.ContextPreview, error)
+	markPreviewFn  func(ctx context.Context, albumID int64) (*neodblogic.MarkAlbumListenedPreview, error)
+	markListenedFn func(ctx context.Context, albumID int64) (*neodblogic.MarkAlbumListenedPreview, error)
 }
 
 func (s *stubNeoDBService) GetAlbumNeoDB(ctx context.Context, albumID int64) (*neodblogic.AlbumNeoDBView, error) {
@@ -42,6 +47,14 @@ func (s *stubNeoDBService) RefreshAlbum(ctx context.Context, albumID int64) (*ne
 
 func (s *stubNeoDBService) UnbindAlbum(ctx context.Context, albumID int64) error {
 	return s.unbindFn(ctx, albumID)
+}
+
+func (s *stubNeoDBService) PreviewMarkAlbumListened(ctx context.Context, albumID int64) (*neodblogic.MarkAlbumListenedPreview, error) {
+	return s.markPreviewFn(ctx, albumID)
+}
+
+func (s *stubNeoDBService) MarkAlbumListened(ctx context.Context, albumID int64) (*neodblogic.MarkAlbumListenedPreview, error) {
+	return s.markListenedFn(ctx, albumID)
 }
 
 func (s *stubNeoDBService) BuildContextPreview(ctx context.Context, albumID int64, commentLimit, reviewLimit int) (*neodblogic.ContextPreview, error) {
@@ -82,6 +95,12 @@ func TestAlbumNeoDBRoutes(t *testing.T) {
 		},
 		unbindFn: func(ctx context.Context, albumID int64) error {
 			return nil
+		},
+		markPreviewFn: func(context.Context, int64) (*neodblogic.MarkAlbumListenedPreview, error) {
+			return &neodblogic.MarkAlbumListenedPreview{AlbumID: 1, AlbumTitle: "如意里", PlayRecordCount: 4}, nil
+		},
+		markListenedFn: func(context.Context, int64) (*neodblogic.MarkAlbumListenedPreview, error) {
+			return &neodblogic.MarkAlbumListenedPreview{AlbumID: 1, AlbumTitle: "如意里", PlayRecordCount: 4, ExistingShelfType: "complete"}, nil
 		},
 		previewFn: func(ctx context.Context, albumID int64, commentLimit, reviewLimit int) (*neodblogic.ContextPreview, error) {
 			return &neodblogic.ContextPreview{
@@ -149,7 +168,39 @@ func TestAlbumNeoDBRoutes(t *testing.T) {
 	require.Equal(t, -1, gotReviewLimit)
 	require.False(t, gotAutoMatch)
 
-	// 7. DELETE 解绑
+	// 7. 预览与执行 NeoDB 已听标记。
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/albums/1/neodb/listened-preview", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), `"play_record_count":4`)
+
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/albums/1/neodb/mark-listened", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), `"existing_shelf_type":"complete"`)
+
+	stub.markPreviewFn = func(context.Context, int64) (*neodblogic.MarkAlbumListenedPreview, error) {
+		return nil, neodblogic.ErrNeoDBTokenNotConfigured
+	}
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/albums/1/neodb/listened-preview", nil))
+	require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+
+	stub.markPreviewFn = func(context.Context, int64) (*neodblogic.MarkAlbumListenedPreview, error) {
+		return nil, errors.New("数据库连接失败")
+	}
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/albums/1/neodb/listened-preview", nil))
+	require.Equal(t, http.StatusInternalServerError, rec.Code)
+
+	stub.markPreviewFn = func(context.Context, int64) (*neodblogic.MarkAlbumListenedPreview, error) {
+		return nil, fmt.Errorf("包装远端错误: %w", &neodbsdk.APIError{StatusCode: http.StatusBadGateway})
+	}
+	rec = httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/albums/1/neodb/listened-preview", nil))
+	require.Equal(t, http.StatusBadGateway, rec.Code)
+
+	// 8. DELETE 解绑
 	rec = httptest.NewRecorder()
 	r.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/albums/1/neodb", nil))
 	require.Equal(t, http.StatusOK, rec.Code)

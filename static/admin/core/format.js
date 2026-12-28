@@ -49,9 +49,40 @@ export function setMediaBaseURL(base) {
 export function mediaURL(raw) {
     const val = String(raw || '').trim();
     if (!val) return '';
-    if (/^(https?:|data:|blob:)/i.test(val) || val.startsWith('/static/')) return val;
+    if (/^(data:|blob:)/i.test(val) || val.startsWith('/static/')) return val;
+    if (/^https?:\/\//i.test(val)) {
+        return normalizeLegacyMediaURL(val);
+    }
     if (!mediaBaseURL) return val;
     return val.startsWith('/') ? `${mediaBaseURL}${val}` : `${mediaBaseURL}/${val}`;
+}
+
+function normalizeLegacyMediaURL(raw) {
+    try {
+        const url = new URL(raw, window.location.href);
+        // 非回环绝对 URL（正式 CDN、局域网对象存储或 Last.fm 外链）一律原样保留，
+        // 严禁剥离 mediaBaseURL origin，否则会把对象存储请求打到后台自身导致 404 裂图。
+        if (!isLoopbackHost(url.hostname)) return raw;
+        // 本机直接访问时保留回环绝对 URL（包括端口，如 :9000）。
+        if (isLoopbackHost(window.location.hostname)) return raw;
+        // 从局域网/远程域名访问后台时，历史固化的 127.0.0.1 会指向访问者本机：
+        // 若配置了非回环 mediaBaseURL，替换为 mediaBaseURL + 路径；否则退回同源相对路径由反代承载。
+        const path = url.pathname + url.search + url.hash;
+        if (mediaBaseURL) {
+            const mediaBase = new URL(mediaBaseURL, window.location.href);
+            if (!isLoopbackHost(mediaBase.hostname)) {
+                return `${mediaBase.origin}${path}`;
+            }
+        }
+        return path;
+    } catch {
+        return raw;
+    }
+}
+
+function isLoopbackHost(host) {
+    const value = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
+    return value === '127.0.0.1' || value === 'localhost' || value === '::1';
 }
 
 export function tierLabel(tier) {

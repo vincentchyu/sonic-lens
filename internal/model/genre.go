@@ -40,7 +40,7 @@ func NormalizeGenreQueryToken(genre string) string {
 // Genre represents a music genre
 type Genre struct {
 	ID        int64     `gorm:"column:id;type:int;primaryKey;autoIncrement" json:"id"`
-	Name      string    `gorm:"column:name;type:varchar(255);not null;unique;index:idx_genre_name" json:"name"`
+	Name      string    `gorm:"column:name;type:varchar(255);not null;unique" json:"name"`
 	NameZh    string    `gorm:"column:name_zh;type:varchar(255)" json:"name_zh"`
 	Extra     string    `gorm:"column:extra;type:text" json:"extra"`
 	PlayCount int64     `gorm:"column:play_count;type:bigint" json:"play_count"`

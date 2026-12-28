@@ -1,4 +1,5 @@
 import { api } from '../core/api.js';
+import { artistLinkHTML } from '../core/artist_nav.js';
 import { esc, fmtTime } from '../core/format.js';
 import { renderDataTable } from '../components/data_table.js';
 import { openEditDrawer } from '../components/edit_drawer.js';
@@ -68,7 +69,7 @@ export async function renderInsights(root, ctx) {
             },
             columns: [
                 { key: 'id', label: 'ID', cls: 'cell-mono' },
-                { key: 'target', label: '对象', render: (r) => `<strong>${esc(state.target === 'album' ? r.album : r.track)}</strong><div class="form-hint">${esc(r.artist)}</div>` },
+                { key: 'target', label: '对象', render: (r) => `<strong>${esc(state.target === 'album' ? r.album : r.track)}</strong><div class="form-hint">${artistLinkHTML(r.artist, 0, { cls: 'form-hint' })}</div>` },
                 { key: 'llm_provider', label: '模型来源', render: (r) => `<span class="chip">${esc(r.llm_provider || '-')}</span>` },
                 { key: 'votes', label: '赞/踩', cls: 'cell-mono', render: (r) => `${r.like_count || 0} / ${r.dislike_count || 0}` },
                 { key: 'is_disabled', label: '状态', render: (r) => r.is_disabled ? '<span class="chip danger">禁用</span>' : '<span class="chip ok">启用</span>' },

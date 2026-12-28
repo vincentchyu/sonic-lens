@@ -687,3 +687,91 @@ func SetFavorite(ctx context.Context, artist, track string, favorited bool) erro
 
 	return nil
 }
+
+// FetchArtistImages 调用 artist.getInfo 返回艺术家全部尺寸头像候选（按 Last.fm 原始顺序）。
+// mbid 与 artist 至少提供一个，mbid 优先；原始响应结构一并返回供上层落库溯源。
+func FetchArtistImages(ctx context.Context, mbid, artist string) ([]ArtistImage, *ArtistGetInfoResult, error) {
+	spanCtx, span := startClientSpan(
+		ctx,
+		"lastfm.artist.get_info",
+		attribute.String("lastfm.operation", "artist.get_info"),
+	)
+	defer span.End()
+
+	if lastfmApi == nil || lastfmApi.client == nil {
+		err := errors.New("last.fm api not initialized")
+		alog.Warn(spanCtx, "Last.fm API 未初始化，无法拉取艺术家头像")
+		markSpanError(span, err)
+		return nil, nil, err
+	}
+
+	result, err := lastfmApi.client.ArtistGetInfo(spanCtx, mbid, artist)
+	if err != nil {
+		if IsProRequiredError(err) {
+			markExtendedAPIProRequired(spanCtx, "artist.getInfo", err)
+		} else {
+			alog.Warn(spanCtx, "获取 Last.fm 艺术家信息失败", zap.String("mbid", mbid), zap.String("artist", artist), zap.Error(err))
+		}
+		markSpanError(span, err)
+		return nil, nil, err
+	}
+
+	images := make([]ArtistImage, 0, len(result.Images))
+	for _, img := range result.Images {
+		if strings.TrimSpace(img.URL) == "" {
+			continue
+		}
+		images = append(images, img)
+	}
+	alog.Info(
+		spanCtx,
+		"Last.fm 艺术家头像候选拉取完成",
+		zap.String("mbid", result.Mbid),
+		zap.String("artist", result.Name),
+		zap.Int("image_count", len(images)),
+	)
+	return images, result, nil
+}
+
+// SearchArtistMBID 调用 artist.search 按名字检索艺术家，返回匹配度最高的候选 MBID 与名称。
+// Last.fm 无匹配或候选均无 MBID 时返回错误，由调用方决定降级策略。
+func SearchArtistMBID(ctx context.Context, artist string) (mbid string, name string, err error) {
+	spanCtx, span := startClientSpan(
+		ctx,
+		"lastfm.artist.search",
+		attribute.String("lastfm.operation", "artist.search"),
+	)
+	defer span.End()
+
+	if lastfmApi == nil || lastfmApi.client == nil {
+		err := errors.New("last.fm api not initialized")
+		alog.Warn(spanCtx, "Last.fm API 未初始化，无法检索艺术家 MBID")
+		markSpanError(span, err)
+		return "", "", err
+	}
+
+	result, err := lastfmApi.client.ArtistSearch(spanCtx, artist)
+	if err != nil {
+		alog.Warn(spanCtx, "Last.fm 艺术家检索失败", zap.String("artist", artist), zap.Error(err))
+		markSpanError(span, err)
+		return "", "", err
+	}
+
+	for _, item := range result.Artists {
+		if strings.TrimSpace(item.Mbid) == "" {
+			continue
+		}
+		alog.Info(
+			spanCtx,
+			"Last.fm 艺术家 MBID 检索命中",
+			zap.String("query", artist),
+			zap.String("mbid", item.Mbid),
+			zap.String("matched_name", item.Name),
+		)
+		return item.Mbid, item.Name, nil
+	}
+
+	err = fmt.Errorf("last.fm artist.search 未找到「%s」的 MBID", artist)
+	markSpanError(span, err)
+	return "", "", err
+}

@@ -14,15 +14,17 @@ import (
 
 // ArtistProfile 维护艺术家轻量资料，供首页热门艺术家在响应层补充头像信息。
 type ArtistProfile struct {
-	ID                  int64     `gorm:"column:id;type:bigint;primaryKey;autoIncrement" json:"id"`
-	ArtistName          string    `gorm:"column:artist_name;type:varchar(255);not null;uniqueIndex:uk_artist_profile_artist_name" json:"artist_name"`
-	NormalizedArtistKey string    `gorm:"column:normalized_artist_key;type:varchar(255);not null;uniqueIndex:uk_artist_profile_normalized_key" json:"normalized_artist_key"`
-	ArtistMBID          string    `gorm:"column:artist_mbid;type:varchar(64);default:'';index:idx_artist_profile_mbid" json:"artist_mbid"`
-	AvatarURL           string    `gorm:"column:avatar_url;type:varchar(1024)" json:"avatar_url"`
-	AvatarMime          string    `gorm:"column:avatar_mime;type:varchar(128)" json:"avatar_mime"`
-	AvatarObjectKey     string    `gorm:"column:avatar_object_key;type:varchar(512);index:idx_artist_profile_avatar_object_key" json:"avatar_object_key"`
-	CreatedAt           time.Time `gorm:"column:created_at;type:timestamp;default:CURRENT_TIMESTAMP" json:"created_at"`
-	UpdatedAt           time.Time `gorm:"column:updated_at;type:timestamp;default:CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP" json:"updated_at"`
+	ID                  int64  `gorm:"column:id;type:bigint;primaryKey;autoIncrement" json:"id"`
+	ArtistName          string `gorm:"column:artist_name;type:varchar(255);not null;uniqueIndex:uk_artist_profile_artist_name" json:"artist_name"`
+	NormalizedArtistKey string `gorm:"column:normalized_artist_key;type:varchar(255);not null;uniqueIndex:uk_artist_profile_normalized_key" json:"normalized_artist_key"`
+	ArtistMBID          string `gorm:"column:artist_mbid;type:varchar(64);default:'';index:idx_artist_profile_mbid" json:"artist_mbid"`
+	AvatarURL           string `gorm:"column:avatar_url;type:varchar(1024)" json:"avatar_url"`
+	AvatarMime          string `gorm:"column:avatar_mime;type:varchar(128)" json:"avatar_mime"`
+	AvatarObjectKey     string `gorm:"column:avatar_object_key;type:varchar(512);index:idx_artist_profile_avatar_object_key" json:"avatar_object_key"`
+	// AvatarSourceMeta 保存最近一次外部头像拉取的原始响应 JSON，用于溯源核对来源与候选图片。
+	AvatarSourceMeta string    `gorm:"column:avatar_source_meta;type:text" json:"avatar_source_meta"`
+	CreatedAt        time.Time `gorm:"column:created_at;type:timestamp;default:CURRENT_TIMESTAMP" json:"created_at"`
+	UpdatedAt        time.Time `gorm:"column:updated_at;type:timestamp;default:CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP" json:"updated_at"`
 }
 
 func (ArtistProfile) TableName() string {
@@ -31,6 +33,11 @@ func (ArtistProfile) TableName() string {
 
 // ListArtistProfiles 返回艺术家资料分页结果。
 func ListArtistProfiles(ctx context.Context, limit, offset int, keyword string) ([]ArtistProfile, int64, error) {
+	return ListArtistProfilesWithFilter(ctx, limit, offset, keyword, false)
+}
+
+// ListArtistProfilesWithFilter 返回支持缺头像筛选的艺术家资料分页结果。
+func ListArtistProfilesWithFilter(ctx context.Context, limit, offset int, keyword string, missingAvatarOnly bool) ([]ArtistProfile, int64, error) {
 	if limit <= 0 {
 		limit = 20
 	}
@@ -42,6 +49,9 @@ func ListArtistProfiles(ctx context.Context, limit, offset int, keyword string) 
 	}
 
 	db := GetDB().WithContext(ctx).Model(&ArtistProfile{})
+	if missingAvatarOnly {
+		db = db.Where("(avatar_url = '' OR avatar_url IS NULL) AND (avatar_object_key = '' OR avatar_object_key IS NULL)")
+	}
 	keyword = strings.TrimSpace(keyword)
 	if keyword != "" {
 		like := "%" + keyword + "%"
@@ -280,6 +290,8 @@ func upsertArtistProfileTx(tx *gorm.DB, profile *ArtistProfile) error {
 	profile.AvatarURL = strings.TrimSpace(profile.AvatarURL)
 	profile.AvatarMime = strings.TrimSpace(profile.AvatarMime)
 	profile.AvatarObjectKey = strings.TrimSpace(profile.AvatarObjectKey)
+	profile.AvatarSourceMeta = strings.TrimSpace(profile.AvatarSourceMeta)
+	profile.ArtistMBID = strings.TrimSpace(profile.ArtistMBID)
 	if profile.ArtistName == "" || profile.NormalizedArtistKey == "" {
 		return fmt.Errorf("artist name is required")
 	}
@@ -298,7 +310,13 @@ func upsertArtistProfileTx(tx *gorm.DB, profile *ArtistProfile) error {
 			"avatar_url":            profile.AvatarURL,
 			"avatar_mime":           profile.AvatarMime,
 			"avatar_object_key":     profile.AvatarObjectKey,
-			"updated_at":            now,
+			"avatar_source_meta":    profile.AvatarSourceMeta,
+			// artist_mbid 仅在数据库原值为空且传入非空时补齐，绝不覆盖人工维护的权威 MBID。
+			"artist_mbid": gorm.Expr(
+				"CASE WHEN (artist_mbid = '' OR artist_mbid IS NULL) AND ? <> '' THEN ? ELSE artist_mbid END",
+				profile.ArtistMBID, profile.ArtistMBID,
+			),
+			"updated_at": now,
 		}),
 	}).Create(profile).Error; err != nil {
 		return err
@@ -328,6 +346,46 @@ func GetArtistProfileByID(ctx context.Context, id int64) (*ArtistProfile, error)
 	}
 	var profile ArtistProfile
 	if err := GetDB().WithContext(ctx).Where("id = ?", id).First(&profile).Error; err != nil {
+		return nil, err
+	}
+	return &profile, nil
+}
+
+// UpdateArtistProfileAvatar 仅更新头像三字段与溯源 JSON，不触碰 artist_name/artist_mbid 等其他列。
+func UpdateArtistProfileAvatar(ctx context.Context, normalizedKey string, avatarURL, avatarMime, avatarObjectKey, sourceMeta string) error {
+	if strings.TrimSpace(normalizedKey) == "" {
+		return fmt.Errorf("normalized artist key is required")
+	}
+	return GetDB().WithContext(ctx).Model(&ArtistProfile{}).
+		Where("normalized_artist_key = ?", strings.TrimSpace(normalizedKey)).
+		Updates(map[string]interface{}{
+			"avatar_url":         strings.TrimSpace(avatarURL),
+			"avatar_mime":        strings.TrimSpace(avatarMime),
+			"avatar_object_key":  strings.TrimSpace(avatarObjectKey),
+			"avatar_source_meta": strings.TrimSpace(sourceMeta),
+			"updated_at":         time.Now(),
+		}).Error
+}
+
+// UpdateArtistProfileMBID 仅在档案 MBID 为空时回填，避免覆盖人工确认过的权威 MBID。
+func UpdateArtistProfileMBID(ctx context.Context, id int64, mbid string) error {
+	if id <= 0 || strings.TrimSpace(mbid) == "" {
+		return fmt.Errorf("artist profile id and mbid are required")
+	}
+	return GetDB().WithContext(ctx).Model(&ArtistProfile{}).
+		Where("id = ? AND (artist_mbid = '' OR artist_mbid IS NULL)", id).
+		Update("artist_mbid", strings.TrimSpace(mbid)).Error
+}
+
+// GetArtistProfileByNormalizedKey 按归一化索引键查询艺术家资料。
+func GetArtistProfileByNormalizedKey(ctx context.Context, normalizedKey string) (*ArtistProfile, error) {
+	if strings.TrimSpace(normalizedKey) == "" {
+		return nil, gorm.ErrRecordNotFound
+	}
+	var profile ArtistProfile
+	if err := GetDB().WithContext(ctx).
+		Where("normalized_artist_key = ?", strings.TrimSpace(normalizedKey)).
+		First(&profile).Error; err != nil {
 		return nil, err
 	}
 	return &profile, nil

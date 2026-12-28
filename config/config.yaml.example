@@ -146,13 +146,31 @@ neodb:
   timeoutSeconds: 8
   excludeHandles: []                            # 可填入自身账号以过滤自引用短评
 
+# 艺术家头像自动补齐（可插拔多源，按 providers 顺序级联）
+# 可选实现者：fanarttv（按 MBID 精确匹配，高质量）、deezer（免 Key 兜底）、lastfm（需 Pro 订阅）
+artistAvatar:
+  providers:
+    - fanarttv
+    - deezer
+  fanartTv:
+    apiKey: ""                                  # 可选，或通过环境变量 FANART_TV_API_KEY 注入；留空自动跳过
+    baseUrl: "https://webservice.fanart.tv/v3"
+    timeoutSeconds: 8
+  deezer:
+    enabled: true                               # 免 API Key，默认开启
+    baseUrl: "https://api.deezer.com"
+    timeoutSeconds: 8
+
 # 对象存储配置（MinIO / S3 / R2；关闭或初始化失败时回退内存封面存储）
 # 也支持环境变量：OBJECT_STORAGE_ENABLED / ENDPOINT / BUCKET / REGION / ACCESS_KEY_ID / SECRET_ACCESS_KEY / CDN_URL
 objectStorage:
   enabled: false
   provider: "s3"
   endpoint: "http://127.0.0.1:9000"
-  bucket: "album"
+  # 声明独立物理 bucket 列表；扩充新业务 bucket 只需追加一行，底层存储与同源代理自动生效。
+  buckets:
+    - "album"
+    - "artist"
   region: "auto"
   accessKeyId: ""
   secretAccessKey: ""

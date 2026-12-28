@@ -13,7 +13,7 @@ import (
 type TrackAlbum struct {
 	ID                     int64     `gorm:"column:id;type:bigint;primaryKey;autoIncrement" json:"id"`
 	TrackID                int64     `gorm:"column:track_id;type:bigint;not null;index:idx_ta_track_album" json:"track_id"`
-	AlbumID                int64     `gorm:"column:album_id;type:bigint;not null;index:idx_ta_track_album;index:idx_ta_album_id;index:idx_ta_album_disc_track" json:"album_id"`
+	AlbumID                int64     `gorm:"column:album_id;type:bigint;not null;index:idx_ta_track_album;index:idx_ta_album_disc_track" json:"album_id"`
 	TrackNumber            int8      `gorm:"column:track_number;type:tinyint;index:idx_ta_album_disc_track" json:"track_number"`
 	DiscNumber             int8      `gorm:"column:disc_number;type:tinyint;default:1;index:idx_ta_album_disc_track" json:"disc_number"` // 碟号
 	MusicBrainzRecordingID string    `gorm:"column:mb_recording_id;type:varchar(255)" json:"mb_recording_id"`                            // MusicBrainz Recording ID 冗余

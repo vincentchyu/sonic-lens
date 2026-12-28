@@ -46,6 +46,7 @@ func newPendingAlbumServiceTestDB(t *testing.T, name string) *gorm.DB {
 				source TEXT,
 				bundle_id TEXT,
 				unique_id TEXT,
+				merged_into_track_id INTEGER NOT NULL DEFAULT 0,
 				created_at DATETIME,
 				updated_at DATETIME
 			)

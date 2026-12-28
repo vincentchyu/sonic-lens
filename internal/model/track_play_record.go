@@ -11,6 +11,7 @@ import (
 
 	"github.com/vincentchyu/sonic-lens/common"
 	"github.com/vincentchyu/sonic-lens/config"
+	"github.com/vincentchyu/sonic-lens/core/objectstorage"
 )
 
 // 索引优化建议:
@@ -83,7 +84,7 @@ type HourlyPlayTrendData struct {
 // TrackPlayRecord 对应 track_play_records 表
 type TrackPlayRecord struct {
 	ID                   int64                          `gorm:"column:id;type:bigint;primaryKey;autoIncrement;index:idx_play_time_id,sort:desc,priority:2" json:"id"`
-	Artist               string                         `gorm:"column:artist;type:varchar(180);not null;index:idx_track_play_records_artist;index:idx_track_play_records_identity_subtitle" json:"artist"`
+	Artist               string                         `gorm:"column:artist;type:varchar(180);not null;index:idx_track_play_records_identity_subtitle" json:"artist"`
 	AlbumArtist          string                         `gorm:"column:album_artist;type:varchar(180)" json:"album_artist"`
 	Track                string                         `gorm:"column:track;type:varchar(180);not null;index:idx_track_play_records_identity_subtitle" json:"track"`
 	Album                string                         `gorm:"column:album;type:varchar(180);not null;index:idx_track_play_records_identity_subtitle" json:"album"`
@@ -103,8 +104,8 @@ type TrackPlayRecord struct {
 	RootSpanID           string                         `gorm:"column:root_span_id;type:varchar(16)" json:"root_span_id"`                                                                                     // 当前播放根 span 的 SpanID，便于从播放流水定位单首歌根节点
 	TraceSampled         bool                           `gorm:"column:trace_sampled;type:tinyint(1);not null;default:0" json:"trace_sampled"`                                                                 // 记录该次播放链路是否命中采样，避免库里有 trace_id 但观测平台无样本时误判
 	ResolvedTrackID      int64                          `gorm:"column:resolved_track_id;type:bigint;default:0;index:idx_track_play_records_resolved_track_id" json:"resolved_track_id"`                       // 本次播放最终归因到的 track.id，0 表示未归因
-	ResolvedTrack        string                         `gorm:"-" json:"resolved_track,omitempty"`                                                                                                           // 已归因曲库规范曲名（非落库展示字段）
-	ResolvedArtist       string                         `gorm:"-" json:"resolved_artist,omitempty"`                                                                                                          // 已归因曲库规范艺人（非落库展示字段）
+	ResolvedTrack        string                         `gorm:"-" json:"resolved_track,omitempty"`                                                                                                            // 已归因曲库规范曲名（非落库展示字段）
+	ResolvedArtist       string                         `gorm:"-" json:"resolved_artist,omitempty"`                                                                                                           // 已归因曲库规范艺人（非落库展示字段）
 	ResolutionStatus     string                         `gorm:"column:resolution_status;type:varchar(32);not null;default:'pending';index:idx_track_play_records_resolution_status" json:"resolution_status"` // 归因状态：pending/resolved/unresolved/ambiguous
 	ResolutionConfidence common.TrackMetadataConfidence `gorm:"column:resolution_confidence;type:tinyint;default:0" json:"resolution_confidence"`                                                             // 归因置信度，取值对应 common.TrackMetadataConfidence*
 	LibraryApplied       bool                           `gorm:"column:library_applied;type:tinyint(1);not null;default:0;index:idx_track_play_records_library_applied" json:"library_applied"`                // 是否已将该播放应用到主资料库(track/album/track_album)
@@ -125,37 +126,29 @@ type ReplayTrackPlayRecordsParams struct {
 }
 
 type ReplayTrackPlayRecordResult struct {
-	ID                        int64  `json:"id"`
-	Artist                    string `json:"artist"`
-	Album                     string `json:"album"`
-	Track                     string `json:"track"`
-	Source                    string `json:"source"`
-	BeforeStatus              string `json:"before_status"`
-	BeforeApplied             bool   `json:"before_applied"`
-	BeforeAlbumID             int64  `json:"before_album_id"`
-	BeforeTrackID             int64  `json:"before_track_id"`
+	ID                        int64                          `json:"id"`
+	Artist                    string                         `json:"artist"`
+	Album                     string                         `json:"album"`
+	Track                     string                         `json:"track"`
+	Source                    string                         `json:"source"`
+	BeforeStatus              string                         `json:"before_status"`
+	BeforeApplied             bool                           `json:"before_applied"`
+	BeforeAlbumID             int64                          `json:"before_album_id"`
+	BeforeTrackID             int64                          `json:"before_track_id"`
 	BeforeConfidence          common.TrackMetadataConfidence `json:"before_confidence"`
 	AfterStatus               string                         `json:"after_status"`
 	AfterApplied              bool                           `json:"after_applied"`
 	AfterAlbumID              int64                          `json:"after_album_id"`
 	ResolvedTrackID           int64                          `json:"resolved_track_id"`
 	AfterConfidence           common.TrackMetadataConfidence `json:"after_confidence"`
-	AlbumMatchMode            string `json:"album_match_mode,omitempty"` // mutation / identity / track_album_unique
-	TrackPlayCountIncremented bool   `json:"track_play_count_incremented"`
-	AlbumPlayCountIncremented bool   `json:"album_play_count_incremented"`
-	Reason                    string `json:"reason,omitempty"`
+	AlbumMatchMode            string                         `json:"album_match_mode,omitempty"` // mutation / identity / track_album_unique
+	TrackPlayCountIncremented bool                           `json:"track_play_count_incremented"`
+	AlbumPlayCountIncremented bool                           `json:"album_play_count_incremented"`
+	Reason                    string                         `json:"reason,omitempty"`
 }
 
 type ReplayTrackPlayRecordsReport struct {
 	Results []*ReplayTrackPlayRecordResult `json:"results"`
-}
-
-type trackPlayProcessOutcome struct {
-	AlbumMatchMode            string
-	TrackPlayCountIncremented bool
-	AlbumPlayCountIncremented bool
-	ResolvedTrackFound        bool
-	ResolvedAlbumID           int64
 }
 
 const (
@@ -186,15 +179,10 @@ func BuildTrackPlayRecordArtworkPath(coverArtURL, coverArtObjectKey string) stri
 }
 
 func buildTrackPlayRecordArtworkPathFromObjectKey(objectKey string) string {
-	prefix, ok := buildTrackPlayRecordObjectStorageCDNPrefix()
-	if !ok {
+	if !config.ConfigObj.ObjectStorage.Enabled {
 		return ""
 	}
-	escapedKey := escapeTrackPlayRecordObjectKey(objectKey)
-	if escapedKey == "" {
-		return ""
-	}
-	return strings.TrimRight(prefix, "/") + "/" + escapedKey
+	return objectstorage.BuildObjectCDNURL(config.ConfigObj.ObjectStorage, objectKey)
 }
 
 func buildTrackPlayRecordObjectStorageCDNPrefix() (string, bool) {
@@ -205,33 +193,17 @@ func buildTrackPlayRecordObjectStorageCDNPrefix() (string, bool) {
 
 	cdnURL := strings.TrimSpace(objectStorage.CDNURL)
 	if cdnURL != "" {
+		base := ""
 		if strings.HasPrefix(cdnURL, "/") {
-			return strings.TrimRight(cdnURL, "/"), true
+			base = strings.TrimRight(cdnURL, "/")
+		} else if parsed, err := url.Parse(cdnURL); err == nil {
+			base = strings.TrimRight(parsed.Path, "/")
 		}
-		if parsed, err := url.Parse(cdnURL); err == nil {
-			if path := strings.TrimRight(parsed.Path, "/"); path != "" {
-				return path, true
-			}
+		if base != "" {
+			return base, true
 		}
 	}
-
-	bucket := strings.TrimSpace(objectStorage.Bucket)
-	if bucket == "" {
-		return "", false
-	}
-	return "/" + strings.Trim(bucket, "/"), true
-}
-
-func escapeTrackPlayRecordObjectKey(objectKey string) string {
-	parts := strings.Split(strings.TrimSpace(objectKey), "/")
-	escaped := make([]string, 0, len(parts))
-	for _, part := range parts {
-		if part == "" {
-			continue
-		}
-		escaped = append(escaped, url.PathEscape(part))
-	}
-	return strings.Join(escaped, "/")
+	return "", true
 }
 
 // IsDuplicateTrackPlayRecord 检查在指定时间窗口内是否已存在同源同曲目的重复听歌流水
@@ -247,8 +219,10 @@ func IsDuplicateTrackPlayRecord(ctx context.Context, record *TrackPlayRecord, wi
 	startTime := record.PlayTime.Add(-window)
 	endTime := record.PlayTime.Add(window)
 	err := db.WithContext(ctx).Model(&TrackPlayRecord{}).
-		Where("source = ? AND artist = ? AND track = ? AND play_time >= ? AND play_time <= ?",
-			record.Source, record.Artist, record.Track, startTime, endTime).
+		Where(
+			"source = ? AND artist = ? AND track = ? AND play_time >= ? AND play_time <= ?",
+			record.Source, record.Artist, record.Track, startTime, endTime,
+		).
 		Count(&count).Error
 	if err != nil {
 		return false, err
@@ -627,18 +601,15 @@ func recentPlayRecordCoverArtPathExpr(tableAlias string) string {
 
 func buildAlbumCoverArtPathExpr(alias string) string {
 	objectStoragePrefix, hasObjectStoragePrefix := buildTrackPlayRecordObjectStorageCDNPrefix()
+	sqlPrefix := strings.TrimRight(objectStoragePrefix, "/") + "/"
 	if isMySQL(GetDB()) {
 		if hasObjectStoragePrefix {
-			return "COALESCE(NULLIF(" + alias + ".cover_art_url, ''), CASE WHEN " + alias + ".cover_art_object_key IS NOT NULL AND " + alias + ".cover_art_object_key <> '' THEN CONCAT(" + sqlStringLiteral(objectStoragePrefix) + ", '/', " + alias + ".cover_art_object_key) ELSE NULL END)"
+			return "COALESCE(NULLIF(" + alias + ".cover_art_url, ''), CASE WHEN " + alias + ".cover_art_object_key IS NOT NULL AND " + alias + ".cover_art_object_key <> '' THEN CONCAT(" + sqlStringLiteral(sqlPrefix) + ", " + alias + ".cover_art_object_key) ELSE NULL END)"
 		}
 		return "NULLIF(" + alias + ".cover_art_url, '')"
 	}
 	if hasObjectStoragePrefix {
-		return "COALESCE(NULLIF(" + alias + ".cover_art_url, ''), CASE WHEN " + alias + ".cover_art_object_key IS NOT NULL AND " + alias + ".cover_art_object_key <> '' THEN " + sqlStringLiteral(
-			strings.TrimRight(
-				objectStoragePrefix, "/",
-			)+"/",
-		) + " || " + alias + ".cover_art_object_key ELSE NULL END)"
+		return "COALESCE(NULLIF(" + alias + ".cover_art_url, ''), CASE WHEN " + alias + ".cover_art_object_key IS NOT NULL AND " + alias + ".cover_art_object_key <> '' THEN " + sqlStringLiteral(sqlPrefix) + " || " + alias + ".cover_art_object_key ELSE NULL END)"
 	}
 	return "NULLIF(" + alias + ".cover_art_url, '')"
 }
@@ -664,19 +635,10 @@ func recentPlayRecordsQuery(ctx context.Context) *gorm.DB {
 
 // ProcessTrackPlayRecord 统一处理播放流水的资料库写入和归因回填。
 func ProcessTrackPlayRecord(ctx context.Context, recordID int64, metadata TrackMetadata) error {
-	_, err := processTrackPlayRecordWithOutcome(ctx, recordID, metadata)
-	return err
-}
-
-func processTrackPlayRecordWithOutcome(
-	ctx context.Context, recordID int64, metadata TrackMetadata,
-) (trackPlayProcessOutcome, error) {
-	var outcome trackPlayProcessOutcome
 	if recordID <= 0 {
-		return outcome, nil
+		return nil
 	}
-
-	err := InTx(
+	return InTx(
 		ctx, func(tx *gorm.DB) error {
 			record, err := getTrackPlayRecordByIDTx(tx, recordID)
 			if err != nil {
@@ -692,9 +654,6 @@ func processTrackPlayRecordWithOutcome(
 				if mutErr != nil {
 					return mutErr
 				}
-				if mutation.Applied {
-					outcome.TrackPlayCountIncremented = true
-				}
 			}
 			// 更新PlayRecord
 			resolvedTrack, status, confidence, err := resolveTrackForPlayRecord(
@@ -709,15 +668,11 @@ func processTrackPlayRecordWithOutcome(
 				"resolution_confidence": confidence,
 			}
 			if resolvedTrack != nil {
-				outcome.ResolvedTrackFound = true
 				// 只是闭环了喜欢的数据 回填了播放数据的
 				if err := ResolvePendingTrackFavoriteEventsByTrackTx(tx, resolvedTrack, confidence); err != nil {
 					return err
 				}
 				albumID := mutation.AlbumID
-				if albumID > 0 {
-					outcome.AlbumMatchMode = "mutation"
-				}
 				if albumID <= 0 {
 					albumID = getAlbumIDByTrackInfoTx(
 						tx,
@@ -728,19 +683,12 @@ func processTrackPlayRecordWithOutcome(
 						resolvedTrack.TrackNumber,
 						resolvedTrack.DiscNumber,
 					)
-					if albumID > 0 {
-						outcome.AlbumMatchMode = "identity"
-					}
 				}
 				// 字符串身份未命中时（如 track.album 与 album.name 简繁或历史改名不一致），
 				// 若该曲目在 track_album 中仅关联唯一一张专辑，直接取其 album_id，避免永久卡在未入库。
 				if albumID <= 0 {
 					albumID = getUniqueAlbumIDByTrackIDTx(tx, resolvedTrack.ID)
-					if albumID > 0 {
-						outcome.AlbumMatchMode = "track_album_unique"
-					}
 				}
-				outcome.ResolvedAlbumID = albumID
 				for key, value := range buildTrackPlayRecordResolvedFields(tx, record, resolvedTrack, albumID) {
 					fields[key] = value
 				}
@@ -749,13 +697,11 @@ func processTrackPlayRecordWithOutcome(
 					if err := IncrementAlbumPlayCountTx(tx, albumID); err != nil {
 						return err
 					}
-					outcome.AlbumPlayCountIncremented = true
 				}
 			}
 			return tx.Model(&TrackPlayRecord{}).Where("id = ?", recordID).Updates(fields).Error
 		},
 	)
-	return outcome, err
 }
 
 func inferReplayTrackMetadata(record *TrackPlayRecord) TrackMetadata {
@@ -881,48 +827,10 @@ func ReplayTrackPlayRecords(params ReplayTrackPlayRecordsParams) (*ReplayTrackPl
 
 	for _, record := range records {
 		result := &ReplayTrackPlayRecordResult{
-			ID:               record.ID,
-			Artist:           record.Artist,
-			Album:            record.Album,
-			Track:            record.Track,
-			Source:           record.Source,
-			BeforeStatus:     record.ResolutionStatus,
-			BeforeApplied:    record.LibraryApplied,
-			BeforeAlbumID:    record.AlbumID,
-			BeforeTrackID:    record.ResolvedTrackID,
-			BeforeConfidence: record.ResolutionConfidence,
+			ID: record.ID, Artist: record.Artist, Album: record.Album, Track: record.Track, Source: record.Source,
 		}
-
-		if !params.DryRun {
-			// 统一处理播放流水的资料库写入和归因回填
-			outcome, procErr := processTrackPlayRecordWithOutcome(ctx, record.ID, inferReplayTrackMetadata(record))
-			if procErr != nil {
-				return nil, procErr
-			}
-
-			stored, err := GetTrackPlayRecordByID(ctx, record.ID)
-			if err != nil {
-				return nil, err
-			}
-			result.AfterStatus = stored.ResolutionStatus
-			result.AfterApplied = stored.LibraryApplied
-			result.AfterAlbumID = stored.AlbumID
-			result.ResolvedTrackID = stored.ResolvedTrackID
-			result.AfterConfidence = stored.ResolutionConfidence
-			result.AlbumMatchMode = outcome.AlbumMatchMode
-			result.TrackPlayCountIncremented = outcome.TrackPlayCountIncremented
-			result.AlbumPlayCountIncremented = outcome.AlbumPlayCountIncremented
-
-			switch {
-			case result.AfterApplied:
-				result.Reason = "已归因并入库"
-			case !outcome.ResolvedTrackFound && result.ResolvedTrackID == 0:
-				result.Reason = "未匹配到曲目实体（请检查专辑名、轨号或先建专辑）"
-			case result.ResolvedTrackID > 0 && result.AfterAlbumID == 0:
-				result.Reason = "已定位曲目，但未找到唯一关联专辑（请检查 track_album 绑定）"
-			default:
-				result.Reason = "未满足入库条件（需同时完成曲目与专辑归因）"
-			}
+		if err := replayTrackPlayRecord(ctx, record.ID, params.DryRun, result); err != nil {
+			return nil, err
 		}
 
 		report.Results = append(report.Results, result)
@@ -1106,7 +1014,9 @@ func hydrateResolvedTrackNames(ctx context.Context, records []*TrackPlayRecord, 
 		Artist string `gorm:"column:artist"`
 		Track  string `gorm:"column:track"`
 	}
-	if err := db.WithContext(ctx).Table("track").Select("id, artist, track").Where("id IN ?", ids).Find(&rows).Error; err != nil {
+	if err := db.WithContext(ctx).Table("track").Select("id, artist, track").Where(
+		"id IN ?", ids,
+	).Find(&rows).Error; err != nil {
 		return
 	}
 	byID := make(map[int64]struct{ Artist, Track string }, len(rows))
@@ -1506,7 +1416,10 @@ func RepairAndReconcileTrackPlayRecordsTx(tx *gorm.DB) (*RepairAndReconcileTrack
 		if resolvedTrackID <= 0 || albumID <= 0 || genre == "" || releaseType == "" {
 			var prototype TrackPlayRecord
 			err := tx.Model(&TrackPlayRecord{}).
-				Where("artist = ? AND album = ? AND track = ? AND resolved_track_id > 0 AND album_id > 0 AND genre IS NOT NULL AND genre != ''", artist, album, trackName).
+				Where(
+					"artist = ? AND album = ? AND track = ? AND resolved_track_id > 0 AND album_id > 0 AND genre IS NOT NULL AND genre != ''",
+					artist, album, trackName,
+				).
 				Order("play_time DESC, id DESC").
 				First(&prototype).Error
 			if err == nil {
@@ -1666,11 +1579,13 @@ func RepairAndReconcileTrackPlayRecordsTx(tx *gorm.DB) (*RepairAndReconcileTrack
 // RepairAndReconcileTrackPlayRecords 在事务中执行听歌流水自动修复补全
 func RepairAndReconcileTrackPlayRecords(ctx context.Context) (*RepairAndReconcileTrackPlayRecordsReport, error) {
 	var report *RepairAndReconcileTrackPlayRecordsReport
-	err := InTx(ctx, func(tx *gorm.DB) error {
-		var err error
-		report, err = RepairAndReconcileTrackPlayRecordsTx(tx)
-		return err
-	})
+	err := InTx(
+		ctx, func(tx *gorm.DB) error {
+			var err error
+			report, err = RepairAndReconcileTrackPlayRecordsTx(tx)
+			return err
+		},
+	)
 	return report, err
 }
 
@@ -1730,6 +1645,45 @@ const (
 	albumListeningMonthlyWindow = 12
 	albumListeningRecentLimit   = 20
 )
+
+// AlbumPlayTimeSummary 描述按专辑归属的播放时间平均值和样本数。
+type AlbumPlayTimeSummary struct {
+	Count       int64
+	AverageTime time.Time
+}
+
+// GetAlbumPlayTimeSummary 按结构化 album_id 统计所有有效播放时间的算术平均值。
+func GetAlbumPlayTimeSummary(ctx context.Context, albumID int64) (*AlbumPlayTimeSummary, error) {
+	if albumID <= 0 {
+		return nil, errors.New("专辑 ID 必须大于 0")
+	}
+
+	var playTimes []time.Time
+	if err := GetDB().WithContext(ctx).Model(&TrackPlayRecord{}).
+		Select("play_time").
+		Where("album_id = ? AND play_time IS NOT NULL", albumID).
+		Order("play_time ASC, id ASC").
+		Pluck("play_time", &playTimes).Error; err != nil {
+		return nil, err
+	}
+
+	summary := &AlbumPlayTimeSummary{Count: int64(len(playTimes))}
+	if len(playTimes) == 0 {
+		return summary, nil
+	}
+
+	base := playTimes[0]
+	var meanOffset time.Duration
+	for index, playedAt := range playTimes {
+		if index == 0 {
+			continue
+		}
+		count := time.Duration(index + 1)
+		meanOffset += (playedAt.Sub(base) - meanOffset) / count
+	}
+	summary.AverageTime = base.Add(meanOffset)
+	return summary, nil
+}
 
 // GetAlbumListeningStats 查询并聚合指定专辑的播放时间分布（初次相遇、最近重温、近 12 个月轨迹与 24 小时生物钟）。
 func GetAlbumListeningStats(ctx context.Context, albumID int64) (*AlbumListeningStats, error) {
@@ -1795,14 +1749,16 @@ func buildAlbumListeningStats(albumID int64, records []*TrackPlayRecord, now tim
 		}
 
 		if len(stats.RecentPlays) < albumListeningRecentLimit {
-			stats.RecentPlays = append(stats.RecentPlays, AlbumListeningRecentPlay{
-				ID:       rec.ID,
-				Track:    rec.Track,
-				Artist:   rec.Artist,
-				Source:   rec.Source,
-				PlayTime: rec.PlayTime,
-				Duration: rec.Duration,
-			})
+			stats.RecentPlays = append(
+				stats.RecentPlays, AlbumListeningRecentPlay{
+					ID:       rec.ID,
+					Track:    rec.Track,
+					Artist:   rec.Artist,
+					Source:   rec.Source,
+					PlayTime: rec.PlayTime,
+					Duration: rec.Duration,
+				},
+			)
 		}
 	}
 
@@ -1821,4 +1777,3 @@ func buildAlbumListeningStats(albumID int64, records []*TrackPlayRecord, now tim
 
 	return stats
 }
-

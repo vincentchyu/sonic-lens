@@ -42,8 +42,8 @@ func (f *fakeObjectStorage) GetObjectCDNURL(objectKey string) string {
 	return "/bucket/" + objectKey
 }
 
-func (f *fakeObjectStorage) BuildOriginalObjectKey(seed string) string {
-	return "orig/" + seed
+func (f *fakeObjectStorage) BuildOriginalObjectKey(bucket, seed string) string {
+	return bucket + "/orig/" + seed
 }
 
 func TestResolvePrefersAlbumCoverURL(t *testing.T) {
@@ -113,7 +113,7 @@ func TestResolveFallsBackToAlbumSeedThenArtworkKey(t *testing.T) {
 	}
 	fake := &fakeObjectStorage{
 		exists: map[string]bool{
-			"orig/album artist|the album": true,
+			"album/orig/album artist|the album": true,
 		},
 	}
 	objectStorageGet = func() objectstorage.Provider {
@@ -135,8 +135,8 @@ func TestResolveFallsBackToAlbumSeedThenArtworkKey(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.True(t, result.Exists)
-	require.Equal(t, "/bucket/orig/album artist|the album", result.CoverArtURL)
-	require.Equal(t, "orig/album artist|the album", result.CoverArtObjectKey)
+	require.Equal(t, "/bucket/album/orig/album artist|the album", result.CoverArtURL)
+	require.Equal(t, "album/orig/album artist|the album", result.CoverArtObjectKey)
 }
 
 func TestResolveFallbackByArtworkKey(t *testing.T) {
@@ -159,7 +159,7 @@ func TestResolveFallbackByArtworkKey(t *testing.T) {
 	}
 	fake := &fakeObjectStorage{
 		exists: map[string]bool{
-			"orig/legacy-key": true,
+			"album/orig/legacy-key": true,
 		},
 	}
 	objectStorageGet = func() objectstorage.Provider {
@@ -178,8 +178,8 @@ func TestResolveFallbackByArtworkKey(t *testing.T) {
 	)
 	require.NoError(t, err)
 	require.True(t, result.Exists)
-	require.Equal(t, "/bucket/orig/legacy-key", result.CoverArtURL)
-	require.Equal(t, "orig/legacy-key", result.CoverArtObjectKey)
+	require.Equal(t, "/bucket/album/orig/legacy-key", result.CoverArtURL)
+	require.Equal(t, "album/orig/legacy-key", result.CoverArtObjectKey)
 }
 
 func TestResolveReturnsErrorWhenAlbumQueryFails(t *testing.T) {
@@ -287,7 +287,7 @@ func TestEnsureAlbumCoverResolvesFromObjectStorage(t *testing.T) {
 	objectStorageGet = func() objectstorage.Provider {
 		return &fakeObjectStorage{
 			exists: map[string]bool{
-				"orig/album artist|the album": true,
+				"album/orig/album artist|the album": true,
 			},
 		}
 	}
@@ -296,8 +296,8 @@ func TestEnsureAlbumCoverResolvesFromObjectStorage(t *testing.T) {
 	modelUpsertAlbumCoverByID = func(ctx context.Context, albumID int64, update model.AlbumCoverUpdate) error {
 		called = true
 		require.Equal(t, int64(100), albumID)
-		require.Equal(t, "/bucket/orig/album artist|the album", update.CoverArtURL)
-		require.Equal(t, "orig/album artist|the album", update.CoverArtObjectKey)
+		require.Equal(t, "/bucket/album/orig/album artist|the album", update.CoverArtURL)
+		require.Equal(t, "album/orig/album artist|the album", update.CoverArtObjectKey)
 		return nil
 	}
 

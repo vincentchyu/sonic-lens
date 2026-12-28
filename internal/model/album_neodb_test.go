@@ -37,6 +37,7 @@ func setupAlbumNeoDBTestDB(t *testing.T, name string) *gorm.DB {
 				track_list TEXT,
 				raw_json TEXT,
 				fetched_at DATETIME,
+				listened_marked_at DATETIME,
 				created_at DATETIME,
 				updated_at DATETIME
 			)
@@ -82,7 +83,10 @@ func TestAlbumNeoDBLifecycle(t *testing.T) {
 	require.Equal(t, "如意里", loaded.Title)
 	require.True(t, loaded.Confirmed)
 
-	// 二次 Upsert 应复用同一主键并更新评分字段
+	markedAt := now.Add(2 * time.Hour)
+	require.NoError(t, MarkAlbumNeoDBListened(ctx, 42, markedAt))
+
+	// 二次 Upsert 应复用同一主键、更新评分字段并保留本地已听确认时间。
 	second := &AlbumNeoDB{
 		AlbumID:     42,
 		NeoDBUUID:   "7VVMknuzuiYJnk9bunjO4A",
@@ -100,6 +104,11 @@ func TestAlbumNeoDBLifecycle(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 8.3, updated.Rating)
 	require.Equal(t, 30, updated.RatingCount)
+	require.Equal(t, markedAt, *updated.ListenedMarkedAt)
+
+	rebound := &AlbumNeoDB{AlbumID: 42, NeoDBUUID: "different-item", Confirmed: true}
+	require.NoError(t, UpsertAlbumNeoDB(ctx, rebound))
+	require.Nil(t, rebound.ListenedMarkedAt, "重新绑定到其他 NeoDB 条目时应清除旧条目的本地状态")
 
 	require.NoError(t, DeleteAlbumNeoDBByAlbumID(ctx, 42))
 	_, err = GetAlbumNeoDBByAlbumID(ctx, 42)

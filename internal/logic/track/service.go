@@ -57,6 +57,9 @@ type TrackService interface {
 	GetTrackByIdentity(
 		ctx context.Context, artist, album, track string, trackNumber, discNumber int8,
 	) (*model.Track, error)
+	GetTrackByIdentityWithSubtitle(
+		ctx context.Context, artist, album, albumSubtitle, track string, trackNumber, discNumber int8,
+	) (*model.Track, error)
 	InsertTrackPlayRecord(ctx context.Context, record *model.TrackPlayRecord) error
 	ResolveTrackPlayRecord(
 		ctx context.Context, recordID int64, artist, album, track string, metadata model.TrackMetadata,
@@ -204,6 +207,12 @@ func (s *TrackServiceImpl) GetTrackByIdentity(
 	ctx context.Context, artist, album, track string, trackNumber, discNumber int8,
 ) (*model.Track, error) {
 	return modelGetTrackByIdentity(ctx, artist, album, track, trackNumber, discNumber)
+}
+
+func (s *TrackServiceImpl) GetTrackByIdentityWithSubtitle(
+	ctx context.Context, artist, album, albumSubtitle, track string, trackNumber, discNumber int8,
+) (*model.Track, error) {
+	return modelGetTrackByIdentityWithSubtitle(ctx, artist, album, albumSubtitle, track, trackNumber, discNumber)
 }
 
 func (s *TrackServiceImpl) InsertTrackPlayRecord(ctx context.Context, record *model.TrackPlayRecord) error {

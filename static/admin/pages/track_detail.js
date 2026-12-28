@@ -1,20 +1,18 @@
-import { api } from '../core/api.js';
-import { navigate } from '../core/router.js';
-import { esc, fmtDuration, fmtTime } from '../core/format.js';
-import { openEditDrawer } from '../components/edit_drawer.js';
-import { openInsightLauncher } from '../components/insight_launcher.js';
-import { openInsightViewer } from '../components/insight_viewer.js';
-import { openMergeModal } from '../components/merge_modal.js';
-import { confirmAction } from '../components/confirm_modal.js';
-import { openUnlinkModal } from '../components/unlink_modal.js';
-import { showToast } from '../components/toast.js';
-import { withButtonBusy } from '../core/ui.js';
-import { mountRelationPicker, mountCombobox } from '../components/relation_picker.js';
-import {
-    PLAYER_SOURCE_OPTIONS,
-    LYRICS_SOURCE_OPTIONS,
-    LYRICS_LANG_OPTIONS,
-} from '../core/enums.js';
+import {api} from '../core/api.js';
+import {navigate} from '../core/router.js';
+import {artistLinkHTML} from '../core/artist_nav.js';
+import {esc, fmtDuration, fmtTime} from '../core/format.js';
+import {openEditDrawer} from '../components/edit_drawer.js';
+import {openInsightLauncher} from '../components/insight_launcher.js';
+import {openInsightViewer} from '../components/insight_viewer.js';
+import {openMergeModal} from '../components/merge_modal.js';
+import {confirmAction} from '../components/confirm_modal.js';
+import {openUnlinkModal} from '../components/unlink_modal.js';
+import {showToast} from '../components/toast.js';
+import {withButtonBusy} from '../core/ui.js';
+import {mountCombobox, mountRelationPicker} from '../components/relation_picker.js';
+import {mountArtistPicker} from '../components/artist_picker.js';
+import {LYRICS_LANG_OPTIONS, LYRICS_SOURCE_OPTIONS, PLAYER_SOURCE_OPTIONS,} from '../core/enums.js';
 
 const TABS = [
     { key: 'info', label: '基础元数据' },
@@ -56,7 +54,7 @@ export async function renderTrackDetail(root, ctx) {
                     <div class="entity-meta">
                         <h1 class="entity-title">${esc(t.track)}</h1>
                         <div class="entity-subtitle">
-                            ${esc(t.artist)} · ${esc(t.album)} ${t.album_subtitle ? `(${esc(t.album_subtitle)})` : ''}
+                            ${artistLinkHTML(t.artist, 0, { cls: '' })} · ${esc(t.album)} ${t.album_subtitle ? `(${esc(t.album_subtitle)})` : ''}
                         </div>
                         <div class="entity-pills">
                             <span class="chip">ID #${t.id}</span>
@@ -111,10 +109,10 @@ export async function renderTrackDetail(root, ctx) {
                 <div class="panel-header"><h3 class="panel-title">曲目基础元数据</h3></div>
                 <form class="form-grid" id="tdInfoForm">
                     <div class="form-field"><label>曲名 (track)</label><input class="input" name="track" value="${esc(t.track)}" /></div>
-                    <div class="form-field"><label>艺术家 (artist)</label><input class="input" name="artist" value="${esc(t.artist)}" /></div>
+                    <div class="form-field"><label>艺术家 (artist)</label><div class="picker-slot" id="tdArtistSlot"></div></div>
                     <div class="form-field"><label>专辑 (album)</label><input class="input" name="album" value="${esc(t.album)}" /></div>
                     <div class="form-field"><label>版本说明 (album_subtitle)</label><input class="input" name="album_subtitle" value="${esc(t.album_subtitle)}" /></div>
-                    <div class="form-field"><label>专辑艺人</label><input class="input" name="album_artist" value="${esc(t.album_artist)}" /></div>
+                    <div class="form-field"><label>专辑艺人</label><div class="picker-slot" id="tdAlbumArtistSlot"></div></div>
                     <div class="form-field"><label>流派 (genre)</label><div class="picker-slot" id="tdGenreSlot"></div></div>
                     <div class="form-field"><label>碟号</label><input class="input" type="number" name="disc_number" value="${esc(t.disc_number || 1)}" /></div>
                     <div class="form-field"><label>轨号</label><input class="input" type="number" name="track_number" value="${esc(t.track_number || 0)}" /></div>
@@ -139,6 +137,11 @@ export async function renderTrackDetail(root, ctx) {
             </section>
         `;
         state.tabPickers.push(
+            mountArtistPicker(body.querySelector('#tdArtistSlot'), {name: 'artist', value: t.artist || ''}),
+            mountArtistPicker(body.querySelector('#tdAlbumArtistSlot'), {
+                name: 'album_artist',
+                value: t.album_artist || ''
+            }),
             mountRelationPicker(body.querySelector('#tdGenreSlot'), {
                 name: 'genre', relation: 'genre', value: t.genre || '', allowCustom: true,
             }),
@@ -182,7 +185,7 @@ export async function renderTrackDetail(root, ctx) {
                         <tbody>
                             ${rows.length === 0 ? '<tr><td colspan="4" class="empty-state">该曲目为孤儿曲目，尚未关联任何专辑</td></tr>' : rows.map((r) => `
                                 <tr>
-                                    <td><a class="entity-link" href="#/albums/${r.album_id}">${esc(r.album_name || `专辑 #${r.album_id}`)}</a> <a class="fk-link" href="#/albums/${r.album_id}">#${r.album_id}</a><div class="form-hint">${esc(r.album_artist)}</div></td>
+                                    <td><a class="entity-link" href="#/albums/${r.album_id}">${esc(r.album_name || `专辑 #${r.album_id}`)}</a> <a class="fk-link" href="#/albums/${r.album_id}">#${r.album_id}</a><div class="form-hint">${artistLinkHTML(r.album_artist, 0, { cls: 'form-hint' })}</div></td>
                                     <td class="cell-mono">D${r.disc_number || 1}-${r.track_number || 0}</td>
                                     <td class="cell-mono">${esc(r.mb_recording_id || '-')}</td>
                                     <td><button class="btn btn-sm btn-danger" data-unlink-id="${r.id}">解绑</button></td>

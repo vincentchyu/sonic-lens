@@ -201,7 +201,7 @@ func TestGetOrCreateTrackByIdentityTxNormalizesCreatedTrackText(t *testing.T) {
 
 	mock.ExpectExec(
 		regexp.QuoteMeta(
-			"INSERT INTO `track` (`artist`,`album`,`album_subtitle`,`track`,`play_count`,`is_apple_music_fav`,`is_last_fm_fav`,`is_listenbrainz_fav`,`version`,`album_artist`,`track_number`,`disc_number`,`duration`,`genre`,`composer`,`release_date`,`music_brainz_id`,`source`,`bundle_id`,`unique_id`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+			"INSERT INTO `track` (`artist`,`album`,`album_subtitle`,`track`,`play_count`,`is_apple_music_fav`,`is_last_fm_fav`,`is_listenbrainz_fav`,`version`,`album_artist`,`track_number`,`disc_number`,`duration`,`genre`,`composer`,`release_date`,`music_brainz_id`,`source`,`bundle_id`,`unique_id`,`merged_into_track_id`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		),
 	).
 		WithArgs(
@@ -225,6 +225,7 @@ func TestGetOrCreateTrackByIdentityTxNormalizesCreatedTrackText(t *testing.T) {
 			"MusicBrainz",
 			"bundle-2",
 			"uid-2",
+			int64(0),
 		).
 		WillReturnResult(sqlmock.NewResult(93, 1))
 
@@ -314,7 +315,7 @@ func TestGetOrCreateTrackByIdentityTxKeepsTrackArtistAndAlbumArtistSeparate(t *t
 		WillReturnRows(sqlmock.NewRows(trackRowsColumns()))
 	mock.ExpectExec(
 		regexp.QuoteMeta(
-			"INSERT INTO `track` (`artist`,`album`,`album_subtitle`,`track`,`play_count`,`is_apple_music_fav`,`is_last_fm_fav`,`is_listenbrainz_fav`,`version`,`album_artist`,`track_number`,`disc_number`,`duration`,`genre`,`composer`,`release_date`,`music_brainz_id`,`source`,`bundle_id`,`unique_id`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+			"INSERT INTO `track` (`artist`,`album`,`album_subtitle`,`track`,`play_count`,`is_apple_music_fav`,`is_last_fm_fav`,`is_listenbrainz_fav`,`version`,`album_artist`,`track_number`,`disc_number`,`duration`,`genre`,`composer`,`release_date`,`music_brainz_id`,`source`,`bundle_id`,`unique_id`,`merged_into_track_id`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
 		),
 	).
 		WithArgs(
@@ -338,6 +339,7 @@ func TestGetOrCreateTrackByIdentityTxKeepsTrackArtistAndAlbumArtistSeparate(t *t
 			"Apple Music",
 			"",
 			"",
+			int64(0),
 		).
 		WillReturnResult(sqlmock.NewResult(301, 1))
 	mock.ExpectExec(
@@ -460,16 +462,16 @@ func TestBuildTrackPlayRecordArtworkPath(t *testing.T) {
 	config.ConfigObj.ObjectStorage = config.ObjectStorageConfig{
 		Enabled: true,
 		CDNURL:  "/album",
-		Bucket:  "album",
+		Buckets: []string{"album", "artist"},
 	}
 	defer func() {
 		config.ConfigObj.ObjectStorage = prev
 	}()
 
-	require.Equal(t, "/album/v1/originals/abc123", BuildTrackPlayRecordArtworkPath("", "v1/originals/abc123"))
+	require.Equal(t, "/album/v1/originals/abc123", BuildTrackPlayRecordArtworkPath("", "album/v1/originals/abc123"))
 	require.Equal(
 		t, "https://cdn.example.com/cover.jpg",
-		BuildTrackPlayRecordArtworkPath("https://cdn.example.com/cover.jpg", "v1/originals/abc123"),
+		BuildTrackPlayRecordArtworkPath("https://cdn.example.com/cover.jpg", "album/v1/originals/abc123"),
 	)
 }
 

@@ -1,4 +1,5 @@
 import { api } from '../core/api.js';
+import { artistLinkHTML } from '../core/artist_nav.js';
 import { esc, fmtTime, prettyJSON } from '../core/format.js';
 import { renderDataTable } from '../components/data_table.js';
 import { openEditDrawer, openJSONDrawer } from '../components/edit_drawer.js';
@@ -58,7 +59,7 @@ export async function renderExternalMeta(root, ctx) {
                 },
                 columns: [
                     { key: 'id', label: 'ID', cls: 'cell-mono' },
-                    { key: 'album_id', label: '专辑', render: (r) => `<a class="fk-link" href="#/albums/${r.album_id}">#${r.album_id}</a> ${esc(r.album_name)}<div class="form-hint">${esc(r.album_artist)}</div>` },
+                    { key: 'album_id', label: '专辑', render: (r) => `<a class="fk-link" href="#/albums/${r.album_id}">#${r.album_id}</a> ${esc(r.album_name)}<div class="form-hint">${artistLinkHTML(r.album_artist, 0, { cls: 'form-hint' })}</div>` },
                     { key: 'title', label: 'NeoDB 标题', render: (r) => `<strong>${esc(r.title)}</strong><div class="form-hint">${esc(r.neodb_uuid)} ${r.neodb_url ? `<a class="fk-link" href="${esc(r.neodb_url)}" target="_blank" rel="noopener">↗ 原页</a>` : ''}</div>` },
                     { key: 'rating', label: '评分', render: (r) => r.rating ? `${r.rating} (${r.rating_count})` : '-' },
                     { key: 'confirmed', label: '状态', render: (r) => r.confirmed ? '<span class="chip ok">已确认</span>' : '<span class="chip warn">未确认</span>' },

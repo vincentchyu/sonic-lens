@@ -14,8 +14,6 @@ export async function renderScrobbleOutbox(root, ctx) {
                 <p class="page-subtitle">按上报端独立记账的幂等外发表 · 支持死信重试、人工完结与历史清理</p>
             </div>
             <div class="page-actions">
-                <button class="btn" id="obRetryBtn">重试选中</button>
-                <button class="btn" id="obDismissBtn">忽略选中</button>
                 <button class="btn btn-danger" id="obCleanupBtn">清理7天前已完成</button>
             </div>
         </div>
@@ -47,10 +45,28 @@ export async function renderScrobbleOutbox(root, ctx) {
             status: state.status, provider: state.provider, op_type: state.op_type, limit: state.limit, offset: state.offset,
         });
         currentItems = res.items || [];
+        // 与播放流水页对齐：勾选相关的批量按钮收口到分页栏，勾选计数实时回显；
+        // 「清理7天前已完成」是全局操作不依赖勾选，保留在页头。
+        const buildFooterActionsHtml = () => {
+            const selectedHint = state.selected.size > 0
+                ? `<span class="pagination-selected-hint">已选 <strong>${state.selected.size}</strong> 条</span>`
+                : '';
+            return `
+                ${selectedHint}
+                <button class="btn btn-sm" data-footer-action="retry" title="将勾选的待重试/死信记录重置为待重试">重试选中</button>
+                <button class="btn btn-sm" data-footer-action="dismiss" title="将勾选记录标记为人工忽略，不再自动重试">忽略选中</button>
+            `;
+        };
         renderDataTable({
             container: root.querySelector('#obTableHost'),
             rows: res.items || [], total: res.total || 0, limit: state.limit, offset: state.offset,
-            selectable: true, selectedIds: state.selected, onSelectionChange: () => {},
+            selectable: true, selectedIds: state.selected,
+            footerActionsHtml: buildFooterActionsHtml(),
+            onFooterAction: (act) => {
+                if (act === 'retry') retrySelected();
+                else if (act === 'dismiss') dismissSelected();
+            },
+            onSelectionChange: () => { syncFooterSelectionHint(); },
             onPageChange: (n) => { state.offset = n; load(); },
             onChipFilter: (key, val) => {
                 if (key === 'status') { state.status = val; root.querySelector('#obStatus').value = val; }
@@ -94,14 +110,31 @@ export async function renderScrobbleOutbox(root, ctx) {
         const doneSet = new Set(currentItems.filter((x) => x.status === 'done').map((x) => x.id));
         return Array.from(state.selected).filter((id) => !doneSet.has(id));
     };
-    root.querySelector('#obRetryBtn').onclick = async () => {
+
+    const syncFooterSelectionHint = () => {
+        const actionsEl = root.querySelector('#obTableHost .pagination-bulk-actions');
+        if (!actionsEl) return;
+        let hint = actionsEl.querySelector('.pagination-selected-hint');
+        if (state.selected.size === 0) {
+            hint?.remove();
+            return;
+        }
+        if (!hint) {
+            hint = document.createElement('span');
+            hint.className = 'pagination-selected-hint';
+            actionsEl.prepend(hint);
+        }
+        hint.innerHTML = `已选 <strong>${state.selected.size}</strong> 条`;
+    };
+
+    const retrySelected = async () => {
         if (!state.selected.size) { showToast('请先勾选记录', 'warn'); return; }
         const ids = getActionableIds();
         if (!ids.length) { showToast('所选记录均处于已完成终态，无需重试', 'warn'); return; }
         await api.post('/api/admin/scrobble-outbox/retry', { ids });
         showToast(`已将 ${ids.length} 条记录重置为待重试`, 'ok'); state.selected.clear(); load();
     };
-    root.querySelector('#obDismissBtn').onclick = async () => {
+    const dismissSelected = async () => {
         if (!state.selected.size) { showToast('请先勾选记录', 'warn'); return; }
         const ids = getActionableIds();
         if (!ids.length) { showToast('所选记录均处于已完成终态，无需忽略', 'warn'); return; }

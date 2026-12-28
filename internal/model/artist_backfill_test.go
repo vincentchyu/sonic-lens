@@ -59,7 +59,8 @@ func setupArtistBackfillTestDB(t *testing.T) (*gorm.DB, func()) {
 			bundle_id TEXT DEFAULT '',
 			unique_id TEXT DEFAULT '',
 			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+			merged_into_track_id INTEGER NOT NULL DEFAULT 0
 		);
 		CREATE TABLE track_album (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -134,7 +135,8 @@ func setupArtistBackfillTestDB(t *testing.T) (*gorm.DB, func()) {
 		);
 		CREATE TABLE album_neodb (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			album_id INTEGER NOT NULL
+			album_id INTEGER NOT NULL,
+			listened_marked_at DATETIME DEFAULT NULL
 		);
 		CREATE TABLE album_release_mb (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -12,6 +12,7 @@ extension Notification.Name {
     static let sonicMenuToggleNowPlaying = Notification.Name("sonicMenuToggleNowPlaying")
     static let sonicMenuTogglePlayback = Notification.Name("sonicMenuTogglePlayback")
     static let sonicMenuQuickFavorite = Notification.Name("sonicMenuQuickFavorite")
+    static let sonicMenuLocateCurrent = Notification.Name("sonicMenuLocateCurrent")
 }
 
 @main
@@ -190,7 +191,7 @@ private struct SonicMacMenuCommands: Commands {
         }
 
         CommandMenu("播放") {
-            Button("播放 / 暂停") {
+            Button("播放 / 暂停（Space）") {
                 NotificationCenter.default.post(name: .sonicMenuTogglePlayback, object: nil)
             }
             .disabled(store.currentServer == nil)
@@ -201,7 +202,13 @@ private struct SonicMacMenuCommands: Commands {
             .keyboardShortcut("j", modifiers: .command)
             .disabled(store.currentServer == nil)
 
-            Button("收藏当前曲目") {
+            Button("定位当前播放") {
+                NotificationCenter.default.post(name: .sonicMenuLocateCurrent, object: nil)
+            }
+            .keyboardShortcut("l", modifiers: .command)
+            .disabled(store.currentServer == nil)
+
+            Button("收藏当前曲目（.）") {
                 NotificationCenter.default.post(name: .sonicMenuQuickFavorite, object: nil)
             }
             .disabled(store.currentServer == nil)

@@ -9,6 +9,7 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
+	"github.com/vincentchyu/sonic-lens/common"
 	"github.com/vincentchyu/sonic-lens/config"
 	artworkcore "github.com/vincentchyu/sonic-lens/core/artwork"
 	"github.com/vincentchyu/sonic-lens/core/log"
@@ -359,13 +360,13 @@ func refreshDashboardOverview(tx *gorm.DB) error {
 	var totalArtists int64
 	var totalAlbums int64
 
-	if err := tx.Model(&Track{}).Select("COALESCE(SUM(play_count), 0)").Scan(&totalPlays).Error; err != nil {
+	if err := tx.Model(&Track{}).Where("merged_into_track_id = 0").Select("COALESCE(SUM(play_count), 0)").Scan(&totalPlays).Error; err != nil {
 		return err
 	}
-	if err := tx.Model(&Track{}).Count(&totalTracks).Error; err != nil {
+	if err := tx.Model(&Track{}).Where("merged_into_track_id = 0").Count(&totalTracks).Error; err != nil {
 		return err
 	}
-	if err := tx.Model(&Track{}).Distinct("artist").Count(&totalArtists).Error; err != nil {
+	if err := tx.Model(&Track{}).Where("merged_into_track_id = 0").Distinct("artist").Count(&totalArtists).Error; err != nil {
 		return err
 	}
 	if err := tx.Model(&Album{}).Count(&totalAlbums).Error; err != nil {
@@ -482,7 +483,9 @@ func refreshTopArtistStats(tx *gorm.DB, topN int) error {
 		return storePeriodRows(0, metricType, rows)
 	}
 
-	if err := loadAllHistoryAndStore("plays", "artist, SUM(play_count) as metric_value", "metric_value DESC"); err != nil {
+	if err := loadAllHistoryAndStore(
+		"plays", "artist, SUM(play_count) as metric_value", "metric_value DESC",
+	); err != nil {
 		return err
 	}
 	if err := loadAllHistoryAndStore("tracks", "artist, COUNT(*) as metric_value", "metric_value DESC"); err != nil {
@@ -805,7 +808,9 @@ func GetTrackPlayCountsFromStat(ctx context.Context, period string, limit, offse
 	normalized := normalizeTrackRankPeriod(period)
 	var rows []*TrackRankStat
 
-	query := GetDB().WithContext(ctx).Model(&TrackRankStat{}).Where("period_type = ?", normalized)
+	query := GetDB().WithContext(ctx).Model(&TrackRankStat{}).
+		Where("period_type = ?", normalized).
+		Where("track_id = 0 OR EXISTS (SELECT 1 FROM track t WHERE t.id = track_rank_stat.track_id AND t.merged_into_track_id = 0)")
 	if keyword != "" {
 		if isMySQL(GetDB()) {
 			query = query.Where("MATCH(track, artist, album) AGAINST(? IN BOOLEAN MODE)", keyword)
@@ -862,6 +867,7 @@ func GetTopTracksByPlayCountFromStat(ctx context.Context, days int, limit int) (
 		Model(&TrackRankStat{}).
 		Select("track_id, track, album, artist, play_count, `rank`, cover_art_url, cover_art_mime, cover_art_object_key").
 		Where("period_type = ?", period).
+		Where("track_id = 0 OR EXISTS (SELECT 1 FROM track t WHERE t.id = track_rank_stat.track_id AND t.merged_into_track_id = 0)").
 		Where("TRIM(COALESCE(track, '')) <> ''").
 		Order("play_count DESC, `rank` ASC").
 		Limit(limit).
@@ -915,6 +921,7 @@ func refreshTrackRankStats(tx *gorm.DB, topN int, periods []string) error {
 		switch period {
 		case "all":
 			if err := tx.Table("track AS t").
+				Where("t.merged_into_track_id = 0").
 				Select(
 					"t.id AS track_id, t.artist, t.album, t.track, t.track_number, t.disc_number, t.play_count, " +
 						"COALESCE(aa.cover_art_url, ab.cover_art_url, '') AS cover_art_url, " +
@@ -999,12 +1006,20 @@ func refreshTrackRankStats(tx *gorm.DB, topN int, periods []string) error {
 		if len(items) == 0 {
 			continue
 		}
-		if err := tx.Clauses(clause.OnConflict{
-			Columns: []clause.Column{{Name: "period_type"}, {Name: "artist"}, {Name: "album"}, {Name: "track"}, {Name: "disc_number"}, {Name: "track_number"}},
-			DoUpdates: clause.AssignmentColumns([]string{
-				"track_id", "play_count", "rank", "cover_art_url", "cover_art_mime", "cover_art_object_key", "updated_at",
-			}),
-		}).Create(&items).Error; err != nil {
+		if err := tx.Clauses(
+			clause.OnConflict{
+				Columns: []clause.Column{
+					{Name: "period_type"}, {Name: "artist"}, {Name: "album"}, {Name: "track"}, {Name: "disc_number"},
+					{Name: "track_number"},
+				},
+				DoUpdates: clause.AssignmentColumns(
+					[]string{
+						"track_id", "play_count", "rank", "cover_art_url", "cover_art_mime", "cover_art_object_key",
+						"updated_at",
+					},
+				),
+			},
+		).Create(&items).Error; err != nil {
 			return err
 		}
 	}
@@ -1119,7 +1134,7 @@ func resolveTrackRankCoverUpdate(
 	}
 
 	seed := artworkcore.BuildAlbumArtworkSeed(artist, artist, album, "")
-	objectKey := strings.TrimSpace(provider.BuildOriginalObjectKey(seed))
+	objectKey := strings.TrimSpace(provider.BuildOriginalObjectKey(common.ObjectBucketAlbum, seed))
 	if objectKey == "" {
 		return trackRankCoverUpdate{}, false, nil
 	}
@@ -1236,7 +1251,9 @@ func GetTopArtistsFromStat(ctx context.Context, metricType string, limit int) ([
 	return GetTopArtistsFromStatByDays(ctx, metricType, 0, limit)
 }
 
-func GetTopArtistsFromStatByDays(ctx context.Context, metricType string, days int, limit int) ([]map[string]any, error) {
+func GetTopArtistsFromStatByDays(ctx context.Context, metricType string, days int, limit int) (
+	[]map[string]any, error,
+) {
 	periodDays := normalizeOptionalPeriodDays(days)
 	var rows []*TopArtistStat
 	if err := GetDB().WithContext(ctx).
@@ -1295,11 +1312,11 @@ func GetTopAlbumsByPlayCountFromStat(ctx context.Context, days int, limit int) (
 	if err := GetDB().WithContext(ctx).
 		Table("top_album_stat AS tas").
 		Select(
-			"tas.album_id, tas.album, COALESCE(a.name_subtitle, tas.album_subtitle, '') AS album_subtitle, tas.artist, " +
-				"COALESCE(a.release_date, '') AS release_date, " +
-				"tas.play_count, " +
-				"COALESCE(a.cover_art_url, '') AS cover_art_url, " +
-				"COALESCE(a.cover_art_mime, '') AS cover_art_mime, " +
+			"tas.album_id, tas.album, COALESCE(a.name_subtitle, tas.album_subtitle, '') AS album_subtitle, tas.artist, "+
+				"COALESCE(a.release_date, '') AS release_date, "+
+				"tas.play_count, "+
+				"COALESCE(a.cover_art_url, '') AS cover_art_url, "+
+				"COALESCE(a.cover_art_mime, '') AS cover_art_mime, "+
 				"COALESCE(a.cover_art_object_key, '') AS cover_art_object_key",
 		).
 		Joins("LEFT JOIN album AS a ON a.id = tas.album_id").

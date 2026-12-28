@@ -19,15 +19,12 @@ case "$1" in
     zsh "$SCRIPT_DIR/stop_sonic-lens.sh" "$@"
     ;;
   restart)
-    echo "==> 正在停止服务并重新编译最新代码..."
-    zsh "$SCRIPT_DIR/stop_sonic-lens.sh"
-    sleep 1
-    zsh "$SCRIPT_DIR/build_sonic-lens_launchctl.sh"
+    echo "==> 先原子编译最新 Go 代码，成功后原地平滑重启 (kickstart -k)..."
+    zsh "$SCRIPT_DIR/build_sonic-lens_launchctl.sh" --go-only || exit $?
+    zsh "$SCRIPT_DIR/start_sonic-lens.sh"
     ;;
   reload)
-    echo "==> 正在重新加载现有服务 (不重新编译)..."
-    zsh "$SCRIPT_DIR/stop_sonic-lens.sh"
-    sleep 1
+    echo "==> 原地平滑重启现有服务 (不重新编译，kickstart -k)..."
     zsh "$SCRIPT_DIR/start_sonic-lens.sh"
     ;;
   status)
@@ -93,8 +90,8 @@ case "$1" in
     echo "  init           : 编译项目并安装/重新加载 launchd 守护任务"
     echo "  start          : 启动 launchd 托管服务"
     echo "  stop           : 停止服务 (加 --uninstall 可彻底清理 launchd 配置与二进制)"
-    echo "  restart        : 停止服务，重新编译最新代码并启动"
-    echo "  reload         : 仅重启已有二进制 (不重新编译)"
+    echo "  restart        : 先原子编译最新 Go 代码，成功后原地重启服务 (kickstart -k)"
+    echo "  reload         : 仅原地重启已有二进制 (不重新编译，kickstart -k)"
     echo "  status         : 查看当前服务端与端口运行状态"
     echo "  logs           : 查看标准输出与标准错误日志"
     echo ""

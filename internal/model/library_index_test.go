@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	sqlmock "github.com/DATA-DOG/go-sqlmock"
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -35,7 +35,11 @@ func TestGetAlbumIndexRowsIncludesCoverFields(t *testing.T) {
 			),
 		)
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT album_id, artist, album FROM `album_insight` WHERE is_disabled = false")).
-		WillReturnRows(sqlmock.NewRows([]string{"album_id", "artist", "album"}).AddRow(int64(1001), "The Beatles", "Abbey Road"))
+		WillReturnRows(
+			sqlmock.NewRows([]string{"album_id", "artist", "album"}).AddRow(
+				int64(1001), "The Beatles", "Abbey Road",
+			),
+		)
 
 	rows, err := GetAlbumIndexRows(context.Background(), time.Time{})
 	require.NoError(t, err)
@@ -69,7 +73,8 @@ func TestGetAlbumIndexRowsByIDsIncludesCoverFields(t *testing.T) {
 				},
 			).AddRow(
 				int64(77), "In Rainbows", "", "Radiohead", "2007-10-10", "2007-10-10",
-				"/api/artwork/v1/originals/radiohead-in-rainbows.webp", "image/webp", "v1/originals/radiohead-in-rainbows.webp",
+				"/api/artwork/v1/originals/radiohead-in-rainbows.webp", "image/webp",
+				"v1/originals/radiohead-in-rainbows.webp",
 				54, modelTestNow, modelTestNow,
 			),
 		)
@@ -94,14 +99,15 @@ func TestGetTrackIndexRowsIncludesHasInsight(t *testing.T) {
 		regexp.QuoteMeta(
 			"SELECT t.id, t.artist, t.album, t.album_subtitle, t.track, t.play_count, t.track_number, t.disc_number, t.duration,\n" +
 				"t.is_apple_music_fav, t.is_last_fm_fav, t.is_listenbrainz_fav,\n" +
-				"t.created_at, t.updated_at FROM track AS t ORDER BY t.id ASC",
+				"t.created_at, t.updated_at FROM track AS t WHERE t.merged_into_track_id = 0 ORDER BY t.id ASC",
 		),
 	).
 		WillReturnRows(
 			sqlmock.NewRows(
 				[]string{
 					"id", "artist", "album", "album_subtitle", "track", "play_count", "track_number", "disc_number",
-					"duration", "is_apple_music_fav", "is_last_fm_fav", "is_listenbrainz_fav", "created_at", "updated_at",
+					"duration", "is_apple_music_fav", "is_last_fm_fav", "is_listenbrainz_fav", "created_at",
+					"updated_at",
 				},
 			).AddRow(
 				int64(201), "Pink Floyd", "Wish You Were Here", "", "Wish You Were Here", 18, 4, 1,
@@ -109,7 +115,11 @@ func TestGetTrackIndexRowsIncludesHasInsight(t *testing.T) {
 			),
 		)
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT track_id, artist, album, track FROM `track_insight` WHERE is_disabled = false")).
-		WillReturnRows(sqlmock.NewRows([]string{"track_id", "artist", "album", "track"}).AddRow(int64(201), "Pink Floyd", "Wish You Were Here", "Wish You Were Here"))
+		WillReturnRows(
+			sqlmock.NewRows([]string{"track_id", "artist", "album", "track"}).AddRow(
+				int64(201), "Pink Floyd", "Wish You Were Here", "Wish You Were Here",
+			),
+		)
 
 	rows, err := GetTrackIndexRows(t.Context(), time.Time{})
 	require.NoError(t, err)
@@ -126,7 +136,7 @@ func TestGetTrackIndexRowsByIDsIncludesHasInsight(t *testing.T) {
 		regexp.QuoteMeta(
 			"SELECT t.id, t.artist, t.album, t.album_subtitle, t.track, t.play_count, t.track_number, t.disc_number, t.duration,\n" +
 				"t.is_apple_music_fav, t.is_last_fm_fav, t.is_listenbrainz_fav,\n" +
-				"t.created_at, t.updated_at FROM track AS t WHERE t.id IN (?) ORDER BY t.id ASC",
+				"t.created_at, t.updated_at FROM track AS t WHERE t.id IN (?) AND t.merged_into_track_id = 0 ORDER BY t.id ASC",
 		),
 	).
 		WithArgs(int64(202)).
@@ -134,7 +144,8 @@ func TestGetTrackIndexRowsByIDsIncludesHasInsight(t *testing.T) {
 			sqlmock.NewRows(
 				[]string{
 					"id", "artist", "album", "album_subtitle", "track", "play_count", "track_number", "disc_number",
-					"duration", "is_apple_music_fav", "is_last_fm_fav", "is_listenbrainz_fav", "created_at", "updated_at",
+					"duration", "is_apple_music_fav", "is_last_fm_fav", "is_listenbrainz_fav", "created_at",
+					"updated_at",
 				},
 			).AddRow(
 				int64(202), "Pink Floyd", "Wish You Were Here", "", "Have a Cigar", 10, 3, 1,

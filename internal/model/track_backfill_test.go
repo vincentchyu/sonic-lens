@@ -38,7 +38,8 @@ func newTrackBackfillTestDB(t *testing.T, name string) *gorm.DB {
 			bundle_id TEXT DEFAULT '',
 			unique_id TEXT DEFAULT '',
 			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+			merged_into_track_id INTEGER NOT NULL DEFAULT 0
 		);
 		CREATE TABLE library_change_log (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,

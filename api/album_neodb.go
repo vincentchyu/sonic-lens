@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	neodbsdk "github.com/vincentchyu/neodb-go"
 
 	neodblogic "github.com/vincentchyu/sonic-lens/internal/logic/neodb"
 )
@@ -101,6 +102,34 @@ func registerAlbumNeoDBRoutes(r *gin.Engine, neodbService neodblogic.Service) {
 		},
 	)
 
+	// 预览按本地专辑播放流水推算的 NeoDB 已听标记。
+	r.GET("/api/albums/:id/neodb/listened-preview", func(c *gin.Context) {
+		albumID, ok := parseAlbumIDParam(c)
+		if !ok {
+			return
+		}
+		preview, err := neodbService.PreviewMarkAlbumListened(c.Request.Context(), albumID)
+		if err != nil {
+			respondAlbumNeoDBError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, preview)
+	})
+
+	// 将已绑定 NeoDB 专辑标记为已完成，完成时间由服务端重新计算。
+	r.POST("/api/albums/:id/neodb/mark-listened", func(c *gin.Context) {
+		albumID, ok := parseAlbumIDParam(c)
+		if !ok {
+			return
+		}
+		marked, err := neodbService.MarkAlbumListened(c.Request.Context(), albumID)
+		if err != nil {
+			respondAlbumNeoDBError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, marked)
+	})
+
 	// 解除专辑与 NeoDB 条目的绑定关系
 	r.DELETE(
 		"/api/albums/:id/neodb", func(c *gin.Context) {
@@ -163,9 +192,15 @@ func respondAlbumNeoDBError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, neodblogic.ErrInvalidAlbumID), errors.Is(err, neodblogic.ErrInvalidNeoDBTarget):
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-	case errors.Is(err, neodblogic.ErrAlbumNotFound), errors.Is(err, neodblogic.ErrAlbumNotBound):
+	case errors.Is(err, neodblogic.ErrAlbumNotFound), errors.Is(err, neodblogic.ErrAlbumNotBound), errors.Is(err, neodblogic.ErrAlbumHasNoPlayRecords):
 		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+	case errors.Is(err, neodblogic.ErrNeoDBTokenNotConfigured):
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": err.Error()})
 	default:
+		if _, ok := errors.AsType[*neodbsdk.APIError](err); ok {
+			c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
+			return
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 	}
 }

@@ -1,6 +1,7 @@
-import { esc } from '../core/format.js';
-import { withCurrentOption } from '../core/enums.js';
-import { mountRelationPicker, mountCombobox, RELATION_PRESETS } from './relation_picker.js';
+import {esc} from '../core/format.js';
+import {withCurrentOption} from '../core/enums.js';
+import {mountCombobox, mountRelationPicker, RELATION_PRESETS} from './relation_picker.js';
+import {mountArtistPicker} from './artist_picker.js';
 
 export function openEditDrawer({
     title,
@@ -38,7 +39,7 @@ export function openEditDrawer({
                 return `<option value="${esc(o.value)}" ${selected}>${esc(o.label)}</option>`;
             }).join('');
             control = `<select class="select" name="${esc(f.name)}" ${disabledAttr}>${opts}</select>`;
-        } else if (f.type === 'relation' || f.type === 'combobox') {
+        } else if (f.type === 'relation' || f.type === 'combobox' || f.type === 'artist') {
             control = `<div class="picker-slot" data-picker-field="${esc(f.name)}"></div>`;
         } else if (f.type === 'checkbox') {
             const checked = Boolean(val) ? 'checked' : '';
@@ -89,7 +90,14 @@ export function openEditDrawer({
     fields.forEach((f) => {
         const rawVal = initial[f.name] !== undefined && initial[f.name] !== null ? initial[f.name] : (f.default ?? '');
         const slot = form.querySelector(`[data-picker-field="${CSS.escape(f.name)}"]`);
-        if (f.type === 'relation' && slot) {
+        if (f.type === 'artist' && slot) {
+            pickers[f.name] = mountArtistPicker(slot, {
+                name: f.name,
+                value: rawVal,
+                placeholder: f.placeholder,
+                readOnly: readOnly || f.readOnly,
+            });
+        } else if (f.type === 'relation' && slot) {
             pickers[f.name] = mountRelationPicker(slot, {
                 name: f.name,
                 relation: f.relation,
@@ -138,7 +146,7 @@ export function openEditDrawer({
                 if (!el) return;
                 if (f.type === 'checkbox') {
                     payload[f.name] = el.checked;
-                } else if (f.type === 'relation') {
+                } else if (f.type === 'relation' || f.type === 'artist') {
                     const preset = RELATION_PRESETS[f.relation];
                     const isNum = f.valueType === 'number' || (f.valueType !== 'string' && preset?.valueType === 'number');
                     payload[f.name] = isNum ? (el.value === '' ? 0 : Number(el.value)) : el.value;

@@ -31,6 +31,7 @@ func TestSyncTrackFavoriteToProviders(t *testing.T) {
 			version INTEGER DEFAULT 1, album_artist TEXT DEFAULT '', track_number INTEGER DEFAULT 0, disc_number INTEGER DEFAULT 1,
 			duration INTEGER DEFAULT 0, genre TEXT DEFAULT '', composer TEXT DEFAULT '', release_date TEXT DEFAULT '',
 			music_brainz_id TEXT DEFAULT '', source TEXT DEFAULT '', bundle_id TEXT DEFAULT '', unique_id TEXT DEFAULT '',
+			merged_into_track_id INTEGER NOT NULL DEFAULT 0,
 			created_at DATETIME DEFAULT CURRENT_TIMESTAMP, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 		)`,
 		`CREATE TABLE track_album (

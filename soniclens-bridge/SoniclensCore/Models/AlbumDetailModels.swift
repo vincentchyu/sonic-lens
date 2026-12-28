@@ -349,6 +349,9 @@ struct AlbumNeoDBInfo: Codable, Hashable {
     let tags: [String]?
     let externalResources: [String]?
     let trackList: String?
+    /// 本地确认「已听」标记时间原始串（后端 ISO8601 带时区偏移）；nil 表示尚未标记。
+    /// 保持 String 而非 Date，避免依赖默认解码器的日期策略导致整个响应解码失败。
+    let listenedMarkedAt: String?
 
     enum CodingKeys: String, CodingKey {
         case albumID = "album_id"
@@ -365,6 +368,7 @@ struct AlbumNeoDBInfo: Codable, Hashable {
         case tags
         case externalResources = "external_resources"
         case trackList = "track_list"
+        case listenedMarkedAt = "listened_marked_at"
     }
 
     var trimmedDescription: String? {
@@ -386,6 +390,27 @@ struct AlbumNeoDBInfo: Codable, Hashable {
             return "★ \(formattedScore) · \(ratingCount)人"
         }
         return "★ \(formattedScore)"
+    }
+
+    /// 已标记已听的展示文案：「✓ 已听 YYYY-MM-DD」；未标记返回 nil。
+    var formattedListenedMarked: String? {
+        guard let raw = listenedMarkedAt?.trimmedNonEmpty else { return nil }
+        // 后端返回 ISO8601（可能带毫秒与时区偏移），按「YYYY-MM-DDT」前缀直接截取日期部分。
+        if raw.count >= 10, raw.hasPrefix("20"), raw[raw.index(raw.startIndex, offsetBy: 4)] == "-" {
+            let datePart = String(raw.prefix(10))
+            return "✓ 已听 \(datePart)"
+        }
+        let isoWithFraction = ISO8601DateFormatter()
+        isoWithFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let isoStandard = ISO8601DateFormatter()
+        isoStandard.formatOptions = [.withInternetDateTime]
+        if let date = isoWithFraction.date(from: raw) ?? isoStandard.date(from: raw) {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "zh_CN")
+            formatter.dateFormat = "yyyy-MM-dd"
+            return "✓ 已听 \(formatter.string(from: date))"
+        }
+        return "✓ 已听"
     }
 
     var webURL: URL? {

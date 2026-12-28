@@ -1,23 +1,26 @@
-import { api } from '../core/api.js';
-import { navigate } from '../core/router.js';
-import { esc, fmtTime, mediaURL, prettyJSON, albumSyncStatusMeta, releaseTypeMeta } from '../core/format.js';
-import { openEditDrawer, openJSONDrawer } from '../components/edit_drawer.js';
-import { openMBReleaseVisualDrawer } from '../components/mb_release_drawer.js';
-import { extractMBID, mountMBPreviewEditor } from '../components/mb_preview_editor.js';
-import { mountMBCandidatePicker } from '../components/mb_candidate_picker.js';
-import { openInsightLauncher } from '../components/insight_launcher.js';
-import { openInsightViewer } from '../components/insight_viewer.js';
-import { openMergeModal } from '../components/merge_modal.js';
-import { confirmAction } from '../components/confirm_modal.js';
-import { openUnlinkModal } from '../components/unlink_modal.js';
-import { showToast } from '../components/toast.js';
-import { withButtonBusy } from '../core/ui.js';
-import { mountRelationPicker } from '../components/relation_picker.js';
+import {api} from '../core/api.js';
+import {navigate} from '../core/router.js';
+import {resolveNextAlbumId} from '../core/album_nav.js';
+import {artistLinkHTML} from '../core/artist_nav.js';
+import {albumSyncStatusMeta, esc, fmtTime, mediaURL, releaseTypeMeta} from '../core/format.js';
+import {openEditDrawer} from '../components/edit_drawer.js';
+import {openMBReleaseVisualDrawer} from '../components/mb_release_drawer.js';
+import {mountMBPreviewEditor} from '../components/mb_preview_editor.js';
+import {mountMBCandidatePicker} from '../components/mb_candidate_picker.js';
+import {openInsightLauncher} from '../components/insight_launcher.js';
+import {openInsightViewer} from '../components/insight_viewer.js';
+import {openMergeModal} from '../components/merge_modal.js';
+import {confirmAction} from '../components/confirm_modal.js';
+import {openUnlinkModal} from '../components/unlink_modal.js';
+import {showToast} from '../components/toast.js';
+import {withButtonBusy} from '../core/ui.js';
+import {mountRelationPicker} from '../components/relation_picker.js';
+import {mountArtistPicker} from '../components/artist_picker.js';
 import {
-    RELEASE_TYPE_OPTIONS,
-    ALBUM_SYNC_STATUS_OPTIONS,
     ALBUM_MB_STATUS_OPTIONS,
     ALBUM_PACKAGING_OPTIONS,
+    ALBUM_SYNC_STATUS_OPTIONS,
+    RELEASE_TYPE_OPTIONS,
     renderSelectOptionsHTML,
 } from '../core/enums.js';
 
@@ -29,6 +32,31 @@ const TABS = [
     { key: 'insight', label: '专辑音眸' },
     { key: 'plays', label: '播放流水' },
 ];
+
+// 外部资源链接的平台语义色与显示名；按域名后缀精确匹配，未命中时回退为通用灰色 chip。
+const EXT_RESOURCE_META = [
+    { suffix: 'music.douban.com', meta: { label: '豆瓣音乐', color: '#42bd56', bg: 'rgba(66, 189, 86, 0.12)' } },
+    { suffix: 'musicbrainz.org', meta: { label: 'MusicBrainz', color: '#4477bb', bg: 'rgba(68, 119, 187, 0.12)' } },
+    { suffix: 'music.apple.com', meta: { label: 'Apple Music', color: '#fa2d48', bg: 'rgba(250, 45, 72, 0.12)' } },
+    { suffix: 'bandcamp.com', meta: { label: 'Bandcamp', color: '#629aa9', bg: 'rgba(98, 154, 169, 0.12)' } },
+    { suffix: 'open.spotify.com', meta: { label: 'Spotify', color: '#1db954', bg: 'rgba(29, 185, 84, 0.12)' } },
+    { suffix: 'discogs.com', meta: { label: 'Discogs', color: '#e8b339', bg: 'rgba(232, 179, 57, 0.14)' } },
+    { suffix: 'eggplant.club', meta: { label: 'Eggplant', color: '#8b5cf6', bg: 'rgba(139, 92, 246, 0.12)' } },
+    { suffix: 'neodb.social', meta: { label: 'NeoDB', color: '#e0a64b', bg: 'rgba(224, 166, 75, 0.14)' } },
+];
+
+function externalResourceMeta(url) {
+    try {
+        const host = new URL(url).hostname.toLowerCase();
+        for (const { suffix, meta } of EXT_RESOURCE_META) {
+            // 后缀精确匹配（主机名等于该域名或以 "." + 域名结尾），避免 includes 子串误判。
+            if (host === suffix || host.endsWith('.' + suffix)) return meta;
+        }
+        return { label: host, color: 'var(--text-muted)', bg: 'var(--bg-hover)' };
+    } catch {
+        return { label: '链接', color: 'var(--text-muted)', bg: 'var(--bg-hover)' };
+    }
+}
 
 export async function renderAlbumDetail(root, ctx) {
     const albumId = Number(ctx.id);
@@ -69,6 +97,18 @@ export async function renderAlbumDetail(root, ctx) {
             : `<div class="entity-cover">◎</div>`;
         const isLocked = Number(a.sync_status) === 4;
 
+        // 依据列表顺序快照计算「下一张专辑」按钮状态：
+        // null=无快照或当前专辑不在快照中（禁用并提示从列表进入）；undefined=已是最后一张（置灰）。
+        const nextId = resolveNextAlbumId(a.id);
+        let nextAlbumBtnHTML;
+        if (nextId === null) {
+            nextAlbumBtnHTML = `<button class="btn" id="adNextAlbumBtn" disabled title="从专辑列表进入可顺序切换">下一张专辑 →</button>`;
+        } else if (nextId === undefined) {
+            nextAlbumBtnHTML = `<button class="btn" id="adNextAlbumBtn" disabled title="已是当前列表最后一张">下一张专辑 →</button>`;
+        } else {
+            nextAlbumBtnHTML = `<button class="btn" id="adNextAlbumBtn" data-next-id="${nextId}" title="跳到列表中的下一张专辑并停留在 NeoDB 标签">下一张专辑 →</button>`;
+        }
+
         const syncMeta = albumSyncStatusMeta(a.sync_status);
         const rtMeta = releaseTypeMeta(a.release_type);
         root.innerHTML = `
@@ -82,7 +122,7 @@ export async function renderAlbumDetail(root, ctx) {
                             ${rtMeta ? `<span class="chip ${rtMeta.cls}">${esc(rtMeta.text)}</span>` : ''}
                         </h1>
                         <div class="entity-subtitle">
-                            <a href="#/albums?keyword=${encodeURIComponent(a.artist)}">${esc(a.artist)}</a>
+                            ${artistLinkHTML(a.artist, 0, { cls: '' })}
                             ${a.release_date ? ` · 发行 ${esc(a.release_date)}` : ''}
                             ${a.genre ? ` · <a href="#/albums?genre=${encodeURIComponent(a.genre)}">${esc(a.genre)}</a>` : ''}
                         </div>
@@ -96,12 +136,13 @@ export async function renderAlbumDetail(root, ctx) {
                 </div>
                 <div class="entity-actions">
                     <button class="btn" id="adBackBtn">← 返回专辑库</button>
+                    ${nextAlbumBtnHTML}
                     <button class="btn" id="adLockBtn">${isLocked ? '解锁维护' : '锁定专辑'}</button>
                     ${isLocked ? '' : '<button class="btn" id="adMergeBtn">安全合并</button>'}
                 </div>
             </div>
 
-            ${isLocked ? `<div class="alert-banner"><span>当前专辑已锁定 (4 · 已锁定)：基础信息、曲目编排、安全合并与 MusicBrainz 自动维护均已只读冻结；如需修改请先点击右上角「解锁维护」。</span></div>` : ''}
+            ${isLocked ? `<div class="alert-banner"><span>当前专辑已锁定 (4 · 已锁定)：基础信息、曲目编排、安全合并、MusicBrainz 自动维护与 NeoDB 绑定维护均已只读冻结（「标记已听」作为播放事实记录仍可用）；如需修改请先点击右上角「解锁维护」。</span></div>` : ''}
 
             <div class="segmented-tabs" id="adTabs">
                 ${TABS.map((t) => `<button class="seg-btn ${state.tab === t.key ? 'active' : ''}" data-tab="${t.key}">${esc(t.label)}</button>`).join('')}
@@ -111,6 +152,13 @@ export async function renderAlbumDetail(root, ctx) {
         `;
 
         root.querySelector('#adBackBtn').onclick = () => navigate('/albums');
+        const nextAlbumBtn = root.querySelector('#adNextAlbumBtn');
+        if (nextAlbumBtn && !nextAlbumBtn.disabled) {
+            nextAlbumBtn.onclick = () => {
+                const nextId = Number(nextAlbumBtn.dataset.nextId);
+                if (nextId) navigate(`/albums/${nextId}`, { tab: 'neodb' });
+            };
+        }
         root.querySelector('#adLockBtn').onclick = async () => {
             await api.post(`/api/albums/${albumId}/${isLocked ? 'unlock' : 'lock'}`);
             showToast(isLocked ? '已解锁专辑' : '已锁定专辑', 'ok');
@@ -161,7 +209,7 @@ export async function renderAlbumDetail(root, ctx) {
                 <form class="form-grid" id="adInfoForm">
                     <div class="form-field"><label>专辑名 (name)</label><input class="input" name="name" value="${esc(a.name)}" ${dis} /></div>
                     <div class="form-field"><label>版本说明 (name_subtitle)</label><input class="input" name="name_subtitle" value="${esc(a.name_subtitle)}" ${dis} /></div>
-                    <div class="form-field"><label>艺术家 (artist)</label><input class="input" name="artist" value="${esc(a.artist)}" ${dis} /></div>
+                    <div class="form-field"><label>艺术家 (artist)</label><div class="picker-slot" id="adArtistSlot"></div></div>
                     <div class="form-field"><label>发行格式 (release_type)</label>
                         <select class="select" name="release_type" ${dis}>
                             ${renderSelectOptionsHTML(RELEASE_TYPE_OPTIONS, a.release_type)}
@@ -199,6 +247,9 @@ export async function renderAlbumDetail(root, ctx) {
                 </form>
             </section>
         `;
+        const artistPicker = mountArtistPicker(body.querySelector('#adArtistSlot'), {
+            name: 'artist', value: a.artist || '', readOnly: isLocked,
+        });
         const genrePicker = mountRelationPicker(body.querySelector('#adGenreSlot'), {
             name: 'genre',
             relation: 'genre',
@@ -206,7 +257,7 @@ export async function renderAlbumDetail(root, ctx) {
             allowCustom: true,
             disabled: isLocked,
         });
-        state.tabPickers.push(genrePicker);
+        state.tabPickers.push(artistPicker, genrePicker);
         if (isLocked) return;
         body.querySelector('#adInfoForm').onsubmit = async (e) => {
             e.preventDefault();
@@ -224,7 +275,9 @@ export async function renderAlbumDetail(root, ctx) {
     };
 
     const renderTracksTab = async (body) => {
-        const isLocked = Number(state.album.sync_status) === 4;
+        const syncStatus = Number(state.album.sync_status);
+        const isLocked = syncStatus === 4;
+        const canReorder = syncStatus < 3;
         const res = await api.get('/api/admin/track-albums', { album_id: albumId, limit: 200, offset: 0 });
         const rows = res.items || [];
         const discs = {};
@@ -241,6 +294,7 @@ export async function renderAlbumDetail(root, ctx) {
                     <h3 class="panel-title">关联曲目与碟轨编排（共 ${rows.length} 首）</h3>
                     ${isLocked ? '<span class="chip accent">已锁定只读</span>' : `
                     <div class="page-actions">
+                        ${canReorder ? '<button class="btn btn-primary" id="adSaveOrderBtn" disabled>保存顺序</button>' : ''}
                         <button class="btn" id="adLinkExistingBtn">+ 挂接已有曲目</button>
                         <button class="btn btn-primary" id="adCreateAndLinkBtn">+ 新建曲目并绑定</button>
                     </div>`}
@@ -251,13 +305,13 @@ export async function renderAlbumDetail(root, ctx) {
                         <div class="table-wrap">
                             <table class="data-table">
                                 <thead><tr><th style="width:60px;">轨号</th><th>曲目（点击进入工作台）</th><th>冗余曲名 (track_album.track)</th><th>艺术家</th><th>MB Recording ID</th>${isLocked ? '' : '<th style="width:150px;">操作</th>'}</tr></thead>
-                                <tbody>
+                                <tbody data-disc-number="${dn}">
                                     ${discs[dn].map((r) => {
                                         const redundantTitle = r.track || '';
                                         const hasDiff = redundantTitle && r.track_title && redundantTitle !== r.track_title;
                                         return `
-                                        <tr data-link-id="${r.id}" data-track-id="${r.track_id}">
-                                            <td class="cell-mono">${r.track_number || 0}</td>
+                                        <tr data-link-id="${r.id}" data-track-id="${r.track_id}" ${canReorder && !isLocked ? 'draggable="true" style="cursor:grab;"' : ''}>
+                                            <td class="cell-mono"><span>${r.track_number || 0}</span>${canReorder && !isLocked ? ' <span class="form-hint" aria-hidden="true" title="拖动调整顺序">↕</span>' : ''}</td>
                                             <td><a class="entity-link" href="#/tracks/${r.track_id}">${esc(r.track_title || r.track)}</a> <a class="fk-link" href="#/tracks/${r.track_id}">#${r.track_id}</a></td>
                                             <td>${redundantTitle ? `${esc(redundantTitle)}${hasDiff ? ' <span class="chip warn" title="与主表曲名不一致">差异</span>' : ''}` : '<span class="form-hint">-</span>'}</td>
                                             <td>${esc(r.track_artist || '-')}</td>
@@ -279,6 +333,49 @@ export async function renderAlbumDetail(root, ctx) {
         `;
 
         if (isLocked) return;
+
+        const saveOrderBtn = body.querySelector('#adSaveOrderBtn');
+        if (canReorder && saveOrderBtn) {
+            let draggedRow = null;
+            body.querySelectorAll('tbody[data-disc-number]').forEach((tbody) => {
+                tbody.addEventListener('dragstart', (event) => {
+                    draggedRow = event.target.closest('tr[data-link-id]');
+                    if (!draggedRow) return;
+                    event.dataTransfer.effectAllowed = 'move';
+                    event.dataTransfer.setData('text/plain', draggedRow.dataset.linkId);
+                    draggedRow.style.opacity = '0.45';
+                });
+                tbody.addEventListener('dragend', () => {
+                    if (draggedRow) {
+                        draggedRow.style.opacity = '';
+                        draggedRow.style.cursor = 'grab';
+                    }
+                    draggedRow = null;
+                });
+                tbody.addEventListener('dragover', (event) => {
+                    event.preventDefault();
+                    const target = event.target.closest('tr[data-link-id]');
+                    if (!draggedRow || !target || draggedRow === target || draggedRow.parentElement !== tbody) return;
+                    const rect = target.getBoundingClientRect();
+                    tbody.insertBefore(draggedRow, event.clientY < rect.top + rect.height / 2 ? target : target.nextSibling);
+                    saveOrderBtn.disabled = false;
+                });
+            });
+            saveOrderBtn.onclick = async () => {
+                const orders = [...body.querySelectorAll('tbody[data-disc-number]')].flatMap((tbody) =>
+                    [...tbody.querySelectorAll('tr[data-link-id]')].map((row, index) => ({
+                        id: Number(row.dataset.linkId),
+                        disc_number: Number(tbody.dataset.discNumber),
+                        track_number: index + 1,
+                    })),
+                );
+                await withButtonBusy(saveOrderBtn, '保存中...', async () => {
+                    await api.post('/api/admin/track-albums/order', {album_id: albumId, orders});
+                    showToast('曲目顺序已保存', 'ok');
+                    await renderTracksTab(body);
+                });
+            };
+        }
 
         body.querySelector('#adLinkExistingBtn').onclick = () => openEditDrawer({
             title: `将已有曲目挂接至专辑 #${albumId}`,
@@ -307,7 +404,7 @@ export async function renderAlbumDetail(root, ctx) {
             showSkipNormalize: true,
             fields: [
                 { name: 'track', label: '曲名 (track)' },
-                { name: 'artist', label: '艺术家 (artist)' },
+                {name: 'artist', label: '艺术家 (artist)', type: 'artist'},
                 { name: 'album', label: '专辑 (album)' },
                 { name: 'album_subtitle', label: '版本说明' },
                 { name: 'genre', label: '流派', type: 'relation', relation: 'genre', allowCustom: true },
@@ -555,24 +652,36 @@ export async function renderAlbumDetail(root, ctx) {
         const res = await api.get(`/api/albums/${albumId}/neodb`);
         const bound = res.bound && res.data;
         const isLocked = Number(state.album?.sync_status) === 4;
+        // 锁定态仅冻结 NeoDB 元数据维护（绑定/刷新/解绑/编辑本地字段）；「标记已听」属于播放事实记录，保持可用。
+        // 锁定提示由页面顶部的统一 alert-banner 承载，本标签不再重复渲染横幅。
+        const metaDis = isLocked ? 'disabled title="专辑已锁定，请先点击右上角「解锁维护」"' : '';
         body.innerHTML = `
-            ${isLocked ? `<div class="alert-banner"><span>当前专辑已锁定 (4 · 已锁定)，自动 MB 绑定与深度维护操作已禁用；如需修改请先点击右上角「解锁维护」。</span></div>` : ''}
             <div class="split-grid">
                 <section class="panel">
                     <div class="panel-header">
                         <h3 class="panel-title">当前已绑定 NeoDB 资料</h3>
-                        ${bound ? `<div class="cell-actions">${res.data.neodb_url ? `<a class="btn btn-sm" href="${esc(res.data.neodb_url)}" target="_blank" rel="noopener">↗ NeoDB 原页</a>` : ''}<button class="btn btn-sm" id="ndRefreshBtn">刷新快照</button><button class="btn btn-sm btn-danger" id="ndUnbindBtn">解绑</button></div>` : ''}
+                        ${bound ? `<div class="cell-actions">${res.data.neodb_url ? `<a class="btn btn-sm" href="${esc(res.data.neodb_url)}" target="_blank" rel="noopener">↗ NeoDB 原页</a>` : ''}${res.data.listened_marked_at ? `<span class="btn btn-sm" title="已标记已听：${esc(fmtTime(res.data.listened_marked_at).split(' ')[0])}" style="color:var(--ok);cursor:default;">✓ 已标记已听</span>` : '<button class="btn btn-sm" id="ndMarkListenedBtn">按播放记录标记已听</button>'}<button class="btn btn-sm" id="ndRefreshBtn" ${metaDis}>刷新快照</button><button class="btn btn-sm btn-danger" id="ndUnbindBtn" ${metaDis}>解绑</button></div>` : ''}
                     </div>
                     ${bound ? `
                         <div class="form-grid" id="ndBoundInfo">
                             <div class="form-field full"><label>标题</label><div><strong>${esc(res.data.title)}</strong> · <span class="code-inline">${esc(res.data.neodb_uuid)}</span></div></div>
                             <div class="form-field"><label>厂牌</label><div>${esc(res.data.company || '-')}</div></div>
-                            <div class="form-field"><label>评分</label><div>${res.data.rating ? `${res.data.rating} (${res.data.rating_count} 人)` : '-'}</div></div>
+                            <div class="form-field"><label>评分</label><div style="display:flex;align-items:center;gap:8px;">${res.data.rating ? `<span class="rating-highlight" title="NeoDB 社区评分">★ ${esc(res.data.rating)}</span>${res.data.rating_count ? `<span style="font-size:11.5px;color:var(--text-muted);">${esc(res.data.rating_count)} 人评分</span>` : ''}` : '-'}</div></div>
                             <div class="form-field full"><label>简介</label><div style="font-size:12.5px;color:var(--text-muted);line-height:1.55;">${esc(res.data.description || '暂无简介')}</div></div>
                             <div class="form-field full" style="flex-direction:row;gap:8px;">
-                                <button class="btn btn-sm" id="ndEditBtn">编辑本地字段</button>
+                                <button class="btn btn-sm" id="ndEditBtn" ${metaDis}>编辑本地字段</button>
                                 <button class="btn btn-sm" id="ndCtxBtn">查看社区评价上下文</button>
                             </div>
+                            ${res.data.external_resources && res.data.external_resources.length ? `
+                            <div class="form-field full">
+                                <label>外部资源</label>
+                                <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                                    ${res.data.external_resources.map(url => {
+                                        const meta = externalResourceMeta(url);
+                                        return `<a class="chip ext-link" href="${esc(url)}" target="_blank" rel="noopener" title="${esc(url)}" style="background:${meta.bg};color:${meta.color};text-decoration:none;">${esc(meta.label)}</a>`;
+                                    }).join('')}
+                                </div>
+                            </div>` : ''}
                         </div>
                         <div id="ndCtxOutput" style="margin-top:12px;"></div>
                     ` : '<div class="empty-state">尚未绑定 NeoDB 条目，请在右侧搜索并绑定</div>'}
@@ -581,14 +690,47 @@ export async function renderAlbumDetail(root, ctx) {
                     <div class="panel-header"><h3 class="panel-title">搜索与绑定 NeoDB 候选</h3></div>
                     <div style="display:flex;gap:8px;margin-bottom:10px;">
                         <input class="input" id="ndQuery" value="${esc(`${state.album.artist} ${state.album.name}`)}" style="flex:1;" />
-                        <button class="btn btn-primary" id="ndSearchBtn">搜索</button>
+                        <button class="btn btn-primary" id="ndSearchBtn" ${metaDis}>搜索</button>
                     </div>
-                    <div id="ndCandList"><div class="empty-state">点击「搜索」检索 NeoDB 候选</div></div>
+                    <div id="ndCandList"><div class="empty-state">${isLocked ? '专辑已锁定，候选搜索与绑定已冻结' : '点击「搜索」检索 NeoDB 候选'}</div></div>
                 </section>
             </div>
         `;
 
         if (bound) {
+            const markListenedBtn = body.querySelector('#ndMarkListenedBtn');
+            if (markListenedBtn) markListenedBtn.onclick = async (e) => {
+                // 「标记已听」是播放事实记录，锁定专辑也允许操作。
+                await withButtonBusy(e.currentTarget, '读取流水...', async () => {
+                    const preview = await api.get(`/api/albums/${albumId}/neodb/listened-preview`);
+                    if (preview.already_marked) {
+                        // 远端已有「已完成」标记时回显标记日期（预览接口返回补记后的 listened_marked_at）
+                        const existingText = preview.listened_marked_at ? `，标记日期：${fmtTime(preview.listened_marked_at)}` : '';
+                        showToast(`NeoDB 已标记为已听${existingText}`, 'ok');
+                        await renderNeoDBTab(body);
+                        return;
+                    }
+                    const priorState = preview.existing_shelf_type
+                        ? `当前 NeoDB 状态为「${esc(preview.existing_shelf_type)}」，确认后会改为「已完成」。`
+                        : '当前 NeoDB 尚无个人标记，确认后会新增「已完成」标记。';
+                    const confirmed = await confirmAction({
+                        title: '按播放记录标记为已听',
+                        confirmText: '标记已听',
+                        message: `<p>专辑：<strong>${esc(preview.album_title)}</strong></p>
+                            <p>完成时间：<strong>${fmtTime(preview.average_play_time)}</strong></p>
+                            <p>参与流水：${esc(preview.play_record_count)} 条</p>
+                            <p>${priorState}</p>
+                            <p class="form-hint">将该时间写入 NeoDB 标记，不会发布联邦动态。</p>`,
+                    });
+                    if (!confirmed) return;
+                    const result = await api.post(`/api/albums/${albumId}/neodb/mark-listened`);
+                    // 优先展示实际持久化的标记时间（覆盖远端补记等场景），缺失时回退到流水平均时间
+                    const markedText = result.listened_marked_at ? fmtTime(result.listened_marked_at) : (result.average_play_time ? fmtTime(result.average_play_time) : '-');
+                    const countText = result.play_record_count ? `（${result.play_record_count} 条流水）` : '';
+                    showToast(`已标记 NeoDB 完成，标记日期：${markedText}${countText}`, 'ok');
+                    await renderNeoDBTab(body);
+                });
+            };
             body.querySelector('#ndRefreshBtn').onclick = async (e) => {
                 await withButtonBusy(e.currentTarget, '刷新中...', async () => {
                     await api.post(`/api/albums/${albumId}/neodb/refresh`);
@@ -682,6 +824,10 @@ export async function renderAlbumDetail(root, ctx) {
                         return;
                     }
                     showToast(`NeoDB 已返回 ${cands.length} 个候选`, 'ok');
+                    const markedCount = cands.filter((c) => c.marked_listened).length;
+                    if (markedCount > 0) {
+                        showToast(`其中 ${markedCount} 个你已标记听过，已置顶`, 'ok');
+                    }
                     list.innerHTML = cands.map((c) => {
                         const uuid = c.uuid || c.neodb_uuid || '';
                         const targetURL = c.neodb_url || (uuid ? `https://neodb.social/album/${encodeURIComponent(uuid)}` : '');
@@ -691,8 +837,15 @@ export async function renderAlbumDetail(root, ctx) {
                         const score = Number(c.score || 0);
                         const scoreCls = score >= 85 ? 'ok' : (score >= 60 ? 'warn' : '');
                         const reasons = Array.isArray(c.match_reasons) ? c.match_reasons.filter(Boolean) : [];
+                        const markedListened = !!c.marked_listened;
+                        const MARK_SHELF_LABELS = { complete: '已标记听过', wishlist: '想听', progress: '在读', dropped: '已放弃' };
+                        const markShelfLabel = MARK_SHELF_LABELS[c.my_mark_shelf_type] || '';
+                        const markedAtText = c.my_marked_at ? fmtTime(c.my_marked_at) : '';
+                        const markChip = markedListened
+                            ? `<span class="chip ok" title="你已在 NeoDB 将此专辑标记为「已完成」${markedAtText ? `，时间 ${esc(markedAtText)}` : ''}">✓ ${esc(markShelfLabel || '已标记听过')}${markedAtText ? ` · ${esc(markedAtText)}` : ''}</span>`
+                            : (markShelfLabel ? `<span class="chip info" title="你的 NeoDB 个人标记">你的标记：${esc(markShelfLabel)}</span>` : '');
                         return `
-                        <div class="cand-card">
+                        <div class="cand-card"${markedListened ? ' style="border-color:var(--ok);"' : ''}>
                             <div style="display:flex;gap:12px;align-items:flex-start;">
                                 ${coverURL
                                     ? `<img src="${esc(coverURL)}" alt="${esc(c.title || c.display_title || '')}" style="width:58px;height:58px;border-radius:6px;object-fit:cover;border:1px solid var(--border);flex-shrink:0;background:var(--bg-input);" onerror="this.style.display='none'" />`
@@ -700,14 +853,15 @@ export async function renderAlbumDetail(root, ctx) {
                                 <div style="min-width:0;flex:1;display:flex;flex-direction:column;gap:4px;">
                                     <div class="cand-title" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                                         <span>${esc(c.title || c.display_title || uuid)}</span>
+                                        ${markChip}
                                         ${score > 0 ? `<span class="chip ${scoreCls}">匹配分 ${score.toFixed(0)}</span>` : ''}
-                                        ${c.rating ? `<span class="chip accent">评分 ${esc(c.rating)}${c.rating_count ? ` (${c.rating_count}人)` : ''}</span>` : ''}
+                                        ${c.rating ? `<span class="chip accent" title="NeoDB 社区评分">★ ${esc(c.rating)}</span>${c.rating_count ? `<span style="font-size:11px;color:var(--text-muted);">${esc(c.rating_count)} 人评分</span>` : ''}` : ''}
                                     </div>
                                     <div class="cand-meta"><span class="code-inline">${esc(uuid)}</span></div>
                                     ${shortBrief ? `<div style="font-size:12px;color:var(--text-muted);line-height:1.45;">${esc(shortBrief)}</div>` : ''}
                                     ${reasons.length ? `<div style="display:flex;gap:4px;flex-wrap:wrap;">${reasons.map((r) => `<span class="chip info">${esc(r)}</span>`).join('')}</div>` : ''}
                                     <div class="cell-actions" style="margin-top:4px;">
-                                        <button class="btn btn-sm btn-primary" data-bind-uuid="${esc(uuid)}">确认绑定</button>
+                                        <button class="btn btn-sm btn-primary" data-bind-uuid="${esc(uuid)}" data-marked="${markedListened ? '1' : ''}" data-title="${esc(c.title || c.display_title || uuid)}">${markedListened ? '绑定（你已标记听过）' : '确认绑定'}</button>
                                         ${targetURL ? `<a class="btn btn-sm" href="${esc(targetURL)}" target="_blank" rel="noopener">↗ NeoDB 原页</a>` : ''}
                                     </div>
                                 </div>
@@ -719,6 +873,18 @@ export async function renderAlbumDetail(root, ctx) {
                         const bindBtn = ev.target.closest('[data-bind-uuid]');
                         if (!bindBtn) return;
                         const uuid = bindBtn.dataset.bindUuid;
+                        // 对已标记「已完成」的候选做二次确认，避免误绑到当前专辑。
+                        if (bindBtn.dataset.marked === '1') {
+                            const bindTitle = bindBtn.dataset.title || '';
+                            const confirmed = await confirmAction({
+                                title: '该候选你已在 NeoDB 标记听过',
+                                confirmText: '仍要绑定',
+                                message: `<p>候选：<strong>${esc(bindTitle)}</strong></p>
+                                    <p>你已在 NeoDB 将某个版本标记为「已完成」。确认将<strong>当前专辑</strong>绑定到该候选？</p>
+                                    <p class="form-hint">绑定后该专辑即使用此 NeoDB 条目的中文资料；如需重新标记已听时间，可在绑定后操作。</p>`,
+                            });
+                            if (!confirmed) return;
+                        }
                         await withButtonBusy(bindBtn, '绑定中...', async () => {
                             await api.post(`/api/albums/${albumId}/neodb/bind`, { neodb_uuid: uuid });
                             showToast('NeoDB 绑定成功', 'ok');

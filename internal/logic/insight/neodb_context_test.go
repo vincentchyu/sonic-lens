@@ -38,6 +38,14 @@ func (s *stubNeoDBService) UnbindAlbum(context.Context, int64) error {
 	return nil
 }
 
+func (s *stubNeoDBService) PreviewMarkAlbumListened(context.Context, int64) (*neodblogic.MarkAlbumListenedPreview, error) {
+	return nil, nil
+}
+
+func (s *stubNeoDBService) MarkAlbumListened(context.Context, int64) (*neodblogic.MarkAlbumListenedPreview, error) {
+	return nil, nil
+}
+
 func (s *stubNeoDBService) BuildContextPreview(ctx context.Context, albumID int64, commentLimit, reviewLimit int) (*neodblogic.ContextPreview, error) {
 	return s.previewFn(ctx, albumID, commentLimit, reviewLimit)
 }
@@ -228,6 +236,7 @@ func TestResolveTrackAlbumContext(t *testing.T) {
 			track_list TEXT,
 			raw_json TEXT,
 			fetched_at DATETIME,
+			listened_marked_at DATETIME,
 			created_at DATETIME,
 			updated_at DATETIME
 		)`,

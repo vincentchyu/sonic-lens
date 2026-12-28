@@ -116,6 +116,7 @@ final class NowPlayingService {
         return NowPlaying(
             artist: nowPlaying.artist,
             album: nowPlaying.album,
+            albumID: nowPlaying.albumID,
             albumSubtitle: nowPlaying.albumSubtitle,
             track: nowPlaying.track,
             duration: nowPlaying.duration,

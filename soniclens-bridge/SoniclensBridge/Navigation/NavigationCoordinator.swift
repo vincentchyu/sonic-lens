@@ -3,6 +3,7 @@ import Foundation
 
 enum AppRoute: Hashable {
     case albumDetail(albumID: Int64)
+    case artistDetail(artistName: String)
     case trackDetail(track: Track)
     case insightDetail(insight: Insight)
     case insightSummary(summary: InsightSummary)
@@ -211,6 +212,9 @@ final class NavigationCoordinator: ObservableObject {
                 return resolved
             }
             return "专辑详情"
+        case .artistDetail(let artistName):
+            let trimmed = artistName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? "艺术家详情" : trimmed
         case .trackDetail(let track):
             let trimmed = track.track.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? "曲目详情" : trimmed

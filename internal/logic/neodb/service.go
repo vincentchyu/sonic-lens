@@ -43,6 +43,13 @@ var (
 	ErrAlbumNotBound = errors.New("专辑尚未绑定 NeoDB 条目")
 	// ErrInvalidNeoDBTarget 表示传入的 NeoDB UUID 或链接无法解析。
 	ErrInvalidNeoDBTarget = errors.New("无效的 NeoDB 专辑 UUID 或链接")
+	// ErrAlbumHasNoPlayRecords 表示专辑没有可用于推算完成时间的播放流水。
+	ErrAlbumHasNoPlayRecords = errors.New("该专辑没有可用的播放流水")
+	// ErrNeoDBTokenNotConfigured 表示 NeoDB 个人标记接口缺少 API Token。
+	ErrNeoDBTokenNotConfigured = errors.New("NeoDB API Token 未配置，请先在服务配置中设置")
+	// ErrAlbumLocked 表示专辑处于已锁定状态（sync_status=4），NeoDB 元数据维护操作被冻结。
+	// 「标记已听」属于播放事实记录，不受锁定限制。
+	ErrAlbumLocked = errors.New("专辑已锁定 (sync_status=4)，NeoDB 绑定维护已冻结，请先解锁后再操作")
 )
 
 // RemoteClient 抽象 NeoDB 远程只读调用边界，方便测试注入 Mock 实现。
@@ -50,26 +57,42 @@ type RemoteClient interface {
 	Search(ctx context.Context, params neodbsdk.SearchParams) (*neodbsdk.PagedResponse[neodbsdk.Item], error)
 	GetAlbum(ctx context.Context, uuid string) (*neodbsdk.Album, error)
 	ListItemPosts(ctx context.Context, uuid string, params neodbsdk.ListPostsParams) (*neodbsdk.PagedResponse[neodbsdk.Post], error)
+	GetMyMark(ctx context.Context, itemUUID string) (*neodbsdk.ShelfRecord, error)
+	GetMyMarksByItems(ctx context.Context, itemUUIDs []string) ([]neodbsdk.ShelfRecord, error)
+	MarkItem(ctx context.Context, itemUUID string, input neodbsdk.MarkInput) (*neodbsdk.ActionResult, error)
 }
 
 // AlbumNeoDBView 为对外展示与上下文消费提供的结构化专辑 NeoDB 视图。
 type AlbumNeoDBView struct {
-	ID                 int64     `json:"id"`
-	AlbumID            int64     `json:"album_id"`
-	NeoDBUUID          string    `json:"neodb_uuid"`
-	NeoDBURL           string    `json:"neodb_url"`
-	Confirmed          bool      `json:"confirmed"`
-	Title              string    `json:"title"`
-	Description        string    `json:"description"`
-	Company            string    `json:"company"`
-	ReleaseDate        string    `json:"release_date"`
-	Rating             float64   `json:"rating"`
-	RatingCount        int       `json:"rating_count"`
-	RatingDistribution []int     `json:"rating_distribution"`
-	Tags               []string  `json:"tags"`
-	ExternalResources  []string  `json:"external_resources"`
-	TrackList          string    `json:"track_list"`
-	FetchedAt          time.Time `json:"fetched_at"`
+	ID                 int64      `json:"id"`
+	AlbumID            int64      `json:"album_id"`
+	NeoDBUUID          string     `json:"neodb_uuid"`
+	NeoDBURL           string     `json:"neodb_url"`
+	Confirmed          bool       `json:"confirmed"`
+	Title              string     `json:"title"`
+	Description        string     `json:"description"`
+	Company            string     `json:"company"`
+	ReleaseDate        string     `json:"release_date"`
+	Rating             float64    `json:"rating"`
+	RatingCount        int        `json:"rating_count"`
+	RatingDistribution []int      `json:"rating_distribution"`
+	Tags               []string   `json:"tags"`
+	ExternalResources  []string   `json:"external_resources"`
+	TrackList          string     `json:"track_list"`
+	FetchedAt          time.Time  `json:"fetched_at"`
+	ListenedMarkedAt   *time.Time `json:"listened_marked_at,omitempty"`
+}
+
+// MarkAlbumListenedPreview 描述根据本地播放流水推算的 NeoDB 已听标记内容。
+type MarkAlbumListenedPreview struct {
+	AlbumID           int64      `json:"album_id"`
+	NeoDBUUID         string     `json:"neodb_uuid"`
+	AlbumTitle        string     `json:"album_title"`
+	PlayRecordCount   int64      `json:"play_record_count"`
+	AveragePlayTime   time.Time  `json:"average_play_time"`
+	ExistingShelfType string     `json:"existing_shelf_type,omitempty"`
+	AlreadyMarked     bool       `json:"already_marked"`
+	ListenedMarkedAt  *time.Time `json:"listened_marked_at,omitempty"`
 }
 
 // CandidateView 表示 NeoDB 检索并经消歧评分后的候选专辑条目。
@@ -84,6 +107,13 @@ type CandidateView struct {
 	Brief         string   `json:"brief"`
 	Score         float64  `json:"score"`
 	MatchReasons  []string `json:"match_reasons"`
+	// MarkedListened 标记候选是否已被当前用户标记为「已完成/已听」，用于前端置顶与提示。
+	// 仅在配置 NeoDB Token 且批量查询成功时为 true；否则保持 false（静默降级，不影响候选返回）。
+	MarkedListened bool `json:"marked_listened"`
+	// MyMarkShelfType 记录当前用户对该候选的个人标记类型（wishlist/progress/complete/dropped），未标记时为空。
+	MyMarkShelfType string `json:"my_mark_shelf_type,omitempty"`
+	// MyMarkedAt 记录当前用户对该候选标记的时间，未标记时为零值。
+	MyMarkedAt *time.Time `json:"my_marked_at,omitempty"`
 }
 
 // PostContextItem 表示清洗后的社区短评或长评条目，可直接供人工预审或 AI 注入。
@@ -120,6 +150,8 @@ type Service interface {
 	UnbindAlbum(ctx context.Context, albumID int64) error
 	BuildContextPreview(ctx context.Context, albumID int64, commentLimit, reviewLimit int) (*ContextPreview, error)
 	BuildContextPreviewWithAutoMatch(ctx context.Context, albumID int64, commentLimit, reviewLimit int, autoMatch bool) (*ContextPreview, error)
+	PreviewMarkAlbumListened(ctx context.Context, albumID int64) (*MarkAlbumListenedPreview, error)
+	MarkAlbumListened(ctx context.Context, albumID int64) (*MarkAlbumListenedPreview, error)
 }
 
 // postsCacheStore 抽象 NeoDB 评论缓存读写，便于生产接 Redis、单测注入内存缓存。
@@ -275,7 +307,65 @@ func (s *serviceImpl) searchCandidatesForAlbum(
 		}
 		return cmp.Compare(a.UUID, b.UUID)
 	})
+	// 附加当前用户的个人标记状态：已标记「已完成/已听」的候选置顶，便于批量维护时优先处理。
+	// 未配置 Token 或查询失败时静默降级，候选维持评分顺序。
+	s.annotateCandidateMarks(ctx, candidates)
+	slices.SortStableFunc(candidates, func(a, b CandidateView) int {
+		if a.MarkedListened != b.MarkedListened {
+			// 已标记「已完成」的候选排在前面：a 已标记则 a 靠前（返回 -1）。
+			if a.MarkedListened {
+				return -1
+			}
+			return 1
+		}
+		return 0
+	})
 	return candidates, nil
+}
+
+// annotateCandidateMarks 批量查询当前用户对候选条目的个人标记状态并回填到候选视图。
+// 未配置 NeoDB Token（ErrTokenRequired）、未授权或任何网络错误时静默降级，不改变候选列表。
+func (s *serviceImpl) annotateCandidateMarks(ctx context.Context, candidates []CandidateView) {
+	if len(candidates) == 0 {
+		return
+	}
+	uuids := make([]string, 0, len(candidates))
+	for _, c := range candidates {
+		if c.UUID != "" {
+			uuids = append(uuids, c.UUID)
+		}
+	}
+	if len(uuids) == 0 {
+		return
+	}
+	records, err := s.remote.GetMyMarksByItems(ctx, uuids)
+	if err != nil {
+		// 静默降级：无法识别个人标记时不影响候选检索，仅丢失置顶与徽标提示。
+		log.Debug(ctx, "NeoDB 候选个人标记查询失败，已降级为不置顶",
+			zap.Int("count", len(uuids)), zap.Error(err))
+		return
+	}
+	byUUID := make(map[string]neodbsdk.ShelfRecord, len(records))
+	for _, r := range records {
+		if r.Item.UUID != "" {
+			byUUID[r.Item.UUID] = r
+		}
+	}
+	for i := range candidates {
+		r, ok := byUUID[candidates[i].UUID]
+		if !ok {
+			continue
+		}
+		shelfType := r.ShelfType
+		candidates[i].MyMarkShelfType = shelfType
+		if !r.CreatedTime.IsZero() {
+			markedAt := r.CreatedTime
+			candidates[i].MyMarkedAt = &markedAt
+		}
+		if shelfType == string(neodbsdk.ShelfComplete) {
+			candidates[i].MarkedListened = true
+		}
+	}
 }
 
 // BindAlbum 解析 NeoDB UUID/URL，拉取最新详情并持久化绑定到指定专辑。
@@ -288,11 +378,16 @@ func (s *serviceImpl) BindAlbum(
 	if albumID <= 0 {
 		return nil, ErrInvalidAlbumID
 	}
-	if _, err := model.GetAlbum(ctx, albumID); err != nil {
+	album, err := model.GetAlbum(ctx, albumID)
+	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrAlbumNotFound
 		}
 		return nil, err
+	}
+	// 锁定专辑冻结 NeoDB 绑定维护，防止绕过同步态语义悄悄改绑条目。
+	if album.SyncStatus == 4 {
+		return nil, ErrAlbumLocked
 	}
 
 	uuid := coreneodb.ExtractAlbumUUID(uuidOrURL)
@@ -314,6 +409,17 @@ func (s *serviceImpl) RefreshAlbum(ctx context.Context, albumID int64) (*AlbumNe
 	if albumID <= 0 {
 		return nil, ErrInvalidAlbumID
 	}
+	// 刷新会重写本地元数据快照，锁定专辑同样冻结该维护动作。
+	album, err := model.GetAlbum(ctx, albumID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrAlbumNotFound
+		}
+		return nil, err
+	}
+	if album.SyncStatus == 4 {
+		return nil, ErrAlbumLocked
+	}
 
 	existing, err := model.GetAlbumNeoDBByAlbumID(ctx, albumID)
 	if err != nil {
@@ -332,6 +438,17 @@ func (s *serviceImpl) RefreshAlbum(ctx context.Context, albumID int64) (*AlbumNe
 func (s *serviceImpl) UnbindAlbum(ctx context.Context, albumID int64) error {
 	if albumID <= 0 {
 		return ErrInvalidAlbumID
+	}
+	// 解绑属于绑定关系变更，锁定专辑冻结该操作以守住「已锁定=只读冻结」语义。
+	album, err := model.GetAlbum(ctx, albumID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrAlbumNotFound
+		}
+		return err
+	}
+	if album.SyncStatus == 4 {
+		return ErrAlbumLocked
 	}
 	if existing, err := model.GetAlbumNeoDBByAlbumID(ctx, albumID); err == nil && existing != nil && existing.NeoDBUUID != "" {
 		s.invalidatePostsCache(ctx, existing.NeoDBUUID)
@@ -850,6 +967,7 @@ func toAlbumNeoDBView(record *model.AlbumNeoDB) *AlbumNeoDBView {
 		ExternalResources:  nonNilSlice(extURLs),
 		TrackList:          record.TrackList,
 		FetchedAt:          record.FetchedAt,
+		ListenedMarkedAt:   record.ListenedMarkedAt,
 	}
 }
 
@@ -916,4 +1034,93 @@ func nonNilSlice[T any](s []T) []T {
 		return []T{}
 	}
 	return s
+}
+
+// PreviewMarkAlbumListened 读取本地 NeoDB 绑定或远端书架状态，并在必要时提供流水平均时间。
+func (s *serviceImpl) PreviewMarkAlbumListened(ctx context.Context, albumID int64) (*MarkAlbumListenedPreview, error) {
+	if albumID <= 0 {
+		return nil, ErrInvalidAlbumID
+	}
+	record, err := model.GetAlbumNeoDBByAlbumID(ctx, albumID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrAlbumNotBound
+		}
+		return nil, err
+	}
+	if strings.TrimSpace(record.NeoDBUUID) == "" {
+		return nil, ErrAlbumNotBound
+	}
+
+	preview := &MarkAlbumListenedPreview{
+		AlbumID: albumID, NeoDBUUID: record.NeoDBUUID, AlbumTitle: cmp.Or(strings.TrimSpace(record.Title), record.NeoDBUUID),
+	}
+	if record.ListenedMarkedAt != nil {
+		preview.ExistingShelfType = string(neodbsdk.ShelfComplete)
+		preview.AlreadyMarked = true
+		preview.ListenedMarkedAt = record.ListenedMarkedAt
+		return preview, nil
+	}
+
+	mark, err := s.remote.GetMyMark(ctx, record.NeoDBUUID)
+	if errors.Is(err, neodbsdk.ErrTokenRequired) {
+		return nil, ErrNeoDBTokenNotConfigured
+	}
+	if err != nil && !neodbsdk.IsNotFound(err) {
+		return nil, err
+	}
+	if mark != nil {
+		preview.ExistingShelfType = mark.ShelfType
+		if mark.ShelfType == string(neodbsdk.ShelfComplete) {
+			markedAt := mark.CreatedTime.UTC()
+			if markedAt.IsZero() {
+				return nil, errors.New("NeoDB 已听标记缺少源头创建时间")
+			}
+			if err := model.MarkAlbumNeoDBListened(ctx, albumID, markedAt); err != nil {
+				return nil, fmt.Errorf("保存本地 NeoDB 已听状态失败: %w", err)
+			}
+			preview.AlreadyMarked = true
+			preview.ListenedMarkedAt = &markedAt
+			return preview, nil
+		}
+	}
+
+	summary, err := model.GetAlbumPlayTimeSummary(ctx, albumID)
+	if err != nil {
+		return nil, err
+	}
+	if summary.Count == 0 {
+		return nil, ErrAlbumHasNoPlayRecords
+	}
+	preview.PlayRecordCount = summary.Count
+	preview.AveragePlayTime = summary.AverageTime
+	return preview, nil
+}
+
+// MarkAlbumListened 将 NeoDB 专辑标记为已完成，并使用全部本地播放时间的平均值作为标记时间。
+func (s *serviceImpl) MarkAlbumListened(ctx context.Context, albumID int64) (*MarkAlbumListenedPreview, error) {
+	preview, err := s.PreviewMarkAlbumListened(ctx, albumID)
+	if err != nil {
+		return nil, err
+	}
+	if preview.AlreadyMarked {
+		return preview, nil
+	}
+	createdTime := preview.AveragePlayTime.UTC().Format(time.RFC3339)
+	if _, err := s.remote.MarkItem(ctx, preview.NeoDBUUID, neodbsdk.MarkInput{
+		ShelfType: neodbsdk.ShelfComplete, Visibility: 0, CreatedTime: new(createdTime), PostToFediverse: false,
+	}); err != nil {
+		if errors.Is(err, neodbsdk.ErrTokenRequired) {
+			return nil, ErrNeoDBTokenNotConfigured
+		}
+		return nil, fmt.Errorf("标记 NeoDB 专辑已听失败: %w", err)
+	}
+	markedAt := preview.AveragePlayTime.UTC()
+	if err := model.MarkAlbumNeoDBListened(ctx, albumID, markedAt); err != nil {
+		return nil, fmt.Errorf("已完成远端标记，但保存本地状态失败: %w", err)
+	}
+	preview.ExistingShelfType = string(neodbsdk.ShelfComplete)
+	preview.AlreadyMarked = true
+	preview.ListenedMarkedAt = &markedAt
+	return preview, nil
 }

@@ -220,6 +220,7 @@ enum SonicTypography {
 enum SonicNavigationMeta {
     enum Destination: String, CaseIterable {
         case home
+        case artists
         case albums
         case tracks
         case sonicLens
@@ -230,6 +231,8 @@ enum SonicNavigationMeta {
         switch destination {
         case .home:
             return "主页"
+        case .artists:
+            return "艺术家"
         case .albums:
             return "专辑"
         case .tracks:
@@ -245,6 +248,8 @@ enum SonicNavigationMeta {
         switch destination {
         case .home:
             return "近期聆听与播放概览"
+        case .artists:
+            return "常听艺术家与作品画廊"
         case .albums:
             return "专辑画廊与曲目整理"
         case .tracks:
@@ -260,6 +265,8 @@ enum SonicNavigationMeta {
         switch destination {
         case .home:
             return "house"
+        case .artists:
+            return "person.2"
         case .albums:
             return "square.stack"
         case .tracks:
@@ -275,6 +282,8 @@ enum SonicNavigationMeta {
         switch destination {
         case .home:
             return "house.fill"
+        case .artists:
+            return "person.2.fill"
         case .albums:
             return "square.stack.fill"
         case .tracks:

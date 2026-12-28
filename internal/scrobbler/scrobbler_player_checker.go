@@ -826,7 +826,9 @@ func (b *BasePlayerChecker) dispatchArtworkResolve(
 ) {
 	now := time.Now()
 	b.stateMu.Lock()
-	alreadyResolved := b.currentArtTrackKey == trackKey && b.currentArtResolved
+	skipArtworkResolve := b.currentArtTrackKey == trackKey && b.currentArtResolved
+	skipAlbumIDResolve := b.currentArtTrackKey == trackKey && b.currentAlbumID > 0
+	alreadyResolved := skipArtworkResolve && skipAlbumIDResolve
 	inCooldown := !trackChanged && !b.artworkNextRetryAt.IsZero() && now.Before(b.artworkNextRetryAt)
 	sameSessionInFlight := b.artworkInFlightCount > 0 && b.artworkInFlightSessionSeq == sessionSeq
 	if alreadyResolved || inCooldown || b.artworkInFlightCount >= maxConcurrentArtworkResolves || sameSessionInFlight {
@@ -854,8 +856,14 @@ func (b *BasePlayerChecker) dispatchArtworkResolve(
 			resolveCtx, resolveSpan = startPlayerTrackStageSpan(asyncCtx, b.source, "resolve_now_playing")
 		}
 
-		coverArtURL, coverArtMime, coverArtObjectKey := resolveArtworkFn(b, resolveCtx, playerInfo)
-		albumID := b.resolveNowPlayingAlbumID(resolveCtx, playerInfo)
+		var coverArtURL, coverArtMime, coverArtObjectKey string
+		if !skipArtworkResolve {
+			coverArtURL, coverArtMime, coverArtObjectKey = resolveArtworkFn(b, resolveCtx, playerInfo)
+		}
+		var albumID int64
+		if !skipAlbumIDResolve {
+			albumID = b.resolveNowPlayingAlbumID(resolveCtx, playerInfo)
+		}
 
 		if resolveSpan != nil {
 			resolveSpan.SetAttributes(
@@ -879,23 +887,28 @@ func (b *BasePlayerChecker) dispatchArtworkResolve(
 					wsUpdated = true
 				}
 			}
-			if coverArtURL != "" {
-				b.currentArtResolved = true
-				b.currentArtURL = coverArtURL
-				b.currentArtMime = coverArtMime
-				b.currentArtObjectKey = coverArtObjectKey
-				b.artworkNextRetryAt = time.Time{}
-				if b.latestWsInfo != nil &&
-					(b.latestWsInfo.Data.CoverArtURL != coverArtURL || b.latestWsInfo.Data.CoverArtMime != coverArtMime) {
-					b.latestWsInfo.Data.CoverArtURL = coverArtURL
-					b.latestWsInfo.Data.CoverArtMime = coverArtMime
-					wsUpdated = true
+			if !skipArtworkResolve {
+				if coverArtURL != "" {
+					b.currentArtResolved = true
+					b.currentArtURL = coverArtURL
+					b.currentArtMime = coverArtMime
+					b.currentArtObjectKey = coverArtObjectKey
+					if b.latestWsInfo != nil &&
+						(b.latestWsInfo.Data.CoverArtURL != coverArtURL || b.latestWsInfo.Data.CoverArtMime != coverArtMime) {
+						b.latestWsInfo.Data.CoverArtURL = coverArtURL
+						b.latestWsInfo.Data.CoverArtMime = coverArtMime
+						wsUpdated = true
+					}
+				} else {
+					b.currentArtResolved = false
+					b.currentArtURL = ""
+					b.currentArtMime = ""
+					b.currentArtObjectKey = ""
 				}
+			}
+			if b.currentArtResolved && b.currentAlbumID > 0 {
+				b.artworkNextRetryAt = time.Time{}
 			} else {
-				b.currentArtResolved = false
-				b.currentArtURL = ""
-				b.currentArtMime = ""
-				b.currentArtObjectKey = ""
 				b.artworkNextRetryAt = time.Now().Add(artworkRetryCooldown)
 			}
 			if wsUpdated && b.latestWsInfo != nil {
@@ -904,10 +917,12 @@ func (b *BasePlayerChecker) dispatchArtworkResolve(
 		}
 		b.stateMu.Unlock()
 
-		if coverArtURL != "" {
-			b.recordAsyncSuccess(asyncChannelArtwork)
-		} else {
-			b.recordAsyncFailure(asyncChannelArtwork, "封面解析返回空")
+		if !skipArtworkResolve {
+			if coverArtURL != "" {
+				b.recordAsyncSuccess(asyncChannelArtwork)
+			} else {
+				b.recordAsyncFailure(asyncChannelArtwork, "封面解析返回空")
+			}
 		}
 
 		if coverArtURL != "" && coverArtObjectKey != "" {
@@ -955,10 +970,11 @@ func (b *BasePlayerChecker) resolveNowPlayingAlbumID(
 	resolveCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	trackObj, err := b.trackService.GetTrackByIdentity(
+	trackObj, err := b.trackService.GetTrackByIdentityWithSubtitle(
 		resolveCtx,
 		artist,
 		album,
+		strings.TrimSpace(playerInfo.GetAlbumSubtitle()),
 		title,
 		int8(playerInfo.GetTrackNumber()),
 		playerInfo.GetDiscNumber(),
@@ -1181,7 +1197,7 @@ func (b *BasePlayerChecker) resolveArtwork(
 
 	obj := objectstorage.Get()
 	if obj != nil {
-		objectKey = obj.BuildOriginalObjectKey(albumSeed)
+		objectKey = obj.BuildOriginalObjectKey(common.ObjectBucketAlbum, albumSeed)
 		checkCtx, cancel := context.WithTimeout(ctx, artworkCheckTimeout)
 		exists, contentType, existsErr := obj.CheckObjectExists(checkCtx, objectKey)
 		cancel()
@@ -1204,7 +1220,7 @@ func (b *BasePlayerChecker) resolveArtwork(
 
 	if obj != nil {
 		if objectKey == "" {
-			objectKey = obj.BuildOriginalObjectKey(albumSeed)
+			objectKey = obj.BuildOriginalObjectKey(common.ObjectBucketAlbum, albumSeed)
 		}
 		uploadCtx, cancel := context.WithTimeout(ctx, artworkUploadTimeout)
 		uploadErr := obj.UploadBytesToObject(uploadCtx, objectKey, art.Data, art.MimeType)

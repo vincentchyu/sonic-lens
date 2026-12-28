@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.uber.org/zap"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/vincentchyu/sonic-lens/core/log"
 )
@@ -57,6 +59,9 @@ type AdminAlbumFilter struct {
 	Genre        string
 	MissingCover bool
 	MissingGenre bool
+	// NeoDBFilter 按 NeoDB 绑定状态快速筛选：bound=已绑定，unbound=未绑定，marked=已标记已听（本地 listened_marked_at 非空），unmarked=已绑定但未标记。
+	// 空值或非法值不参与筛选。
+	NeoDBFilter string
 	SortBy       string
 	SortOrder    string
 	Limit        int
@@ -81,7 +86,10 @@ func AdminListAlbums(ctx context.Context, filter AdminAlbumFilter) ([]*Album, in
 	if kw := strings.TrimSpace(filter.Keyword); kw != "" {
 		like := "%" + kw + "%"
 		if idVal, ok := parsePositiveID(kw); ok {
-			q = q.Where("id = ? OR name LIKE ? OR artist LIKE ? OR name_subtitle LIKE ? OR genre LIKE ?", idVal, like, like, like, like)
+			q = q.Where(
+				"id = ? OR name LIKE ? OR artist LIKE ? OR name_subtitle LIKE ? OR genre LIKE ?", idVal, like, like,
+				like, like,
+			)
 		} else {
 			q = q.Where("name LIKE ? OR artist LIKE ? OR name_subtitle LIKE ? OR genre LIKE ?", like, like, like, like)
 		}
@@ -101,6 +109,16 @@ func AdminListAlbums(ctx context.Context, filter AdminAlbumFilter) ([]*Album, in
 	if filter.MissingGenre {
 		q = q.Where("genre = '' OR genre IS NULL")
 	}
+	switch strings.TrimSpace(filter.NeoDBFilter) {
+	case "bound":
+		q = q.Where("EXISTS (SELECT 1 FROM album_neodb n WHERE n.album_id = album.id)")
+	case "unbound":
+		q = q.Where("NOT EXISTS (SELECT 1 FROM album_neodb n WHERE n.album_id = album.id)")
+	case "marked":
+		q = q.Where("EXISTS (SELECT 1 FROM album_neodb n WHERE n.album_id = album.id AND n.listened_marked_at IS NOT NULL)")
+	case "unmarked":
+		q = q.Where("EXISTS (SELECT 1 FROM album_neodb n WHERE n.album_id = album.id) AND NOT EXISTS (SELECT 1 FROM album_neodb n WHERE n.album_id = album.id AND n.listened_marked_at IS NOT NULL)")
+	}
 
 	var total int64
 	if err := q.Count(&total).Error; err != nil {
@@ -111,7 +129,52 @@ func AdminListAlbums(ctx context.Context, filter AdminAlbumFilter) ([]*Album, in
 	if err := q.Order(orderExpr).Limit(limit).Offset(offset).Find(&rows).Error; err != nil {
 		return nil, 0, fmt.Errorf("查询专辑列表失败: %w", err)
 	}
+	// 按页批量反查 NeoDB 绑定状态，一次性回填瞬态展示字段，避免逐行查询的 N+1。
+	attachAlbumNeoDBSummary(ctx, rows)
 	return rows, total, nil
+}
+
+// attachAlbumNeoDBSummary 为本页专辑批量回填 NeoDB 绑定与已标记时间瞬态字段。
+// 仅用于列表展示（neodb_bound / neodb_listened_marked_at），不参与专辑唯一身份与持久化。
+func attachAlbumNeoDBSummary(ctx context.Context, rows []*Album) {
+	if len(rows) == 0 {
+		return
+	}
+	ids := make([]int64, 0, len(rows))
+	for _, r := range rows {
+		if r != nil && r.ID > 0 {
+			ids = append(ids, r.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	type neoDBSummaryRow struct {
+		AlbumID          int64      `gorm:"column:album_id"`
+		ListenedMarkedAt *time.Time `gorm:"column:listened_marked_at"`
+	}
+	summaryRows := make([]neoDBSummaryRow, 0)
+	if err := GetDB().WithContext(ctx).Model(&AlbumNeoDB{}).
+		Select("album_id, listened_marked_at").
+		Where("album_id IN ?", ids).
+		Find(&summaryRows).Error; err != nil {
+		// 回填失败不阻断列表主查询，仅丢失徽标展示。
+		log.Warn(ctx, "批量回填专辑 NeoDB 绑定状态失败", zap.Error(err))
+		return
+	}
+	byAlbumID := make(map[int64]neoDBSummaryRow, len(summaryRows))
+	for _, s := range summaryRows {
+		byAlbumID[s.AlbumID] = s
+	}
+	for _, r := range rows {
+		if r == nil {
+			continue
+		}
+		if s, ok := byAlbumID[r.ID]; ok {
+			r.NeoDBBound = true
+			r.NeoDBListenedMarkedAt = s.ListenedMarkedAt
+		}
+	}
 }
 
 // AdminCreateAlbum 手工新建专辑记录并自动写入变更日志（由 AfterCreate Hook 触发）。
@@ -146,28 +209,32 @@ func AdminUpdateAlbumFields(ctx context.Context, id int64, fields map[string]any
 		return nil, errors.New("无效的专辑 ID 或空更新字段")
 	}
 	var updated Album
-	err := InTx(ctx, func(tx *gorm.DB) error {
-		if err := tx.First(&updated, id).Error; err != nil {
-			return err
-		}
-		if updated.SyncStatus == 4 && !isUnlockingAlbum(fields) {
-			return errors.New("专辑已锁定 (sync_status=4)，请先解锁后再修改")
-		}
-		oldName := updated.Name
-		oldSubtitle := updated.NameSubtitle
-		if err := tx.Model(&updated).Updates(fields).Error; err != nil {
-			return err
-		}
-		if err := tx.First(&updated, id).Error; err != nil {
-			return err
-		}
-		nameChanged := updated.Name != oldName
-		subtitleChanged := updated.NameSubtitle != oldSubtitle
-		if nameChanged || subtitleChanged {
-			return syncAlbumTracksMetadataTx(tx, updated.ID, nameChanged, subtitleChanged, updated.Name, updated.NameSubtitle)
-		}
-		return nil
-	})
+	err := InTx(
+		ctx, func(tx *gorm.DB) error {
+			if err := tx.First(&updated, id).Error; err != nil {
+				return err
+			}
+			if updated.SyncStatus == 4 && !isUnlockingAlbum(fields) {
+				return errors.New("专辑已锁定 (sync_status=4)，请先解锁后再修改")
+			}
+			oldName := updated.Name
+			oldSubtitle := updated.NameSubtitle
+			if err := tx.Model(&updated).Updates(fields).Error; err != nil {
+				return err
+			}
+			if err := tx.First(&updated, id).Error; err != nil {
+				return err
+			}
+			nameChanged := updated.Name != oldName
+			subtitleChanged := updated.NameSubtitle != oldSubtitle
+			if nameChanged || subtitleChanged {
+				return syncAlbumTracksMetadataTx(
+					tx, updated.ID, nameChanged, subtitleChanged, updated.Name, updated.NameSubtitle,
+				)
+			}
+			return nil
+		},
+	)
 	if err != nil {
 		return nil, fmt.Errorf("更新专辑 %d 失败: %w", id, err)
 	}
@@ -218,8 +285,10 @@ func syncAlbumTracksMetadataTx(
 
 		// 唯一键预检：(artist, album, album_subtitle, track, disc_number, track_number)
 		conflictQuery := tx.Model(&Track{}).
-			Where("id <> ? AND artist = ? AND album = ? AND track = ? AND disc_number = ? AND track_number = ?",
-				t.ID, t.Artist, targetAlbum, t.Track, t.DiscNumber, t.TrackNumber)
+			Where(
+				"id <> ? AND artist = ? AND album = ? AND track = ? AND disc_number = ? AND track_number = ?",
+				t.ID, t.Artist, targetAlbum, t.Track, t.DiscNumber, t.TrackNumber,
+			)
 		if targetSubtitle == "" {
 			conflictQuery = conflictQuery.Where("(album_subtitle = '' OR album_subtitle IS NULL)")
 		} else {
@@ -230,7 +299,8 @@ func syncAlbumTracksMetadataTx(
 			return fmt.Errorf("检查曲目 %d 唯一键冲突失败: %w", t.ID, err)
 		}
 		if conflictCount > 0 {
-			log.Warn(ctx, "同步专辑曲目元数据遇到唯一键冲突，已跳过",
+			log.Warn(
+				ctx, "同步专辑曲目元数据遇到唯一键冲突，已跳过",
 				zap.Int64("album_id", albumID),
 				zap.Int64("track_id", t.ID),
 				zap.String("artist", t.Artist),
@@ -280,13 +350,19 @@ var trackSortWhitelist = map[string]string{
 // AdminListTracks 分页多维查询曲目列表。
 func AdminListTracks(ctx context.Context, filter AdminTrackFilter) ([]*Track, int64, error) {
 	limit, offset := normalizeAdminPage(filter.Limit, filter.Offset)
-	q := GetDB().WithContext(ctx).Model(&Track{})
+	q := GetDB().WithContext(ctx).Model(&Track{}).Where("merged_into_track_id = 0")
 	if kw := strings.TrimSpace(filter.Keyword); kw != "" {
 		like := "%" + kw + "%"
 		if idVal, ok := parsePositiveID(kw); ok {
-			q = q.Where("id = ? OR track LIKE ? OR artist LIKE ? OR album LIKE ? OR album_subtitle LIKE ? OR genre LIKE ?", idVal, like, like, like, like, like)
+			q = q.Where(
+				"id = ? OR track LIKE ? OR artist LIKE ? OR album LIKE ? OR album_subtitle LIKE ? OR genre LIKE ?",
+				idVal, like, like, like, like, like,
+			)
 		} else {
-			q = q.Where("track LIKE ? OR artist LIKE ? OR album LIKE ? OR album_subtitle LIKE ? OR genre LIKE ?", like, like, like, like, like)
+			q = q.Where(
+				"track LIKE ? OR artist LIKE ? OR album LIKE ? OR album_subtitle LIKE ? OR genre LIKE ?", like, like,
+				like, like, like,
+			)
 		}
 	}
 	if src := strings.TrimSpace(filter.Source); src != "" {
@@ -305,7 +381,9 @@ func AdminListTracks(ctx context.Context, filter AdminTrackFilter) ([]*Track, in
 		q = q.Where("NOT EXISTS (SELECT 1 FROM track_album ta WHERE ta.track_id = track.id)")
 	}
 	if filter.AlbumID > 0 {
-		q = q.Where("EXISTS (SELECT 1 FROM track_album ta WHERE ta.track_id = track.id AND ta.album_id = ?)", filter.AlbumID)
+		q = q.Where(
+			"EXISTS (SELECT 1 FROM track_album ta WHERE ta.track_id = track.id AND ta.album_id = ?)", filter.AlbumID,
+		)
 	}
 
 	var total int64
@@ -346,15 +424,17 @@ func AdminUpdateTrackFields(ctx context.Context, id int64, fields map[string]any
 		return nil, errors.New("无效的曲目 ID 或空更新字段")
 	}
 	var updated Track
-	err := InTx(ctx, func(tx *gorm.DB) error {
-		if err := tx.First(&updated, id).Error; err != nil {
-			return err
-		}
-		if err := tx.Model(&updated).Updates(fields).Error; err != nil {
-			return err
-		}
-		return tx.First(&updated, id).Error
-	})
+	err := InTx(
+		ctx, func(tx *gorm.DB) error {
+			if err := tx.First(&updated, id).Error; err != nil {
+				return err
+			}
+			if err := tx.Model(&updated).Updates(fields).Error; err != nil {
+				return err
+			}
+			return tx.First(&updated, id).Error
+		},
+	)
 	if err != nil {
 		return nil, fmt.Errorf("更新曲目 %d 失败: %w", id, err)
 	}
@@ -390,6 +470,73 @@ type AdminTrackAlbumRow struct {
 	UpdatedAt              string `gorm:"column:updated_at" json:"updated_at"`
 }
 
+// AdminTrackAlbumOrder 描述一条曲目关联在专辑中的目标碟号与轨号。
+type AdminTrackAlbumOrder struct {
+	ID          int64 `json:"id"`
+	DiscNumber  int8  `json:"disc_number"`
+	TrackNumber int8  `json:"track_number"`
+}
+
+// AdminSaveTrackAlbumOrder 在专辑未进入精选维护/锁定状态时事务性保存完整曲目顺序。
+func AdminSaveTrackAlbumOrder(ctx context.Context, albumID int64, orders []AdminTrackAlbumOrder) error {
+	if albumID <= 0 {
+		return errors.New("album_id 必须为正整数")
+	}
+	return InTx(
+		ctx, func(tx *gorm.DB) error {
+			var album struct {
+				SyncStatus int `gorm:"column:sync_status"`
+			}
+			if err := tx.Table("album").Clauses(clause.Locking{Strength: "UPDATE"}).Select("sync_status").Where(
+				"id = ?", albumID,
+			).First(&album).Error; err != nil {
+				return fmt.Errorf("读取专辑状态失败: %w", err)
+			}
+			if album.SyncStatus >= 3 {
+				return errors.New("专辑已进入精选维护或锁定状态，不能调整曲目顺序")
+			}
+
+			var currentIDs []int64
+			if err := tx.Model(&TrackAlbum{}).Where("album_id = ?", albumID).Pluck(
+				"id", &currentIDs,
+			).Error; err != nil {
+				return fmt.Errorf("读取专辑曲目关联失败: %w", err)
+			}
+			if len(currentIDs) != len(orders) {
+				return errors.New("曲目列表已变化，请刷新后重试")
+			}
+			current := make(map[int64]struct{}, len(currentIDs))
+			for _, id := range currentIDs {
+				current[id] = struct{}{}
+			}
+			seen := make(map[int64]struct{}, len(orders))
+			for _, order := range orders {
+				if order.ID <= 0 || order.DiscNumber <= 0 || order.TrackNumber <= 0 {
+					return errors.New("曲目关联 ID、碟号和轨号必须为正整数")
+				}
+				if _, ok := current[order.ID]; !ok {
+					return fmt.Errorf("曲目关联 %d 不属于专辑 %d", order.ID, albumID)
+				}
+				if _, ok := seen[order.ID]; ok {
+					return fmt.Errorf("曲目关联 %d 重复", order.ID)
+				}
+				seen[order.ID] = struct{}{}
+			}
+			for _, order := range orders {
+				if err := tx.Model(&TrackAlbum{}).Where("id = ? AND album_id = ?", order.ID, albumID).
+					Updates(
+						map[string]any{
+							"disc_number": order.DiscNumber, "track_number": order.TrackNumber,
+						},
+					).Error; err != nil {
+					return fmt.Errorf("保存曲目关联 %d 顺序失败: %w", order.ID, err)
+				}
+			}
+			return appendLibraryChangeTx(tx, LibraryEntityAlbum, albumID, LibraryOpUpsert)
+		},
+	)
+}
+
 var trackAlbumSortWhitelist = map[string]string{
 	"id":         "ta.id",
 	"album_id":   "ta.album_id",
@@ -399,7 +546,9 @@ var trackAlbumSortWhitelist = map[string]string{
 }
 
 // AdminListTrackAlbums 按 album_id / track_id / keyword 联表分页检索曲目专辑关联。
-func AdminListTrackAlbums(ctx context.Context, albumID, trackID int64, keyword string, limit, offset int, sortBy ...string) ([]AdminTrackAlbumRow, int64, error) {
+func AdminListTrackAlbums(
+	ctx context.Context, albumID, trackID int64, keyword string, limit, offset int, sortBy ...string,
+) ([]AdminTrackAlbumRow, int64, error) {
 	limit, offset = normalizeAdminPage(limit, offset)
 	base := GetDB().WithContext(ctx).Table("track_album ta").
 		Joins("LEFT JOIN track t ON t.id = ta.track_id").
@@ -413,9 +562,14 @@ func AdminListTrackAlbums(ctx context.Context, albumID, trackID int64, keyword s
 	if kw := strings.TrimSpace(keyword); kw != "" {
 		like := "%" + kw + "%"
 		if idVal, ok := parsePositiveID(kw); ok {
-			base = base.Where("ta.id = ? OR ta.album_id = ? OR ta.track_id = ? OR ta.track LIKE ? OR t.track LIKE ? OR t.artist LIKE ? OR a.name LIKE ?", idVal, idVal, idVal, like, like, like, like)
+			base = base.Where(
+				"ta.id = ? OR ta.album_id = ? OR ta.track_id = ? OR ta.track LIKE ? OR t.track LIKE ? OR t.artist LIKE ? OR a.name LIKE ?",
+				idVal, idVal, idVal, like, like, like, like,
+			)
 		} else {
-			base = base.Where("ta.track LIKE ? OR t.track LIKE ? OR t.artist LIKE ? OR a.name LIKE ?", like, like, like, like)
+			base = base.Where(
+				"ta.track LIKE ? OR t.track LIKE ? OR t.artist LIKE ? OR a.name LIKE ?", like, like, like, like,
+			)
 		}
 	}
 	var total int64
@@ -434,7 +588,8 @@ func AdminListTrackAlbums(ctx context.Context, albumID, trackID int64, keyword s
 		}
 	}
 	rows := make([]AdminTrackAlbumRow, 0)
-	err := base.Select(`
+	err := base.Select(
+		`
 		ta.id, ta.track_id, ta.album_id, ta.disc_number, ta.track_number,
 		ta.track, ta.mb_recording_id,
 		COALESCE(t.track, '') AS track_title,
@@ -442,7 +597,8 @@ func AdminListTrackAlbums(ctx context.Context, albumID, trackID int64, keyword s
 		COALESCE(a.name, '') AS album_name,
 		COALESCE(a.artist, '') AS album_artist,
 		ta.created_at, ta.updated_at
-	`).Order(orderExpr).
+	`,
+	).Order(orderExpr).
 		Limit(limit).Offset(offset).Scan(&rows).Error
 	if err != nil {
 		return nil, 0, fmt.Errorf("查询曲目专辑关联列表失败: %w", err)
@@ -458,12 +614,14 @@ func AdminCreateTrackAlbum(ctx context.Context, link *TrackAlbum) error {
 	if link.DiscNumber <= 0 {
 		link.DiscNumber = 1
 	}
-	return InTx(ctx, func(tx *gorm.DB) error {
-		if err := tx.Create(link).Error; err != nil {
-			return err
-		}
-		return appendLibraryChangeTx(tx, LibraryEntityAlbum, link.AlbumID, LibraryOpUpsert)
-	})
+	return InTx(
+		ctx, func(tx *gorm.DB) error {
+			if err := tx.Create(link).Error; err != nil {
+				return err
+			}
+			return appendLibraryChangeTx(tx, LibraryEntityAlbum, link.AlbumID, LibraryOpUpsert)
+		},
+	)
 }
 
 // AdminUpdateTrackAlbum 更新曲目专辑关联位置或冗余字段。
@@ -472,18 +630,20 @@ func AdminUpdateTrackAlbum(ctx context.Context, id int64, fields map[string]any)
 		return nil, errors.New("无效的关联 ID 或空更新字段")
 	}
 	var updated TrackAlbum
-	err := InTx(ctx, func(tx *gorm.DB) error {
-		if err := tx.First(&updated, id).Error; err != nil {
-			return err
-		}
-		if err := tx.Model(&updated).Updates(fields).Error; err != nil {
-			return err
-		}
-		if err := tx.First(&updated, id).Error; err != nil {
-			return err
-		}
-		return appendLibraryChangeTx(tx, LibraryEntityAlbum, updated.AlbumID, LibraryOpUpsert)
-	})
+	err := InTx(
+		ctx, func(tx *gorm.DB) error {
+			if err := tx.First(&updated, id).Error; err != nil {
+				return err
+			}
+			if err := tx.Model(&updated).Updates(fields).Error; err != nil {
+				return err
+			}
+			if err := tx.First(&updated, id).Error; err != nil {
+				return err
+			}
+			return appendLibraryChangeTx(tx, LibraryEntityAlbum, updated.AlbumID, LibraryOpUpsert)
+		},
+	)
 	if err != nil {
 		return nil, fmt.Errorf("更新曲目专辑关联 %d 失败: %w", id, err)
 	}
@@ -492,16 +652,18 @@ func AdminUpdateTrackAlbum(ctx context.Context, id int64, fields map[string]any)
 
 // AdminDeleteTrackAlbumByID 解除单条曲目专辑关联（Tier 2 关系表允许解绑）。
 func AdminDeleteTrackAlbumByID(ctx context.Context, id int64) error {
-	return InTx(ctx, func(tx *gorm.DB) error {
-		var link TrackAlbum
-		if err := tx.First(&link, id).Error; err != nil {
-			return err
-		}
-		if err := tx.Delete(&link).Error; err != nil {
-			return err
-		}
-		return appendLibraryChangeTx(tx, LibraryEntityAlbum, link.AlbumID, LibraryOpUpsert)
-	})
+	return InTx(
+		ctx, func(tx *gorm.DB) error {
+			var link TrackAlbum
+			if err := tx.First(&link, id).Error; err != nil {
+				return err
+			}
+			if err := tx.Delete(&link).Error; err != nil {
+				return err
+			}
+			return appendLibraryChangeTx(tx, LibraryEntityAlbum, link.AlbumID, LibraryOpUpsert)
+		},
+	)
 }
 
 // GenreMergeReport 描述流派安全合并结果。
@@ -524,80 +686,92 @@ func MergeGenres(ctx context.Context, sourceID, targetID int64, dryRun bool) (*G
 		return nil, errors.New("source_id 与 target_id 必须为不同的正整数")
 	}
 	var report *GenreMergeReport
-	err := InTx(ctx, func(tx *gorm.DB) error {
-		var src, dst Genre
-		if err := tx.First(&src, sourceID).Error; err != nil {
-			return fmt.Errorf("查询源流派失败: %w", err)
-		}
-		if err := tx.First(&dst, targetID).Error; err != nil {
-			return fmt.Errorf("查询目标流派失败: %w", err)
-		}
-		dstCanonical := cmp.Or(strings.TrimSpace(dst.Name), src.Name)
-		mergedMark := fmt.Sprintf("merged_into:#%d %s", targetID, dstCanonical)
-		report = &GenreMergeReport{
-			DryRun:     dryRun,
-			SourceID:   sourceID,
-			TargetID:   targetID,
-			SourceName: src.Name,
-			TargetName: dst.Name,
-			MergedMark: mergedMark,
-		}
+	err := InTx(
+		ctx, func(tx *gorm.DB) error {
+			var src, dst Genre
+			if err := tx.First(&src, sourceID).Error; err != nil {
+				return fmt.Errorf("查询源流派失败: %w", err)
+			}
+			if err := tx.First(&dst, targetID).Error; err != nil {
+				return fmt.Errorf("查询目标流派失败: %w", err)
+			}
+			dstCanonical := cmp.Or(strings.TrimSpace(dst.Name), src.Name)
+			mergedMark := fmt.Sprintf("merged_into:#%d %s", targetID, dstCanonical)
+			report = &GenreMergeReport{
+				DryRun:     dryRun,
+				SourceID:   sourceID,
+				TargetID:   targetID,
+				SourceName: src.Name,
+				TargetName: dst.Name,
+				MergedMark: mergedMark,
+			}
 
-		if dryRun {
-			if err := tx.Model(&Album{}).Where("genre = ?", src.Name).Count(&report.AlbumsUpdated).Error; err != nil {
+			if dryRun {
+				if err := tx.Model(&Album{}).Where(
+					"genre = ?", src.Name,
+				).Count(&report.AlbumsUpdated).Error; err != nil {
+					return err
+				}
+				if err := tx.Model(&Track{}).Where(
+					"genre = ?", src.Name,
+				).Count(&report.TracksUpdated).Error; err != nil {
+					return err
+				}
+				if err := tx.Model(&TrackPlayRecord{}).Where(
+					"genre = ?", src.Name,
+				).Count(&report.PlayRecordsUpdated).Error; err != nil {
+					return err
+				}
+				return nil
+			}
+
+			resA := tx.Model(&Album{}).Where("genre = ?", src.Name).Update("genre", dstCanonical)
+			if resA.Error != nil {
+				return resA.Error
+			}
+			report.AlbumsUpdated = resA.RowsAffected
+
+			resT := tx.Model(&Track{}).Where("genre = ?", src.Name).Update("genre", dstCanonical)
+			if resT.Error != nil {
+				return resT.Error
+			}
+			report.TracksUpdated = resT.RowsAffected
+
+			resP := tx.Model(&TrackPlayRecord{}).Where("genre = ?", src.Name).Update("genre", dstCanonical)
+			if resP.Error != nil {
+				return resP.Error
+			}
+			report.PlayRecordsUpdated = resP.RowsAffected
+
+			// 严格遵守“只改不删”红线：源流派归零并在 extra 写入结构化合并重定向标记，
+			// 同时把源流派名（及中文译名）追加进目标流派 aliases，确保 GenreCache 双向可查。
+			srcExtra := SetGenreMergedInto(src.Extra, targetID, dstCanonical)
+			if err := tx.Model(&Genre{}).Where("id = ?", sourceID).Updates(
+				map[string]any{
+					"play_count": 0,
+					"extra":      srcExtra,
+				},
+			).Error; err != nil {
 				return err
 			}
-			if err := tx.Model(&Track{}).Where("genre = ?", src.Name).Count(&report.TracksUpdated).Error; err != nil {
-				return err
+			var aliasesToAdd []string
+			if !strings.EqualFold(strings.TrimSpace(src.Name), dstCanonical) {
+				aliasesToAdd = append(aliasesToAdd, src.Name)
 			}
-			if err := tx.Model(&TrackPlayRecord{}).Where("genre = ?", src.Name).Count(&report.PlayRecordsUpdated).Error; err != nil {
-				return err
+			if zh := strings.TrimSpace(src.NameZh); zh != "" && !strings.EqualFold(
+				zh, dstCanonical,
+			) && !strings.EqualFold(zh, strings.TrimSpace(dst.NameZh)) {
+				aliasesToAdd = append(aliasesToAdd, zh)
 			}
-			return nil
-		}
-
-		resA := tx.Model(&Album{}).Where("genre = ?", src.Name).Update("genre", dstCanonical)
-		if resA.Error != nil {
-			return resA.Error
-		}
-		report.AlbumsUpdated = resA.RowsAffected
-
-		resT := tx.Model(&Track{}).Where("genre = ?", src.Name).Update("genre", dstCanonical)
-		if resT.Error != nil {
-			return resT.Error
-		}
-		report.TracksUpdated = resT.RowsAffected
-
-		resP := tx.Model(&TrackPlayRecord{}).Where("genre = ?", src.Name).Update("genre", dstCanonical)
-		if resP.Error != nil {
-			return resP.Error
-		}
-		report.PlayRecordsUpdated = resP.RowsAffected
-
-		// 严格遵守“只改不删”红线：源流派归零并在 extra 写入结构化合并重定向标记，
-		// 同时把源流派名（及中文译名）追加进目标流派 aliases，确保 GenreCache 双向可查。
-		srcExtra := SetGenreMergedInto(src.Extra, targetID, dstCanonical)
-		if err := tx.Model(&Genre{}).Where("id = ?", sourceID).Updates(map[string]any{
-			"play_count": 0,
-			"extra":      srcExtra,
-		}).Error; err != nil {
-			return err
-		}
-		var aliasesToAdd []string
-		if !strings.EqualFold(strings.TrimSpace(src.Name), dstCanonical) {
-			aliasesToAdd = append(aliasesToAdd, src.Name)
-		}
-		if zh := strings.TrimSpace(src.NameZh); zh != "" && !strings.EqualFold(zh, dstCanonical) && !strings.EqualFold(zh, strings.TrimSpace(dst.NameZh)) {
-			aliasesToAdd = append(aliasesToAdd, zh)
-		}
-		dstUpdates := map[string]any{
-			"play_count": dst.PlayCount + src.PlayCount,
-		}
-		if len(aliasesToAdd) > 0 {
-			dstUpdates["extra"] = AppendGenreAlias(dst.Extra, aliasesToAdd...)
-		}
-		return tx.Model(&Genre{}).Where("id = ?", targetID).Updates(dstUpdates).Error
-	})
+			dstUpdates := map[string]any{
+				"play_count": dst.PlayCount + src.PlayCount,
+			}
+			if len(aliasesToAdd) > 0 {
+				dstUpdates["extra"] = AppendGenreAlias(dst.Extra, aliasesToAdd...)
+			}
+			return tx.Model(&Genre{}).Where("id = ?", targetID).Updates(dstUpdates).Error
+		},
+	)
 	if err != nil {
 		return nil, fmt.Errorf("合并流派失败: %w", err)
 	}
@@ -622,15 +796,17 @@ func AdminUpdateArtistProfile(ctx context.Context, id int64, fields map[string]a
 		return nil, errors.New("无效的艺术家资料 ID 或空更新字段")
 	}
 	var updated ArtistProfile
-	err := InTx(ctx, func(tx *gorm.DB) error {
-		if err := tx.First(&updated, id).Error; err != nil {
-			return err
-		}
-		if err := tx.Model(&updated).Updates(fields).Error; err != nil {
-			return err
-		}
-		return tx.First(&updated, id).Error
-	})
+	err := InTx(
+		ctx, func(tx *gorm.DB) error {
+			if err := tx.First(&updated, id).Error; err != nil {
+				return err
+			}
+			if err := tx.Model(&updated).Updates(fields).Error; err != nil {
+				return err
+			}
+			return tx.First(&updated, id).Error
+		},
+	)
 	if err != nil {
 		return nil, fmt.Errorf("更新艺术家资料 %d 失败: %w", id, err)
 	}

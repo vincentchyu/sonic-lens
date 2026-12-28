@@ -2,6 +2,7 @@ import SwiftUI
 
 enum SidebarDestination: String, CaseIterable, Hashable {
     case home
+    case artists
     case albums
     case tracks
     case sonicLens
@@ -11,6 +12,8 @@ enum SidebarDestination: String, CaseIterable, Hashable {
         switch self {
         case .home:
             return .home
+        case .artists:
+            return .artists
         case .albums:
             return .albums
         case .tracks:
@@ -38,20 +41,23 @@ enum SidebarDestination: String, CaseIterable, Hashable {
         switch self {
         case .home:
             return "1"
-        case .albums:
+        case .artists:
             return "2"
-        case .tracks:
+        case .albums:
             return "3"
-        case .unreported:
+        case .tracks:
             return "4"
-        case .sonicLens:
+        case .unreported:
             return "5"
+        case .sonicLens:
+            return "6"
         }
     }
 }
 
 #if os(macOS)
 import AppKit
+import OSLog
 
 struct AppLayoutView: View {
     @EnvironmentObject private var store: AppStore
@@ -61,6 +67,7 @@ struct AppLayoutView: View {
     @State private var albumSort: LibrarySort = .recent
     @State private var trackSort: LibrarySort = .recent
     @State private var trackFilter: TrackFilter = .all
+    @State private var artistQuery: String = ""
     @State private var albumQuery: String = ""
     @State private var trackQuery: String = ""
     @State private var libraryViewModel = LibraryViewModel()
@@ -99,6 +106,8 @@ struct AppLayoutView: View {
                         switch route {
                         case .albumDetail(let albumID):
                             albumDetailDestination(albumID: albumID)
+                        case .artistDetail(let artistName):
+                            ArtistDetailView(artistName: artistName)
                         case .trackDetail(let track):
                             TrackDetailView(track: track)
                         case .insightDetail(let insight):
@@ -147,12 +156,19 @@ struct AppLayoutView: View {
         .environment(\.openAlbumAction) { albumID in
             navigationCoordinator.push(.albumDetail(albumID: albumID))
         }
+        .environment(\.openArtistAction) { artistName in
+            navigationCoordinator.push(.artistDetail(artistName: artistName))
+        }
+        .environment(\.openArtistsTabAction) {
+            navigationCoordinator.selectTab(.artists)
+        }
         .environmentObject(navigationCoordinator)
         .background(
             MacPlaybackOverlayHostView(
                 nowPlayingOverlayController: nowPlayingOverlayController,
                 showNowPlaying: $showNowPlaying
             )
+            .environmentObject(navigationCoordinator)
         )
         .task {
             guard let server = store.currentServer else { return }
@@ -230,6 +246,15 @@ struct AppLayoutView: View {
         .onReceive(NotificationCenter.default.publisher(for: .sonicMenuQuickFavorite)) { _ in
             triggerQuickFavoriteFromShortcut()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .sonicMenuLocateCurrent)) { _ in
+            triggerLocateCurrentFromShortcut()
+        }
+        .onChange(of: navigationCoordinator.selectedTab) { _, _ in
+            clearResidualTextFocus()
+        }
+        .onChange(of: showNowPlaying) { _, _ in
+            clearResidualTextFocus()
+        }
         .background(
             MacWindowHostProbe { window in
                 quickFavoriteShortcutMonitor.start(
@@ -243,6 +268,17 @@ struct AppLayoutView: View {
             .opacity(0)
             .allowsHitTesting(false)
         )
+    }
+
+    private func clearResidualTextFocus() {
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
+        let firstResponder = window.firstResponder
+        let isTextInput = (firstResponder is NSText)
+            || (firstResponder is NSTextField)
+            || (firstResponder is NSSearchField)
+        guard isTextInput else { return }
+        guard (firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return }
+        window.makeFirstResponder(nil)
     }
 
     private func toggleSidebarVisibility() {
@@ -315,11 +351,98 @@ struct AppLayoutView: View {
         }
     }
 
+    private func triggerLocateCurrentFromShortcut() {
+        guard let active = store.playbackStore.nowPlaying,
+              !active.track.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            ToastManager.shared.show("当前没有正在播放的曲目", style: .info, duration: 2.0)
+            return
+        }
+
+        let targetTab = navigationCoordinator.selectedTab
+        switch targetTab {
+        case .artists:
+            let artistName = active.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !artistName.isEmpty else {
+                ToastManager.shared.show("当前曲目缺少艺术家信息", style: .warning, duration: 2.5)
+                return
+            }
+            guard let server = store.currentServer else {
+                ToastManager.shared.show("当前未连接到服务端", style: .warning, duration: 2.5)
+                return
+            }
+            Task { @MainActor in
+                do {
+                    let client = APIClient(baseURL: server.baseURL)
+                    let _: ArtistPublicDetail = try await client.getJSON(
+                        path: APIPath.artistProfileDetail,
+                        queryItems: [URLQueryItem(name: "name", value: artistName)]
+                    )
+                    showNowPlaying = false
+                    navigationCoordinator.push(.artistDetail(artistName: artistName))
+                } catch {
+                    ToastManager.shared.show("艺术家「\(artistName)」暂未建档或未加入资源库", style: .info, duration: 3.0)
+                }
+            }
+
+        case .albums:
+            let albumTitle = active.displayAlbumTitle ?? active.album ?? ""
+            guard let albumID = active.albumID, albumID > 0 else {
+                let message = albumTitle.isEmpty
+                    ? "当前专辑尚未加入资源库"
+                    : "专辑「\(albumTitle)」尚未加入资源库"
+                ToastManager.shared.show(message, style: .info, duration: 3.0)
+                return
+            }
+            Task { @MainActor in
+                let exists = (try? await LibraryIndexStore.shared.albumExists(id: albumID)) ?? false
+                guard exists else {
+                    let message = albumTitle.isEmpty
+                        ? "当前专辑尚未加入资源库"
+                        : "专辑「\(albumTitle)」尚未加入本地资源库"
+                    ToastManager.shared.show(message, style: .info, duration: 3.0)
+                    return
+                }
+                showNowPlaying = false
+                navigationCoordinator.push(.albumDetail(albumID: albumID))
+            }
+
+        default:
+            let album = (active.album ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let artist = active.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trackName = active.track.trimmingCharacters(in: .whitespacesAndNewlines)
+            Task { @MainActor in
+                let matchedWithPosition = try? await LibraryIndexStore.shared.findTrack(
+                    artist: artist,
+                    album: album,
+                    track: trackName,
+                    trackNumber: active.trackNumber,
+                    discNumber: active.discNumber
+                )
+                let matched: Track?
+                if let matchedWithPosition {
+                    matched = matchedWithPosition
+                } else if active.trackNumber != nil || active.discNumber != nil {
+                    matched = try? await LibraryIndexStore.shared.findTrack(artist: artist, album: album, track: trackName)
+                } else {
+                    matched = nil
+                }
+                guard let matched else {
+                    ToastManager.shared.show("曲目「\(trackName)」尚未加入资源库", style: .info, duration: 3.0)
+                    return
+                }
+                showNowPlaying = false
+                navigationCoordinator.push(.trackDetail(track: matched))
+            }
+        }
+    }
+
     @ViewBuilder
     private var contentView: some View {
         switch navigationCoordinator.selectedTab {
         case .home:
             HomeView()
+        case .artists:
+            ArtistGridView(query: artistQuery)
         case .albums:
             AlbumGridView(
                 viewModel: libraryViewModel,
@@ -357,6 +480,8 @@ struct AppLayoutView: View {
     @ViewBuilder
     private var toolbarPageOperations: some View {
         switch navigationCoordinator.selectedTab {
+        case .artists:
+            ToolbarSearchField(text: $artistQuery)
         case .albums:
             ToolbarSearchField(text: $albumQuery)
             LibrarySortMenu(title: "排序", selection: $albumSort, options: LibrarySort.albumOptions)
@@ -419,7 +544,7 @@ struct SidebarView: View {
     var onOpenNowPlaying: (() -> Void)? = nil
     var previewNowPlaying: SidebarMiniPlayerSnapshot? = nil
 
-    private let items: [SidebarDestination] = [.home, .albums, .tracks, .unreported, .sonicLens]
+    private let items: [SidebarDestination] = [.home, .artists, .albums, .tracks, .unreported, .sonicLens]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -1004,9 +1129,19 @@ struct ToolbarSearchField: View {
                 TextField("搜索", text: $text)
                     .textFieldStyle(.plain)
                     .focused(isFocused)
+                    #if os(macOS)
+                    .onSubmit {
+                        NSApp.keyWindow?.makeFirstResponder(nil)
+                    }
+                    #endif
             } else {
                 TextField("搜索", text: $text)
                     .textFieldStyle(.plain)
+                    #if os(macOS)
+                    .onSubmit {
+                        NSApp.keyWindow?.makeFirstResponder(nil)
+                    }
+                    #endif
             }
         }
         .padding(.horizontal, 10)
@@ -1235,7 +1370,7 @@ struct ToolbarTitleMenu: View {
 
     @State private var isHovered = false
 
-    private let browseItems: [SidebarDestination] = [.home, .albums, .tracks, .unreported]
+    private let browseItems: [SidebarDestination] = [.home, .artists, .albums, .tracks, .unreported]
     private let deepContentItems: [SidebarDestination] = [.sonicLens]
 
     var body: some View {
@@ -1379,6 +1514,8 @@ enum MacNowPlayingSpaceShortcut {
 
 @MainActor
 private final class MacNowPlayingShortcutMonitor {
+    private static let logger = Logger(subsystem: "com.vincentchyu.soniclens-bridge", category: "MacShortcut")
+    private static let escapeKeyCode: UInt16 = 53
     private weak var hostWindow: NSWindow?
     nonisolated(unsafe) private var monitor: Any?
     private var canTriggerQuickFavorite: (@MainActor () -> Bool)?
@@ -1460,6 +1597,22 @@ private final class MacNowPlayingShortcutMonitor {
         let hasAttachedSheet = targetWindow?.attachedSheet != nil
         let hasModalWindow = NSApp.modalWindow != nil
 
+        // 在主窗口搜索框等文本输入框中按 Escape（且无未上屏候选词、无弹窗/Sheet）时释放焦点，
+        // 避免 firstResponder 长期残留导致 Space / . 快捷键静默失效。
+        if keyCode == Self.escapeKeyCode,
+           !isRepeat,
+           isTextInputFocused,
+           !hasMarkedText,
+           NSApp.isActive,
+           isSameWindow,
+           isKeyWindow,
+           !hasAttachedSheet,
+           !hasModalWindow {
+            targetWindow?.makeFirstResponder(nil)
+            return true
+        }
+
+        let canQuickFavorite = canTriggerQuickFavorite?() ?? false
         if MacNowPlayingQuickFavoriteShortcut.shouldTrigger(
             keyCode: keyCode,
             charactersIgnoringModifiers: charactersIgnoringModifiers,
@@ -1472,12 +1625,13 @@ private final class MacNowPlayingShortcutMonitor {
             hasModalWindow: hasModalWindow,
             isTextInputFocused: isTextInputFocused,
             hasMarkedText: hasMarkedText,
-            hasActiveNowPlaying: canTriggerQuickFavorite?() ?? false
+            hasActiveNowPlaying: canQuickFavorite
         ) {
             onTriggerQuickFavorite?()
             return true
         }
 
+        let canSpacePlayback = canTriggerSpacePlayback?() ?? false
         if MacNowPlayingSpaceShortcut.shouldTrigger(
             keyCode: keyCode,
             charactersIgnoringModifiers: charactersIgnoringModifiers,
@@ -1491,10 +1645,22 @@ private final class MacNowPlayingShortcutMonitor {
             isTextInputFocused: isTextInputFocused,
             hasMarkedText: hasMarkedText,
             isInteractiveControlFocused: isInteractiveControlFocused,
-            canControlPlayback: canTriggerSpacePlayback?() ?? false
+            canControlPlayback: canSpacePlayback
         ) {
             onTriggerSpacePlayback?()
             return true
+        }
+
+        let isPeriodCandidate = keyCode == MacNowPlayingQuickFavoriteShortcut.periodKeyCode
+            || keyCode == MacNowPlayingQuickFavoriteShortcut.keypadDecimalKeyCode
+            || charactersIgnoringModifiers == "."
+            || charactersIgnoringModifiers == "。"
+        let isSpaceCandidate = keyCode == MacNowPlayingSpaceShortcut.spaceKeyCode
+            || charactersIgnoringModifiers == " "
+        if (isPeriodCandidate || isSpaceCandidate), !isRepeat {
+            Self.logger.debug(
+                "快捷键未触发 key=\(isSpaceCandidate ? "Space" : ".", privacy: .public) keyCode=\(keyCode) modifiers=\(modifierFlags.rawValue) active=\(NSApp.isActive) sameWin=\(isSameWindow) keyWin=\(isKeyWindow) sheet=\(hasAttachedSheet) modal=\(hasModalWindow) textFocus=\(isTextInputFocused) marked=\(hasMarkedText) ctrlFocus=\(isInteractiveControlFocused) canFav=\(canQuickFavorite) canPlay=\(canSpacePlayback)"
+            )
         }
 
         return false

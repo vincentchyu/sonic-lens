@@ -1,10 +1,11 @@
-import { api } from '../core/api.js';
-import { navigate } from '../core/router.js';
-import { esc, fmtTime, pendingWorkStatusMeta } from '../core/format.js';
-import { renderDataTable } from '../components/data_table.js';
-import { openEditDrawer } from '../components/edit_drawer.js';
-import { showToast } from '../components/toast.js';
-import { PENDING_WORK_STATUS_OPTIONS } from '../core/enums.js';
+import {api} from '../core/api.js';
+import {navigate} from '../core/router.js';
+import {artistLinkHTML} from '../core/artist_nav.js';
+import {esc, fmtTime, pendingWorkStatusMeta} from '../core/format.js';
+import {renderDataTable} from '../components/data_table.js';
+import {openEditDrawer} from '../components/edit_drawer.js';
+import {showToast} from '../components/toast.js';
+import {PENDING_WORK_STATUS_OPTIONS} from '../core/enums.js';
 
 const TABS = [
     { key: 'pending_groups', label: '待归因聚合' },
@@ -17,7 +18,7 @@ export async function renderPendingAlbums(root, ctx) {
     const state = {
         tab: ctx.params.tab || 'pending_groups',
         keyword: ctx.params.keyword || '',
-        sort: ctx.params.sort || 'priority',
+        sort: ctx.params.sort || 'play_count',
         limit: 30,
         offset: 0,
     };
@@ -88,7 +89,7 @@ export async function renderPendingAlbums(root, ctx) {
                             <strong>${esc(r.album)}</strong>
                             ${r.album_subtitle ? ` <span class="chip accent">${esc(r.album_subtitle)}</span>` : ''}
                         </div>
-                        <div class="form-hint">${esc(r.album_artist || r.artist)}${(r.track_names || []).length ? ` · 含曲目: ${esc(r.track_names.slice(0, 3).join(' / '))}` : ''}</div>
+                        <div class="form-hint">${artistLinkHTML(r.album_artist || r.artist, 0, { cls: 'form-hint' })}${(r.track_names || []).length ? ` · 含曲目: ${esc(r.track_names.slice(0, 3).join(' / '))}` : ''}</div>
                     ` },
                     { key: 'sources', label: '来源', render: (r) => (r.sources || []).map((s) => `<span class="chip info">${esc(s)}</span>`).join(' ') || '-' },
                     { key: 'metrics', label: '播放 / 点赞', cls: 'cell-mono', render: (r) => `${r.play_record_count || 0} 播 · <span style="color:var(--accent);">${r.favorite_event_count || 0} 赞</span>` },
@@ -149,7 +150,7 @@ export async function renderPendingAlbums(root, ctx) {
             },
             columns: [
                 { key: 'id', label: 'ID', cls: 'cell-mono' },
-                { key: 'album', label: '专辑 / 艺人（点击进入工作台）', render: (r) => `<a class="entity-link" href="#/pending-albums/${r.id}">${esc(r.album)}</a>${r.album_subtitle ? ` <span class="chip accent">${esc(r.album_subtitle)}</span>` : ''}<div class="form-hint">${esc(r.album_artist || r.artist)}</div>` },
+                { key: 'album', label: '专辑 / 艺人（点击进入工作台）', render: (r) => `<a class="entity-link" href="#/pending-albums/${r.id}">${esc(r.album)}</a>${r.album_subtitle ? ` <span class="chip accent">${esc(r.album_subtitle)}</span>` : ''}<div class="form-hint">${artistLinkHTML(r.album_artist || r.artist, 0, { cls: 'form-hint' })}</div>` },
                 { key: 'status', label: '状态', render: (r) => {
                     const m = pendingWorkStatusMeta(r.status);
                     return `<span class="chip ${m.cls}" title="${esc(m.desc)}">${esc(m.text)}</span>`;
@@ -187,9 +188,11 @@ export async function renderPendingAlbums(root, ctx) {
     root.querySelector('#paRefreshBtn').onclick = load;
     root.querySelector('#paSortSelect').onchange = runSearch;
     root.querySelector('#paResetBtn').onclick = () => {
-        state.keyword = ''; state.sort = 'priority'; state.offset = 0;
+        state.keyword = '';
+        state.sort = 'play_count';
+        state.offset = 0;
         root.querySelector('#paKeyword').value = '';
-        root.querySelector('#paSortSelect').value = 'priority';
+        root.querySelector('#paSortSelect').value = 'play_count';
         load();
     };
 

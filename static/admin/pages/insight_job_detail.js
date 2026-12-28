@@ -1,5 +1,6 @@
 import { api } from '../core/api.js';
 import { navigate } from '../core/router.js';
+import { artistLinkHTML } from '../core/artist_nav.js';
 import { esc, fmtTime, prettyJSON, jobStatusMeta, llmLogStatusMeta } from '../core/format.js';
 import { openJSONDrawer } from '../components/edit_drawer.js';
 import { openInsightViewer } from '../components/insight_viewer.js';
@@ -54,7 +55,7 @@ export async function renderInsightJobDetail(root, ctx) {
                     <div class="entity-cover">◌</div>
                     <div class="entity-meta">
                         <h1 class="entity-title">${esc(job.track || job.album || job.id)}</h1>
-                        <div class="entity-subtitle">${esc(job.artist || '')} · ${job.analysis_target_type === 'album' ? '专辑分析' : '曲目分析'} · ${esc(job.provider_display_name || job.provider)} / ${esc(job.model_display_name || job.model)}</div>
+                        <div class="entity-subtitle">${artistLinkHTML(job.artist, 0, { cls: '' })} · ${job.analysis_target_type === 'album' ? '专辑分析' : '曲目分析'} · ${esc(job.provider_display_name || job.provider)} / ${esc(job.model_display_name || job.model)}</div>
                         <div class="entity-pills">
                             <span class="chip ${jm.cls}" title="${esc(jm.desc)}">${esc(jm.text)} ${job.progress || 0}%</span>
                             <span class="code-inline">${esc(job.id)}</span>

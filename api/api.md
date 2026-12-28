@@ -55,19 +55,20 @@
 
 ## 2.4 Dashboard 统计分析
 
-| 功能 | 方法 | 路径 | 核心参数 | 返回 | 后端关联 |
-|---|---|---|---|---|---|
-| 核心统计卡片 | GET | `/api/dashboard/stats` | 无 | 总播放/曲目/艺人/专辑 | `trackService.GetTotalPlayCount/GetTrackCounts/GetArtistCounts/GetAlbumCounts` |
-| 趋势（日+小时） | GET | `/api/dashboard/trend` | `range`(7/30/90/365) | `daily`, `hourly` | `GetPlayTrendByDays`，失败回退 `GetRecentPlayRecordsByDays` |
-| 热门艺人（播放） | GET | `/api/dashboard/top-artists/plays` | `limit`, 可选 `days`(0=全历史/7/30/90/365) | 艺人榜（含 `rank`、`play_count`，可选 `avatar_url/avatar_object_key/avatar_mime`） | `GetTopArtistsByPlayCountByDays` |
-| 热门艺人（曲目数） | GET | `/api/dashboard/top-artists/tracks` | `limit`, 可选 `days`(0=全历史/7/30/90/365) | 艺人榜（含 `rank`、`track_count`，可选 `avatar_url/avatar_object_key/avatar_mime`） | `GetTopArtistsByTrackCountByDays` |
-| 艺术家资料列表 | GET | `/api/artist-profiles` | `limit`, `offset`, `keyword` | `items`, `total` | `artistprofilelogic.Service.ListProfiles` |
-| 热门艺术家候选 | GET | `/api/artist-profiles/top-artists` | `limit`(默认100，最大500) | `items[]`（兼容名称数组）与 `candidates[]`（含 `artist_name`/`play_count`/`track_count`/`has_avatar`/`avatar_url`，未上传优先） | `artistprofilelogic.Service.ListTopArtistCandidates` |
-| 艺术家头像上传 | POST | `/api/artist-profiles/avatar` | `artist_name`, `data`(data URL/base64) | `profile` | `artistprofilelogic.Service.UploadAvatar` + `objectstorage` |
-| 来源播放占比 | GET | `/api/dashboard/play-counts-by-source` | 可选 `days`(0=全历史/7/30/90/365) | source->count | `GetPlayCountsBySourceByDays` |
-| 热门专辑 | GET | `/api/dashboard/top-albums` | `days`(7/30/90/365), `limit` | 专辑榜（含 `album_id`、封面字段） | `GetTopAlbumsByPlayCount` |
-| 热门曲目 | GET | `/api/dashboard/top-tracks` | `days`(0=all/7/30/90/365), `limit` | 曲目榜（基于 `track_rank_stat`，含 `track_id`、封面字段、`rank`） | `GetTopTracksByPlayCount` |
-| 热门流派 | GET | `/api/dashboard/top-genres` | `limit`(默认 50，最大 100), 可选 `days`(0=全历史/7/30/90/365) | TopGenre 列表（含 `rank`） | `genreService.GetTopGenresWithDetailsByDays` |
+| 功能               | 方法 | 路径                                   | 核心参数                                                      | 返回                                                                                                                  | 后端关联                                                                        |
+|--------------------|------|----------------------------------------|---------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------------|
+| 核心统计卡片       | GET  | `/api/dashboard/stats`                 | 无                                                            | 总播放/曲目/艺人/专辑                                                                                                 | `trackService.GetTotalPlayCount/GetTrackCounts/GetArtistCounts/GetAlbumCounts`  |
+| 趋势（日+小时）    | GET  | `/api/dashboard/trend`                 | `range`(7/30/90/365)                                          | `daily`, `hourly`                                                                                                     | `GetPlayTrendByDays`，失败回退 `GetRecentPlayRecordsByDays`                     |
+| 热门艺人（播放）   | GET  | `/api/dashboard/top-artists/plays`     | `limit`, 可选 `days`(0=全历史/7/30/90/365)                    | 艺人榜（含 `rank`、`play_count`，可选 `avatar_url/avatar_object_key/avatar_mime`）                                    | `GetTopArtistsByPlayCountByDays`                                                |
+| 热门艺人（曲目数） | GET  | `/api/dashboard/top-artists/tracks`    | `limit`, 可选 `days`(0=全历史/7/30/90/365)                    | 艺人榜（含 `rank`、`track_count`，可选 `avatar_url/avatar_object_key/avatar_mime`）                                   | `GetTopArtistsByTrackCountByDays`                                               |
+| 艺术家资料列表     | GET  | `/api/artist-profiles`                 | `limit`, `offset`, `keyword`, 可选 `missing_avatar`(1/true)   | `items`, `total`                                                                                                      | `artistprofilelogic.Service.ListProfilesWithFilter`                             |
+| 艺术家详情（客户端） | GET  | `/api/artist-profiles/detail`          | `name`（艺术家名或已确认别名）                                | 轻量详情：头像、MBID、`stats`、生效别名、关联专辑与 Top 20 曲目（未建档时自动从曲库聚合）                             | `artistprofilelogic.Service.GetPublicDetail`                                    |
+| 热门艺术家候选     | GET  | `/api/artist-profiles/top-artists`     | `limit`(默认100，最大500)，可选 `keyword` 全库检索            | `items[]`（兼容名称数组）与 `candidates[]`（含建档/头像/MBID 状态及统计）；已确认且适用于曲目艺术家的别名折叠到规范名 | `artistprofilelogic.Service.ListTopArtistCandidates` / `SearchArtistCandidates` |
+| 艺术家头像上传     | POST | `/api/artist-profiles/avatar`          | `artist_name`, `data`(data URL/base64)                        | `profile`                                                                                                             | `artistprofilelogic.Service.UploadAvatar` + `objectstorage`                     |
+| 来源播放占比       | GET  | `/api/dashboard/play-counts-by-source` | 可选 `days`(0=全历史/7/30/90/365)                             | source->count                                                                                                         | `GetPlayCountsBySourceByDays`                                                   |
+| 热门专辑           | GET  | `/api/dashboard/top-albums`            | `days`(7/30/90/365), `limit`                                  | 专辑榜（含 `album_id`、封面字段）                                                                                     | `GetTopAlbumsByPlayCount`                                                       |
+| 热门曲目           | GET  | `/api/dashboard/top-tracks`            | `days`(0=all/7/30/90/365), `limit`                            | 曲目榜（基于 `track_rank_stat`，含 `track_id`、封面字段、`rank`）                                                     | `GetTopTracksByPlayCount`                                                       |
+| 热门流派           | GET  | `/api/dashboard/top-genres`            | `limit`(默认 50，最大 100), 可选 `days`(0=全历史/7/30/90/365) | TopGenre 列表（含 `rank`）                                                                                            | `genreService.GetTopGenresWithDetailsByDays`                                    |
 
 ## 2.5 AI 解析、异步任务与歌词
 
@@ -132,12 +133,14 @@
 
 | 功能 | 方法 | 路径 | 核心参数 | 返回 | 缓存 | 后端关联 |
 |---|---|---|---|---|---|---|
-| 读取已绑定 NeoDB 资料 | GET | `/api/albums/:id/neodb` | `:id` | `bound`, `data`（含中文简介、厂牌、评分、分布、标签） | 无 | `neodbService.GetAlbumNeoDB` -> `model.GetAlbumNeoDBByAlbumID` |
-| 搜索并消歧排序候选 | GET | `/api/albums/:id/neodb/candidates` | `:id`, `q`(可选) | `candidates[]`（含评分、匹配分 `score` 与理由） | 无 | `neodbService.SearchCandidates` -> `neodb-go.Search` |
-| 绑定 NeoDB 专辑条目 | POST | `/api/albums/:id/neodb/bind` | `:id`, `neodb_uuid` 或 `neodb_url` | `bound`, `data` | 无 | `neodbService.BindAlbum` -> `neodb-go.GetAlbum` + `model.UpsertAlbumNeoDB` |
-| 刷新 NeoDB 资料快照 | POST | `/api/albums/:id/neodb/refresh` | `:id` | `bound`, `data` | 无 | `neodbService.RefreshAlbum` -> `neodb-go.GetAlbum` + `model.UpsertAlbumNeoDB` |
-| 解除 NeoDB 绑定 | DELETE | `/api/albums/:id/neodb` | `:id` | `status` | 无 | `neodbService.UnbindAlbum` -> `model.DeleteAlbumNeoDBByAlbumID` |
+| 读取已绑定 NeoDB 资料 | GET | `/api/albums/:id/neodb` | `:id` | `bound`, `data`（含中文简介、厂牌、评分、分布、标签、`listened_marked_at` 本地确认状态） | 无 | `neodbService.GetAlbumNeoDB` -> `model.GetAlbumNeoDBByAlbumID` |
+| 搜索并消歧排序候选 | GET | `/api/albums/:id/neodb/candidates` | `:id`, `q`(可选) | `candidates[]`（含评分、匹配分 `score` 与理由）；配置 NeoDB Token 时附加 `marked_listened`/`my_mark_shelf_type`/`my_marked_at` 个人标记状态并将已标记「已完成」的候选置顶，未配置 Token 或查询失败时静默降级不置顶 | 无 | `neodbService.SearchCandidates` -> `neodb-go.Search` + `GetMyMarksByItems` |
+| 绑定 NeoDB 专辑条目 | POST | `/api/albums/:id/neodb/bind` | `:id`, `neodb_uuid` 或 `neodb_url` | `bound`, `data`；专辑已锁定 (sync_status=4) 时返回 `ErrAlbumLocked` | 无 | `neodbService.BindAlbum` -> `neodb-go.GetAlbum` + `model.UpsertAlbumNeoDB` |
+| 刷新 NeoDB 资料快照 | POST | `/api/albums/:id/neodb/refresh` | `:id` | `bound`, `data`；专辑已锁定时返回 `ErrAlbumLocked` | 无 | `neodbService.RefreshAlbum` -> `neodb-go.GetAlbum` + `model.UpsertAlbumNeoDB` |
+| 解除 NeoDB 绑定 | DELETE | `/api/albums/:id/neodb` | `:id` | `status`；专辑已锁定时返回 `ErrAlbumLocked` | 无 | `neodbService.UnbindAlbum` -> `model.DeleteAlbumNeoDBByAlbumID` |
 | 获取社区评价预审上下文 | GET | `/api/albums/:id/neodb/context-preview` | `:id`, `comment_limit`, `review_limit`, `auto_match`(可选 `1`/`true`) | `bound`, `album`, `comments[]`, `reviews[]`, `filtered_self_count` | Redis 6h(评论) / 24h(无高置信匹配负缓存) | `neodbService.BuildContextPreviewWithAutoMatch` -> `neodb-go.ListItemPosts` + 自引用过滤 |
+| 预览按流水标记已听 | GET | `/api/albums/:id/neodb/listened-preview` | `:id` | `already_marked`, `listened_marked_at`；未完成时另含 `play_record_count`, `average_play_time`, `existing_shelf_type` | 无 | 本地标记存在时直接返回；否则调用 `neodb-go.GetMyMark`，远端已 `complete` 时补记本地状态 |
+| 按流水标记已听 | POST | `/api/albums/:id/neodb/mark-listened` | `:id`；无请求体 | `already_marked`, `listened_marked_at`；新标记时含 `play_record_count`, `average_play_time`；标记已听属于播放事实记录，锁定专辑仍可执行 | 无 | `neodbService.MarkAlbumListened` -> 重新计算平均时间 + `neodb-go.MarkItem(complete)`；成功后更新本地状态；不联邦发布 |
 
 ## 2.8 Last.fm 同步与收藏
 
@@ -281,35 +284,43 @@ graph TD
 > - **Tier 1 核心事实表（严禁物理 DELETE）**：`album`、`track`、`track_play_records`、`genre`、`track_favorite_event`（仅提供编辑、批量修正、重放/应用与事务安全合并）。
 > - **Tier 4 派生统计快照表（严格白名单只读）**：8 张 `*_stat` 表仅支持分页浏览与一键触发全量对账重算。
 
-| 域 | 方法 | 路径 | 用途 |
-|---|---|---|---|
-| 总览与体检 | GET | `/api/admin/overview` | 28 张表实时行数统计、异常待办计数与最新变更版本号 |
-| 总览与体检 | GET | `/api/admin/health-check` | 全库一致性体检（孤儿流水/孤儿曲目/专辑播放数偏差等） |
-| 曲库主数据 | GET/POST/PUT | `/api/admin/albums`、`/api/admin/albums/:id` | 专辑多维检索、新建、全字段修订（禁 DELETE） |
-| 曲库主数据 | POST | `/api/admin/albums/merge` | 专辑事务安全合并（`dry_run: true\|false`，源专辑 `play_count=0` 不物理删） |
-| 曲库主数据 | GET/POST/PUT | `/api/admin/tracks`、`/api/admin/tracks/:id` | 曲目多维检索（含孤儿/缺流派/收藏）、新建、修订（禁 DELETE） |
-| 曲库主数据 | POST | `/api/admin/tracks/batch-update`、`/api/admin/tracks/merge` | 曲目批量修正、事务安全合并（`dry_run`） |
-| 曲库主数据 | GET/POST/PUT/DELETE | `/api/admin/track-albums`、`/api/admin/track-albums/:id` | 曲目-专辑关联增改解绑 |
-| 曲库主数据 | POST | `/api/admin/genres/merge` | 流派安全合并并刷新 `GenreCache` |
-| 曲库主数据 | GET/POST/PUT/DELETE | `/api/admin/artist-profiles`、`/api/admin/artist-profiles/:id` | 艺术家资料全量 CRUD（含 `artist_mbid`） |
-| 曲库主数据 | GET/POST | `/api/admin/artist-profiles/mb-search`、`/:id/mb-aliases`、`/:id/mb-aliases/import` | 搜索 MusicBrainz 艺术家、拉取多语言 aliases 并批量导入热生效 |
-| 曲库主数据 | GET/POST/PUT/DELETE | `/api/admin/artist-aliases`、`/api/admin/artist-aliases/:id` | 艺术家别名映射 CRUD 与 `pending` 候选审批（写操作即时热刷新缓存） |
-| 曲库主数据 | POST | `/api/admin/artist-aliases/backfill` | 艺术家历史数据纠偏/回填（Dry-Run 预览 + 事务安全改名/合并，可选写别名与异步重算统计） |
-| 流水与同步 | GET/PUT | `/api/admin/play-records`、`/api/admin/play-records/:id` | 全量播放流水 (SST) 多维检索与编辑（禁 DELETE） |
-| 流水与同步 | POST | `/api/admin/play-records/batch-update`、`/api/admin/play-records/replay` | 批量修正流水、复用 `ReplayTrackPlayRecords` 重放归因 |
-| 流水与同步 | GET/PUT/POST | `/api/admin/favorite-events`、`/api/admin/favorite-events/:id`、`/api/admin/favorite-events/apply` | 收藏意图事件检索、修订与批量重放应用 |
-| 流水与同步 | GET/POST/DELETE | `/api/admin/scrobble-outbox`、`/{retry,dismiss,drain}`、`/cleanup` | 外发队列排查、死信重试、忽略、立即排空补推与清理已完成记录 |
-| 运行健康 | POST | `/api/admin/health/providers/:name/{probe,reset-circuit}` | 外部上报端一键重检鉴权（通过自动复位熔断）与手动重置熔断器 |
-| 流水与同步 | GET/POST | `/api/admin/library-change-logs`、`/bump` | 增量变更日志审计与手动推送同步信号 |
-| 外部元数据 | PUT/POST | `/api/admin/pending-work-items/:id`、`/reset` | 待归因工单底层字段/草稿修复与状态重置 |
-| 外部元数据 | GET/POST/DELETE | `/api/admin/release-mbs`、`/:id`、`/:id/refresh`、`/lookup` | MusicBrainz 发行缓存检索、JSON 查看、刷新、按 MBID 拉取完整曲目详情与删除 |
-| 外部元数据 | GET | `/api/admin/musicbrainz/release-groups`、`/:mbid/releases` | 按作品组（Release Group）搜索并展开全部发行版结构化对比摘要（Format/Tracks/Country/Date/Label） |
-| 外部元数据 | GET/POST/PUT/DELETE | `/api/admin/album-release-mbs`、`/:id` | 专辑与 MB 绑定关系全局管理 |
-| 外部元数据 | GET/PUT | `/api/admin/album-neodbs`、`/:id` | NeoDB 绑定资料全局检索与编辑 |
-| 歌词与音眸 | GET/POST/PUT/DELETE | `/api/admin/lyrics`、`/:id`、`/:id/refetch` | 歌词全量检索、在线编辑 LRC、手工新建、强制重抓与删除 |
-| 歌词与音眸 | PUT | `/api/admin/insights/:id` | 曲目/专辑音眸正文在线修订（`analysis_target_type`） |
-| 歌词与音眸 | GET/DELETE | `/api/admin/insight-feedbacks`、`/:id` | 全局音眸反馈收件箱查询与删除 |
-| 歌词与音眸 | GET/POST | `/api/admin/llm-call-logs`、`/:id`、`/cleanup` | 全局 LLM 调用日志检索、详情 JSON 与按天预演清理 |
-| 治理与快照 | GET | `/api/admin/stats-tables`、`/api/admin/stats-tables/:table` | 白名单 8 张 `*_stat` 派生快照表只读分页查询 |
-| 治理与快照 | GET/POST | `/api/admin/stats/reconcile/status`、`/api/admin/stats/reconcile` | 收口至 `internal/logic/admin` 的全量播放/统计对账 |
-| 治理与快照 | POST | `/api/admin/governance/clean-album-suffix` | 专辑发行后缀清洗（复用 `CleanAlbumReleaseTypeSuffixes`，支持 `apply: false\|true`） |
+| 域         | 方法                | 路径                                                                                               | 用途                                                                                            |
+|------------|---------------------|----------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------|
+| 总览与体检 | GET                 | `/api/admin/overview`                                                                              | 28 张表实时行数统计、异常待办计数与最新变更版本号                                               |
+| 总览与体检 | GET                 | `/api/admin/health-check`                                                                          | 全库一致性体检（孤儿流水/孤儿曲目/专辑播放数偏差等）                                            |
+| 曲库主数据 | GET/POST/PUT        | `/api/admin/albums`、`/api/admin/albums/:id`                                                       | 专辑多维检索、新建、全字段修订（禁 DELETE）；列表支持 `neodb=bound/unbound/marked/unmarked` 按绑定/已标记/已绑定未听状态筛选，响应附瞬态 `neodb_bound` / `neodb_listened_marked_at`（按页批量回填，不持久化） |
+| 曲库主数据 | POST                | `/api/admin/albums/merge`                                                                          | 专辑事务安全合并（`dry_run: true\|false`，源专辑 `play_count=0` 不物理删）                      |
+| 曲库主数据 | GET/POST/PUT        | `/api/admin/tracks`、`/api/admin/tracks/:id`                                                       | 曲目多维检索（含孤儿/缺流派/收藏）、新建、修订（禁 DELETE）                                     |
+| 曲库主数据 | POST                | `/api/admin/tracks/batch-update`、`/api/admin/tracks/merge`                                        | 曲目批量修正、事务安全合并（`dry_run`）                                                         |
+| 曲库主数据 | GET/POST/PUT/DELETE | `/api/admin/track-albums`、`/api/admin/track-albums/:id`                                           | 曲目-专辑关联增改解绑                                                                           |
+| 曲库主数据 | POST                | `/api/admin/track-albums/order`                                                                    | 专辑状态小于 3 时，事务性保存专辑内曲目碟号与轨号顺序（必须提交完整关联列表）                   |
+| 曲库主数据 | POST                | `/api/admin/genres/merge`                                                                          | 流派安全合并并刷新 `GenreCache`                                                                 |
+| 曲库主数据 | GET/POST/PUT/DELETE | `/api/admin/artist-profiles`、`/api/admin/artist-profiles/:id`、`/by-name`、`/:id/detail`            | 艺术家资料全量 CRUD（含 `artist_mbid`）、按名/别名反查档案与全量关联详情（别名/专辑/曲目/流水/工单） |
+| 曲库主数据 | GET/POST            | `/api/admin/artist-profiles/mb-search`、`/:id/mb-aliases`、`/:id/mb-aliases/import`                | 搜索 MusicBrainz 艺术家、拉取多语言 aliases 并批量导入热生效                                    |
+| 曲库主数据 | POST                | `/api/admin/artist-profiles/avatar/preview`、`/fetch`、`/fetch-batch`                              | 艺术家头像多源自动补齐（可插拔 Provider，按 `artistAvatar.providers` 配置顺序级联 `fanarttv`/`deezer`/`lastfm`）：预览汇总候选（含溯源 JSON）→ 白名单下载转存对象存储；批量默认保守跳过仅按名检索候选（防同名错配） |
+| 曲库主数据 | GET/POST/PUT/DELETE | `/api/admin/artist-aliases`、`/api/admin/artist-aliases/:id`                                       | 艺术家别名映射 CRUD 与 `pending` 候选审批（写操作即时热刷新缓存）                               |
+| 曲库主数据 | POST                | `/api/admin/artist-aliases/backfill`                                                               | 艺术家历史数据纠偏/回填（Dry-Run 预览 + 事务安全改名/合并，可选写别名与异步重算统计）           |
+| 流水与同步 | GET/PUT             | `/api/admin/play-records`、`/api/admin/play-records/:id`                                           | 全量播放流水 (SST) 多维检索与编辑（禁 DELETE）                                                  |
+| 流水与同步 | POST                | `/api/admin/play-records/batch-update`、`/api/admin/play-records/replay`                           | 批量修正流水、复用 `ReplayTrackPlayRecords` 校验旧引用、重新归因并逐条返回诊断                  |
+| 流水与同步 | GET/PUT/POST        | `/api/admin/favorite-events`、`/api/admin/favorite-events/:id`、`/api/admin/favorite-events/apply` | 收藏意图事件检索、修订与批量重放应用                                                            |
+| 流水与同步 | GET/POST/DELETE     | `/api/admin/scrobble-outbox`、`/{retry,dismiss,drain}`、`/cleanup`                                 | 外发队列排查、死信重试、忽略、立即排空补推与清理已完成记录                                      |
+| 运行健康   | POST                | `/api/admin/health/providers/:name/{probe,reset-circuit}`                                          | 外部上报端一键重检鉴权（通过自动复位熔断）与手动重置熔断器                                      |
+| 流水与同步 | GET/POST            | `/api/admin/library-change-logs`、`/bump`                                                          | 增量变更日志审计与手动推送同步信号                                                              |
+| 外部元数据 | PUT/POST            | `/api/admin/pending-work-items/:id`、`/reset`                                                      | 待归因工单底层字段/草稿修复与状态重置                                                           |
+| 外部元数据 | GET/POST/DELETE     | `/api/admin/release-mbs`、`/:id`、`/:id/refresh`、`/lookup`                                        | MusicBrainz 发行缓存检索、JSON 查看、刷新、按 MBID 拉取完整曲目详情与删除                       |
+| 外部元数据 | GET                 | `/api/admin/musicbrainz/release-groups`、`/:mbid/releases`                                         | 按作品组（Release Group）搜索并展开全部发行版结构化对比摘要（Format/Tracks/Country/Date/Label） |
+| 外部元数据 | GET/POST/PUT/DELETE | `/api/admin/album-release-mbs`、`/:id`                                                             | 专辑与 MB 绑定关系全局管理                                                                      |
+| 外部元数据 | GET/PUT             | `/api/admin/album-neodbs`、`/:id`                                                                  | NeoDB 绑定资料全局检索与编辑；PUT 在专辑已锁定 (sync_status=4) 时拒绝修改本地字段                     |
+| 歌词与音眸 | GET/POST/PUT/DELETE | `/api/admin/lyrics`、`/:id`、`/:id/refetch`                                                        | 歌词全量检索、在线编辑 LRC、手工新建、强制重抓与删除                                            |
+| 歌词与音眸 | PUT                 | `/api/admin/insights/:id`                                                                          | 曲目/专辑音眸正文在线修订（`analysis_target_type`）                                             |
+| 歌词与音眸 | GET/DELETE          | `/api/admin/insight-feedbacks`、`/:id`                                                             | 全局音眸反馈收件箱查询与删除                                                                    |
+| 歌词与音眸 | GET/POST            | `/api/admin/llm-call-logs`、`/:id`、`/cleanup`                                                     | 全局 LLM 调用日志检索、详情 JSON 与按天预演清理                                                 |
+| 治理与快照 | GET                 | `/api/admin/stats-tables`、`/api/admin/stats-tables/:table`                                        | 白名单 8 张 `*_stat` 派生快照表只读分页查询                                                     |
+| 治理与快照 | GET/POST            | `/api/admin/stats/reconcile/status`、`/api/admin/stats/reconcile`                                  | 收口至 `internal/logic/admin` 的全量播放/统计对账                                               |
+| 治理与快照 | POST                | `/api/admin/governance/clean-album-suffix`                                                         | 专辑发行后缀清洗（复用 `CleanAlbumReleaseTypeSuffixes`，支持 `apply: false\|true`）             |
+
+`POST /api/admin/play-records/replay` 先校验旧专辑、曲目和有效的专辑曲目绑定；曲名不同的历史记录可复用
+`FindTrackByFuzzyIdentityTx`，要求专辑物理位置唯一、权威绑定有效且时长误差不超过 3 秒。可唯一确认时回填替代
+ID，找不到时才清空失效引用；未确认绑定的流水不会标记入库。`results[].reason` 逐条说明旧 ID 失效、候选歧义、换绑或未入库原因，前后
+ID 由 `before_album_id`、`before_track_id` 和 `after_album_id`、`resolved_track_id` 返回。`dry_run: true` 只读，未写入的 ID
+和入库状态保持原值。接口不重推外部播放上报。

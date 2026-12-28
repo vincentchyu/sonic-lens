@@ -1025,7 +1025,8 @@ final class AlbumNeoDBSectionSnapshotTests: XCTestCase {
             ratingDistribution: [4, 0, 13, 57, 26],
             tags: ["实验摇滚", "南京", "兵马司", "配乐朗诵", "中国摇滚", "2020"],
             externalResources: ["https://music.douban.com/subject/34947296/"],
-            trackList: nil
+            trackList: nil,
+            listenedMarkedAt: nil
         )
     }
 

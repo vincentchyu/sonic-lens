@@ -14,6 +14,7 @@ export function matchRoute(path, routes) {
     const dynamicDefs = [
         { pattern: /^\/albums\/(\d+)$/, key: '/albums/:id', base: '/albums' },
         { pattern: /^\/tracks\/(\d+)$/, key: '/tracks/:id', base: '/tracks' },
+        { pattern: /^\/artists\/(\d+)$/, key: '/artists/:id', base: '/artists' },
         { pattern: /^\/pending-albums\/(\d+)$/, key: '/pending-albums/:id', base: '/pending-albums' },
         { pattern: /^\/insight-jobs\/([^/]+)$/, key: '/insight-jobs/:id', base: '/insight-jobs' },
     ];

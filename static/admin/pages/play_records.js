@@ -1,13 +1,14 @@
-import { api } from '../core/api.js';
-import { esc, fmtTime, resolutionStatusMeta, resolutionConfidenceMeta, filterChip } from '../core/format.js';
-import { renderDataTable } from '../components/data_table.js';
-import { openEditDrawer } from '../components/edit_drawer.js';
-import { showToast } from '../components/toast.js';
+import {api} from '../core/api.js';
+import {artistLinkHTML} from '../core/artist_nav.js';
+import {esc, filterChip, fmtTime, resolutionConfidenceMeta, resolutionStatusMeta} from '../core/format.js';
+import {renderDataTable} from '../components/data_table.js';
+import {openEditDrawer} from '../components/edit_drawer.js';
+import {showToast} from '../components/toast.js';
 import {
-    RELEASE_TYPE_OPTIONS,
     PLAYER_SOURCE_OPTIONS,
-    RESOLUTION_STATUS_OPTIONS,
+    RELEASE_TYPE_OPTIONS,
     RESOLUTION_CONFIDENCE_OPTIONS,
+    RESOLUTION_STATUS_OPTIONS,
 } from '../core/enums.js';
 
 export async function renderPlayRecords(root, ctx) {
@@ -35,11 +36,6 @@ export async function renderPlayRecords(root, ctx) {
             <div>
                 <h1 class="page-title">播放流水 (track_play_records)</h1>
                 <p class="page-subtitle">全站唯一播放事实源 (SST) · 点击流派/状态胶囊可筛选 · 「自检入库」仅重新校验归因并入库资料库，不重推外部 Scrobble</p>
-            </div>
-            <div class="page-actions">
-                <button class="btn" id="prSyncScrobbleBtn" title="将勾选的未上报流水补推至 Last.fm / ListenBrainz">补推选中 Scrobble</button>
-                <button class="btn" id="prReplayBtn" title="对勾选的未入库流水重新校验匹配专辑与曲目并补写资料库统计（不重新上报外部平台）；若目标专辑未建库请先建专辑再点「自检入库」">批量自检入库</button>
-                <button class="btn btn-primary" id="prBatchEditBtn">批量修正字段</button>
             </div>
         </div>
         <div class="filter-bar">
@@ -95,11 +91,44 @@ export async function renderPlayRecords(root, ctx) {
         root.querySelector('#prUnattr').checked = state.unattributed;
     };
 
+    const buildFooterActionsHtml = () => {
+        const selectedHint = state.selected.size > 0
+            ? `<span class="pagination-selected-hint">已选 <strong>${state.selected.size}</strong> 条</span>`
+            : '';
+        return `
+            ${selectedHint}
+            <button class="btn btn-sm" data-footer-action="sync-scrobble" title="将勾选的未上报流水补推至 Last.fm / ListenBrainz">补推选中 Scrobble</button>
+            <button class="btn btn-sm" data-footer-action="replay" title="对勾选的未入库流水重新校验匹配专辑与曲目并补写资料库统计（不重新上报外部平台）；若目标专辑未建库请先建专辑再点「自检入库」">批量自检入库</button>
+            <button class="btn btn-sm btn-primary" data-footer-action="batch-edit">批量修正字段</button>
+        `;
+    };
+
+    const syncFooterSelectionHint = () => {
+        const actionsEl = root.querySelector('#prTableHost .pagination-bulk-actions');
+        if (!actionsEl) return;
+        let hint = actionsEl.querySelector('.pagination-selected-hint');
+        if (state.selected.size === 0) {
+            hint?.remove();
+            return;
+        }
+        if (!hint) {
+            hint = document.createElement('span');
+            hint.className = 'pagination-selected-hint';
+            actionsEl.prepend(hint);
+        }
+        hint.innerHTML = `已选 <strong>${state.selected.size}</strong> 条`;
+    };
+
     const updateBulkBar = () => {
         const el = root.querySelector('#prBulkBar');
-        if (state.selected.size === 0) { el.innerHTML = ''; return; }
+        if (state.selected.size === 0) {
+            el.innerHTML = '';
+            syncFooterSelectionHint();
+            return;
+        }
         el.innerHTML = `<div class="bulk-bar">已勾选 <strong>${state.selected.size}</strong> 条流水 <button class="btn btn-sm" id="prClearSel">清空勾选</button></div>`;
         el.querySelector('#prClearSel')?.addEventListener('click', () => { state.selected.clear(); load(); });
+        syncFooterSelectionHint();
     };
 
     const openEdit = (row) => openEditDrawer({
@@ -107,8 +136,8 @@ export async function renderPlayRecords(root, ctx) {
         initial: row,
         showSkipNormalize: true,
         fields: [
-            { name: 'artist', label: '艺术家 (artist)' },
-            { name: 'album_artist', label: '专辑艺人 (album_artist)' },
+            {name: 'artist', label: '艺术家 (artist)', type: 'artist'},
+            {name: 'album_artist', label: '专辑艺人 (album_artist)', type: 'artist'},
             { name: 'album', label: '专辑 (album)' },
             { name: 'album_subtitle', label: '版本说明 (album_subtitle)' },
             { name: 'track', label: '曲目 (track)' },
@@ -160,6 +189,12 @@ export async function renderPlayRecords(root, ctx) {
             sortOrder: state.sort_order,
             selectable: true,
             selectedIds: state.selected,
+            footerActionsHtml: buildFooterActionsHtml(),
+            onFooterAction: (act, btn) => {
+                if (act === 'sync-scrobble') handleSyncScrobble(btn);
+                else if (act === 'replay') handleBatchReplay(btn);
+                else if (act === 'batch-edit') handleBatchEdit();
+            },
             onSelectionChange: () => { updateBulkBar(); },
             onPageChange: (next) => { state.offset = next; load(); },
             onSortChange: (col, ord) => { state.sort_by = col; state.sort_order = ord; state.offset = 0; load(); },
@@ -186,21 +221,24 @@ export async function renderPlayRecords(root, ctx) {
             },
             columns: [
                 { key: 'id', label: 'ID', sortable: true, cls: 'cell-mono' },
-                { key: 'play_time', label: '播放时间', sortable: true, render: (r) => fmtTime(r.play_time) },
-                { key: 'track', label: '曲目 / 艺人', render: (r) => {
+                { key: 'play_time', label: '播放时间', sortable: true, cls: 'cell-nowrap', render: (r) => fmtTime(r.play_time) },
+                { key: 'track', label: '曲目 / 艺人', cls: 'cell-main', render: (r) => {
                     const displayTrack = r.resolved_track || r.track;
                     const rawHint = r.resolved_track && r.resolved_track !== r.track
-                        ? ` <span class="form-hint" title="播放器原始上报曲名">原报: ${esc(r.track)}</span>`
+                        ? ` <span class="form-hint" title="播放器原始上报曲名：${esc(r.track)}">原报: ${esc(r.track)}</span>`
                         : '';
                     const displayArtist = r.resolved_artist || r.artist;
-                    return `<strong>${esc(displayTrack)}</strong>${rawHint}<div class="form-hint">${esc(displayArtist)}</div>`;
+                    const trackTitleHTML = r.resolved_track_id > 0
+                        ? `<a class="entity-link entity-ellipsis" href="#/tracks/${r.resolved_track_id}">${esc(displayTrack)}</a>`
+                        : `<strong class="entity-ellipsis">${esc(displayTrack)}</strong>`;
+                    return `<span class="entity-wrap" title="${esc(displayTrack)}">${trackTitleHTML}${rawHint}</span><div class="form-hint cell-truncate" title="${esc(displayArtist)}">${artistLinkHTML(displayArtist, 0, { cls: 'form-hint' })}</div>`;
                 }},
-                { key: 'album', label: '专辑 / 版本', render: (r) => `${esc(r.album)}${r.album_subtitle ? ` <span class="chip">${esc(r.album_subtitle)}</span>` : ''}` },
-                { key: 'album_id', label: 'album_id', sortable: true, render: (r) => r.album_id > 0 ? `<a class="fk-link" href="#/albums/${r.album_id}">#${r.album_id}</a>` : filterChip('未归因', 'warn', 'unattributed', '1', 'album_id=0：尚未匹配/绑定专辑实体（属于身份识别阶段，与“未入库”不同；点击筛选未归因）') },
-                { key: 'resolved_track_id', label: 'track_id', sortable: true, render: (r) => r.resolved_track_id > 0 ? `<a class="fk-link" href="#/tracks/${r.resolved_track_id}">#${r.resolved_track_id}</a>` : filterChip('0 · 未归因', 'warn', 'unattributed', '1', 'resolved_track_id=0：尚未匹配/绑定曲目实体（属于身份识别阶段，与“未入库”不同；点击筛选未归因）') },
-                { key: 'genre', label: '流派', render: (r) => r.genre ? filterChip(r.genre, '', 'genre', r.genre) : '-' },
-                { key: 'source', label: '来源', sortable: true, render: (r) => r.source ? filterChip(r.source, 'info', 'source', r.source) : '-' },
-                { key: 'resolution_status', label: '归因/状态', render: (r) => {
+                { key: 'album', label: '专辑 / 版本', cls: 'cell-sub', render: (r) => `<span class="entity-wrap" title="${esc(r.album)}"><span class="entity-ellipsis">${esc(r.album)}</span></span>${r.album_subtitle ? ` <span class="chip" title="${esc(r.album_subtitle)}">${esc(r.album_subtitle)}</span>` : ''}` },
+                { key: 'album_id', label: 'album_id', sortable: true, cls: 'cell-nowrap', render: (r) => r.album_id > 0 ? `<a class="fk-link" href="#/albums/${r.album_id}">#${r.album_id}</a>` : filterChip('未归因', 'warn', 'unattributed', '1', 'album_id=0：尚未匹配/绑定专辑实体（属于身份识别阶段，与“未入库”不同；点击筛选未归因）') },
+                { key: 'resolved_track_id', label: 'track_id', sortable: true, cls: 'cell-nowrap', render: (r) => r.resolved_track_id > 0 ? `<a class="fk-link" href="#/tracks/${r.resolved_track_id}">#${r.resolved_track_id}</a>` : filterChip('0 · 未归因', 'warn', 'unattributed', '1', 'resolved_track_id=0：尚未匹配/绑定曲目实体（属于身份识别阶段，与“未入库”不同；点击筛选未归因）') },
+                { key: 'genre', label: '流派', cls: 'cell-nowrap', render: (r) => r.genre ? filterChip(r.genre, '', 'genre', r.genre) : '-' },
+                { key: 'source', label: '来源', sortable: true, cls: 'cell-nowrap', render: (r) => r.source ? filterChip(r.source, 'info', 'source', r.source) : '-' },
+                { key: 'resolution_status', label: '归因/状态', cls: 'cell-nowrap', render: (r) => {
                     const rm = resolutionStatusMeta(r.resolution_status);
                     const cm = resolutionConfidenceMeta(r.resolution_confidence);
                     return [
@@ -210,7 +248,7 @@ export async function renderPlayRecords(root, ctx) {
                         filterChip(r.library_applied ? '已入库' : '未入库', r.library_applied ? 'ok' : '', 'library_applied', r.library_applied ? '1' : '0', r.library_applied ? 'library_applied=1：已将该次播放累加到主资料库统计（点击筛选）' : 'library_applied=0：统计落账阶段尚未完成，未累加到主资料库播放数（与“未归因”不同；点击筛选）'),
                     ].join(' ');
                 }},
-                { key: 'actions', label: '操作', render: (r) => {
+                { key: 'actions', label: '操作', cls: 'cell-nowrap', render: (r) => {
                     const isDone = r.library_applied && r.resolution_status === 'resolved';
                     return `<div class="cell-actions"><button class="btn btn-sm" data-row-action="edit">编辑</button>${isDone ? '' : '<button class="btn btn-sm" data-row-action="replay" title="重新校验匹配专辑与曲目并补写资料库统计（不重新上报 Last.fm / ListenBrainz）；若目标专辑尚未建库请先建专辑">自检入库</button>'}</div>`;
                 }},
@@ -241,8 +279,7 @@ export async function renderPlayRecords(root, ctx) {
         state.unattributed = false; state.offset = 0; syncControlsFromState(); load();
     };
 
-    root.querySelector('#prSyncScrobbleBtn').onclick = async (e) => {
-        const btn = e.currentTarget;
+    const handleSyncScrobble = async (btn) => {
         const ids = Array.from(state.selected);
         if (!ids.length) { showToast('请先勾选需要补推 Scrobble 的流水', 'warn'); return; }
         const origText = btn.textContent;
@@ -268,8 +305,7 @@ export async function renderPlayRecords(root, ctx) {
         }
     };
 
-    root.querySelector('#prReplayBtn').onclick = async (e) => {
-        const btn = e.currentTarget;
+    const handleBatchReplay = async (btn) => {
         const ids = Array.from(state.selected);
         if (!ids.length) { showToast('请先勾选需要自检入库的流水', 'warn'); return; }
         const origText = btn.textContent;
@@ -289,7 +325,7 @@ export async function renderPlayRecords(root, ctx) {
         }
     };
 
-    root.querySelector('#prBatchEditBtn').onclick = () => {
+    const handleBatchEdit = () => {
         const ids = Array.from(state.selected);
         if (!ids.length) { showToast('请先勾选需要批量修正的流水', 'warn'); return; }
         openEditDrawer({
@@ -392,7 +428,7 @@ function showReplayReportModal({ requestedIds = [], results = [] }) {
                 <td class="cell-mono">#${esc(r.id)}</td>
                 <td>
                     <strong>${esc(r.track)}</strong>
-                    <div class="form-hint">${esc(r.artist)} · ${esc(r.album)}</div>
+                    <div class="form-hint">${artistLinkHTML(r.artist, 0, { cls: 'form-hint' })} · ${esc(r.album)}</div>
                 </td>
                 <td>
                     <div>${esc(stText)}</div>

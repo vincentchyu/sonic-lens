@@ -14,6 +14,8 @@ import { renderTrackDetail } from './pages/track_detail.js';
 import { renderTrackAlbums } from './pages/track_albums.js';
 import { renderGenres } from './pages/genres.js';
 import { renderArtists } from './pages/artists.js';
+import { renderArtistDetail } from './pages/artist_detail.js';
+import { bindArtistLookupDelegate } from './core/artist_nav.js';
 import { renderPlayRecords } from './pages/play_records.js';
 import { renderFavoriteEvents } from './pages/favorite_events.js';
 import { renderScrobbleOutbox } from './pages/scrobble_outbox.js';
@@ -39,6 +41,7 @@ const ROUTES = {
     '/track-albums': { title: '曲目专辑关联 (track_album)', render: renderTrackAlbums },
     '/genres': { title: '流派权威库 (genre)', render: renderGenres },
     '/artists': { title: '艺术家资料 (artist_profile)', render: renderArtists },
+    '/artists/:id': { title: '艺术家工作台', render: renderArtistDetail },
     '/play-records': { title: '播放流水 (track_play_records)', render: renderPlayRecords },
     '/favorite-events': { title: '收藏意图事件 (track_favorite_event)', render: renderFavoriteEvents },
     '/scrobble-outbox': { title: '上报外发队列 (scrobble_outbox)', render: renderScrobbleOutbox },
@@ -215,6 +218,10 @@ function renderCurrentRoute() {
         setPageRefresh: (fn) => { currentPageRefresh = fn; },
     };
     currentPageRefresh = null;
+    // 路由切换先清掉上一页遗留的置底分页标记：概览/健康/详情等不用分页组件的页面
+    // 若残留 console-content-fill（overflow:hidden）会整页无法滚动。
+    root.classList.remove('console-content-fill');
+    root.querySelectorAll('.table-host-fill').forEach((el) => el.classList.remove('table-host-fill'));
     root.innerHTML = '<div class="loading-state">加载中...</div>';
     route.render(root, ctx);
 }
@@ -408,6 +415,7 @@ function setupSidebarBadgeTooltips() {
 }
 
 setupShellEvents();
+bindArtistLookupDelegate();
 refreshSidebarBadges();
 refreshHealthIndicator();
 renderCurrentRoute();

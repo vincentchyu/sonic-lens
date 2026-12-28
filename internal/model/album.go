@@ -41,6 +41,11 @@ type Album struct {
 	PlayCount         int64     `gorm:"column:play_count;type:bigint;default:0;index:idx_album_play_count" json:"play_count"` // 持久化播放次数
 	CreatedAt         time.Time `gorm:"column:created_at;type:timestamp;default:CURRENT_TIMESTAMP;index:idx_album_created_at" json:"created_at"`
 	UpdatedAt         time.Time `gorm:"column:updated_at;type:timestamp;default:CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP;index:idx_album_updated_at" json:"updated_at"`
+
+	// NeoDBBound / NeoDBListenedMarkedAt 为列表展示用瞬态字段（gorm:"-" 不持久化），
+	// 由 AdminListAlbums 按页批量反查 album_neodb 回填，表达专辑是否已绑定 NeoDB 及已标记已听时间。
+	NeoDBBound            bool       `gorm:"-" json:"neodb_bound"`
+	NeoDBListenedMarkedAt *time.Time `gorm:"-" json:"neodb_listened_marked_at,omitempty"`
 }
 
 // AlbumCoverUpdate 用于更新专辑封面存储信息。

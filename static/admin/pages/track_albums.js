@@ -1,4 +1,5 @@
 import { api } from '../core/api.js';
+import { artistLinkHTML } from '../core/artist_nav.js';
 import { esc, fmtTime } from '../core/format.js';
 import { renderDataTable } from '../components/data_table.js';
 import { openEditDrawer } from '../components/edit_drawer.js';
@@ -86,7 +87,7 @@ export async function renderTrackAlbums(root, ctx) {
             },
             columns: [
                 { key: 'id', label: 'ID', cls: 'cell-mono' },
-                { key: 'album_id', label: '专辑', render: (r) => `<a class="fk-link" href="#/albums/${r.album_id}">#${r.album_id}</a> ${esc(r.album_name)}<div class="form-hint">${esc(r.album_artist)}</div>` },
+                { key: 'album_id', label: '专辑', render: (r) => `<a class="fk-link" href="#/albums/${r.album_id}">#${r.album_id}</a> ${esc(r.album_name)}<div class="form-hint">${artistLinkHTML(r.album_artist, 0, { cls: 'form-hint' })}</div>` },
                 { key: 'pos', label: '位置', render: (r) => `<span class="code-inline">D${r.disc_number}-${r.track_number}</span>` },
                 { key: 'track_id', label: '曲目', render: (r) => `<a class="fk-link" href="#/tracks/${r.track_id}">#${r.track_id}</a> ${esc(r.track_title || r.track)}` },
                 { key: 'mb_recording_id', label: 'MB Rec ID', cls: 'cell-mono' },

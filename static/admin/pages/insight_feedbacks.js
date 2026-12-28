@@ -1,4 +1,5 @@
 import { api } from '../core/api.js';
+import { artistLinkHTML } from '../core/artist_nav.js';
 import { esc, fmtTime } from '../core/format.js';
 import { renderDataTable } from '../components/data_table.js';
 import { confirmAction } from '../components/confirm_modal.js';
@@ -47,7 +48,7 @@ export async function renderInsightFeedbacks(root, ctx) {
             columns: [
                 { key: 'id', label: 'ID', cls: 'cell-mono' },
                 { key: 'insight_id', label: 'Insight', render: (r) => `<a class="fk-link" href="#/insights?target=${r.target_type}">#${r.insight_id}</a>` },
-                { key: 'target', label: '对象', render: (r) => `<strong>${esc(r.track || r.album)}</strong><div class="form-hint">${esc(r.artist)}</div>` },
+                { key: 'target', label: '对象', render: (r) => `<strong>${esc(r.track || r.album)}</strong><div class="form-hint">${artistLinkHTML(r.artist, 0, { cls: 'form-hint' })}</div>` },
                 { key: 'score', label: '评价', render: (r) => r.score > 0 ? '<span class="chip ok">赞</span>' : '<span class="chip danger">踩</span>' },
                 { key: 'comment', label: '评论', cls: 'cell-truncate' },
                 { key: 'source_platform', label: '来源端' },

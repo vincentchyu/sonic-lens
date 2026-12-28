@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	sqlmock "github.com/DATA-DOG/go-sqlmock"
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
@@ -42,12 +42,22 @@ func TestGetTopTracksByPlayCountFromStatReturnsCoverArtURL(t *testing.T) {
 	_, mock := newModelTestDB(t)
 
 	rows := sqlmock.NewRows(
-		[]string{"track_id", "track", "album", "artist", "play_count", "rank", "cover_art_url", "cover_art_mime", "cover_art_object_key"},
+		[]string{
+			"track_id", "track", "album", "artist", "play_count", "rank", "cover_art_url", "cover_art_mime",
+			"cover_art_object_key",
+		},
 	).
-		AddRow(0, "Here Comes the Sun (2019 Mix)", "Abbey Road", "The Beatles", 4, 1, "/album/v1/originals/42f3ba944229ed8629f32bc4375f3ed5c87dcc38", "image/jpeg", "").
-		AddRow(123, "你的城市", "劳动之余", "声音玩具", 3, 2, "/album/v1/originals/aac8c6e69cf34225620859e37673c249139a53f7", "image/jpeg", "v1/originals/aac8c6e69cf34225620859e37673c249139a53f7")
+		AddRow(
+			0, "Here Comes the Sun (2019 Mix)", "Abbey Road", "The Beatles", 4, 1,
+			"/album/v1/originals/42f3ba944229ed8629f32bc4375f3ed5c87dcc38", "image/jpeg", "",
+		).
+		AddRow(
+			123, "你的城市", "劳动之余", "声音玩具", 3, 2,
+			"/album/v1/originals/aac8c6e69cf34225620859e37673c249139a53f7",
+			"image/jpeg", "v1/originals/aac8c6e69cf34225620859e37673c249139a53f7",
+		)
 
-	mock.ExpectQuery("SELECT track_id, track, album, artist, play_count, `rank`, cover_art_url, cover_art_mime, cover_art_object_key FROM `track_rank_stat` WHERE period_type = \\? AND TRIM\\(COALESCE\\(track, ''\\)\\) <> '' ORDER BY play_count DESC, `rank` ASC LIMIT \\?").
+	mock.ExpectQuery("SELECT track_id, track, album, artist, play_count, `rank`, cover_art_url, cover_art_mime, cover_art_object_key FROM `track_rank_stat` WHERE period_type = \\? AND \\(track_id = 0 OR EXISTS \\(SELECT 1 FROM track t WHERE t.id = track_rank_stat.track_id AND t.merged_into_track_id = 0\\)\\) AND TRIM\\(COALESCE\\(track, ''\\)\\) <> '' ORDER BY play_count DESC, `rank` ASC LIMIT \\?").
 		WithArgs("month", 2).
 		WillReturnRows(rows)
 
@@ -135,6 +145,7 @@ func TestRefreshDashboardStatsLightRebuildsBrokenDashboardStatTable(t *testing.T
 			source TEXT DEFAULT '',
 			bundle_id TEXT DEFAULT '',
 			unique_id TEXT DEFAULT '',
+			merged_into_track_id INTEGER NOT NULL DEFAULT 0,
 			created_at DATETIME,
 			updated_at DATETIME
 		)`,
@@ -226,30 +237,34 @@ func TestRefreshDashboardStatsLightRebuildsBrokenDashboardStatTable(t *testing.T
 	now := time.Date(2026, 12, 3, 19, 30, 0, 0, time.UTC)
 	require.NoError(
 		t,
-		db.Create(&Track{
-			Artist:      "Pink Floyd",
-			Album:       "Wish You Were Here",
-			Track:       "Shine On You Crazy Diamond",
-			PlayCount:   5,
-			TrackNumber: 1,
-			DiscNumber:  1,
-			CreatedAt:   now,
-			UpdatedAt:   now,
-		}).Error,
+		db.Create(
+			&Track{
+				Artist:      "Pink Floyd",
+				Album:       "Wish You Were Here",
+				Track:       "Shine On You Crazy Diamond",
+				PlayCount:   5,
+				TrackNumber: 1,
+				DiscNumber:  1,
+				CreatedAt:   now,
+				UpdatedAt:   now,
+			},
+		).Error,
 	)
 	require.NoError(
 		t,
-		db.Create(&TrackPlayRecord{
-			Artist:      "Pink Floyd",
-			Album:       "Wish You Were Here",
-			Track:       "Shine On You Crazy Diamond",
-			PlayTime:    now,
-			Source:      "Apple Music",
-			TrackNumber: 1,
-			DiscNumber:  1,
-			CreatedAt:   now,
-			UpdatedAt:   now,
-		}).Error,
+		db.Create(
+			&TrackPlayRecord{
+				Artist:      "Pink Floyd",
+				Album:       "Wish You Were Here",
+				Track:       "Shine On You Crazy Diamond",
+				PlayTime:    now,
+				Source:      "Apple Music",
+				TrackNumber: 1,
+				DiscNumber:  1,
+				CreatedAt:   now,
+				UpdatedAt:   now,
+			},
+		).Error,
 	)
 
 	// 应自动捕获缺列异常、重建 dashboard_stat 并完成整套轻量统计刷新
@@ -318,6 +333,7 @@ func TestDashboardAllDimensionsPeriodConsistency(t *testing.T) {
 			source TEXT DEFAULT '',
 			bundle_id TEXT DEFAULT '',
 			unique_id TEXT DEFAULT '',
+			merged_into_track_id INTEGER NOT NULL DEFAULT 0,
 			created_at DATETIME,
 			updated_at DATETIME
 		)`,
@@ -485,18 +501,44 @@ func TestDashboardAllDimensionsPeriodConsistency(t *testing.T) {
 	require.NoError(t, db.Create(&album1).Error)
 	require.NoError(t, db.Create(&album2).Error)
 
-	track1 := Track{Artist: "Artist A", Album: "Self Titled", Track: "Song A1", PlayCount: 3, TrackNumber: 1, DiscNumber: 1, Genre: "Rock", CreatedAt: now, UpdatedAt: now}
-	track2 := Track{Artist: "Artist B", Album: "Self Titled", Track: "Song B1", PlayCount: 2, TrackNumber: 1, DiscNumber: 1, Genre: "Jazz", CreatedAt: now, UpdatedAt: now}
+	track1 := Track{
+		Artist: "Artist A", Album: "Self Titled", Track: "Song A1", PlayCount: 3, TrackNumber: 1, DiscNumber: 1,
+		Genre: "Rock", CreatedAt: now, UpdatedAt: now,
+	}
+	track2 := Track{
+		Artist: "Artist B", Album: "Self Titled", Track: "Song B1", PlayCount: 2, TrackNumber: 1, DiscNumber: 1,
+		Genre: "Jazz", CreatedAt: now, UpdatedAt: now,
+	}
 	require.NoError(t, db.Create(&track1).Error)
 	require.NoError(t, db.Create(&track2).Error)
 
 	// 插入分布在 2天前 / 15天前 / 60天前 / 200天前 / 400天前 的播放流水
 	records := []TrackPlayRecord{
-		{Artist: "Artist A", Album: "Self Titled", Track: "Song A1", AlbumID: album1.ID, ResolvedTrackID: track1.ID, TrackNumber: 1, DiscNumber: 1, Genre: "Rock", Source: "Apple Music", PlayTime: todayNoon.AddDate(0, 0, -2), CreatedAt: now, UpdatedAt: now},
-		{Artist: "Artist A", Album: "Self Titled", Track: "Song A1", AlbumID: album1.ID, ResolvedTrackID: track1.ID, TrackNumber: 1, DiscNumber: 1, Genre: "Rock", Source: "Apple Music", PlayTime: todayNoon.AddDate(0, 0, -15), CreatedAt: now, UpdatedAt: now},
-		{Artist: "Artist B", Album: "Self Titled", Track: "Song B1", AlbumID: album2.ID, ResolvedTrackID: track2.ID, TrackNumber: 1, DiscNumber: 1, Genre: "Jazz", Source: "Roon", PlayTime: todayNoon.AddDate(0, 0, -60), CreatedAt: now, UpdatedAt: now},
-		{Artist: "Artist B", Album: "Self Titled", Track: "Song B1", AlbumID: album2.ID, ResolvedTrackID: track2.ID, TrackNumber: 1, DiscNumber: 1, Genre: "Jazz", Source: "Audirvana", PlayTime: todayNoon.AddDate(0, 0, -200), CreatedAt: now, UpdatedAt: now},
-		{Artist: "Artist A", Album: "Self Titled", Track: "Song A1", AlbumID: album1.ID, ResolvedTrackID: track1.ID, TrackNumber: 1, DiscNumber: 1, Genre: "Rock", Source: "Apple Music", PlayTime: todayNoon.AddDate(0, 0, -400), CreatedAt: now, UpdatedAt: now},
+		{
+			Artist: "Artist A", Album: "Self Titled", Track: "Song A1", AlbumID: album1.ID, ResolvedTrackID: track1.ID,
+			TrackNumber: 1, DiscNumber: 1, Genre: "Rock", Source: "Apple Music", PlayTime: todayNoon.AddDate(0, 0, -2),
+			CreatedAt: now, UpdatedAt: now,
+		},
+		{
+			Artist: "Artist A", Album: "Self Titled", Track: "Song A1", AlbumID: album1.ID, ResolvedTrackID: track1.ID,
+			TrackNumber: 1, DiscNumber: 1, Genre: "Rock", Source: "Apple Music", PlayTime: todayNoon.AddDate(0, 0, -15),
+			CreatedAt: now, UpdatedAt: now,
+		},
+		{
+			Artist: "Artist B", Album: "Self Titled", Track: "Song B1", AlbumID: album2.ID, ResolvedTrackID: track2.ID,
+			TrackNumber: 1, DiscNumber: 1, Genre: "Jazz", Source: "Roon", PlayTime: todayNoon.AddDate(0, 0, -60),
+			CreatedAt: now, UpdatedAt: now,
+		},
+		{
+			Artist: "Artist B", Album: "Self Titled", Track: "Song B1", AlbumID: album2.ID, ResolvedTrackID: track2.ID,
+			TrackNumber: 1, DiscNumber: 1, Genre: "Jazz", Source: "Audirvana", PlayTime: todayNoon.AddDate(0, 0, -200),
+			CreatedAt: now, UpdatedAt: now,
+		},
+		{
+			Artist: "Artist A", Album: "Self Titled", Track: "Song A1", AlbumID: album1.ID, ResolvedTrackID: track1.ID,
+			TrackNumber: 1, DiscNumber: 1, Genre: "Rock", Source: "Apple Music",
+			PlayTime: todayNoon.AddDate(0, 0, -400), CreatedAt: now, UpdatedAt: now,
+		},
 	}
 	for i := range records {
 		require.NoError(t, db.Create(&records[i]).Error)
@@ -582,14 +624,16 @@ func TestBuildAlbumListeningStatsAndGetFromDB(t *testing.T) {
 		if i == 23 || i == 24 {
 			playTime = time.Date(2025, 6, 10, 8, 30, 0, 0, time.Local) // 超出近 12 个月但计入总次数与初次相遇
 		}
-		records = append(records, &TrackPlayRecord{
-			ID:       int64(100 - i),
-			Artist:   "万能青年旅店",
-			Track:    "大石碎胸口",
-			Source:   "Apple Music",
-			Duration: 420,
-			PlayTime: playTime,
-		})
+		records = append(
+			records, &TrackPlayRecord{
+				ID:       int64(100 - i),
+				Artist:   "万能青年旅店",
+				Track:    "大石碎胸口",
+				Source:   "Apple Music",
+				Duration: 420,
+				PlayTime: playTime,
+			},
+		)
 	}
 
 	stats := buildAlbumListeningStats(42, records, now)
@@ -606,12 +650,14 @@ func TestBuildAlbumListeningStatsAndGetFromDB(t *testing.T) {
 	require.Equal(t, "2026-12", stats.PeakMonth)
 	require.Equal(t, 22, stats.PeakMonthCount)
 	require.Equal(t, 1, stats.MonthlyCounts[9].Count) // 2026-10
-	require.Equal(t, 3, stats.HourlyCounts[8])           // i=7(08:00) + i=23,24(08:30)
+	require.Equal(t, 3, stats.HourlyCounts[8])        // i=7(08:00) + i=23,24(08:30)
 	require.Len(t, stats.RecentPlays, 20)
 
 	// 2. DB 查库验证
 	db := newTrackResolutionTestDB(t, "album_listening_stats_db")
-	require.NoError(t, db.Exec(`
+	require.NoError(
+		t, db.Exec(
+			`
 		CREATE TABLE IF NOT EXISTS track_play_records (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			artist TEXT,
@@ -640,16 +686,33 @@ func TestBuildAlbumListeningStatsAndGetFromDB(t *testing.T) {
 			created_at DATETIME,
 			updated_at DATETIME
 		)
-	`).Error)
-	require.NoError(t, db.Create(&TrackPlayRecord{
-		ID: 1, Artist: "A", Album: "Album1", Track: "T1", AlbumID: 7, Duration: 240, Source: "Apple Music", PlayTime: now.Add(-2 * time.Hour),
-	}).Error)
-	require.NoError(t, db.Create(&TrackPlayRecord{
-		ID: 2, Artist: "A", Album: "Album1", Track: "T2", AlbumID: 7, Duration: 180, Source: "Roon", PlayTime: now.Add(-1 * time.Hour),
-	}).Error)
-	require.NoError(t, db.Create(&TrackPlayRecord{
-		ID: 3, Artist: "B", Album: "Album2", Track: "T3", AlbumID: 8, Duration: 300, Source: "Roon", PlayTime: now,
-	}).Error)
+	`,
+		).Error,
+	)
+	require.NoError(
+		t, db.Create(
+			&TrackPlayRecord{
+				ID: 1, Artist: "A", Album: "Album1", Track: "T1", AlbumID: 7, Duration: 240, Source: "Apple Music",
+				PlayTime: now.Add(-2 * time.Hour),
+			},
+		).Error,
+	)
+	require.NoError(
+		t, db.Create(
+			&TrackPlayRecord{
+				ID: 2, Artist: "A", Album: "Album1", Track: "T2", AlbumID: 7, Duration: 180, Source: "Roon",
+				PlayTime: now.Add(-1 * time.Hour),
+			},
+		).Error,
+	)
+	require.NoError(
+		t, db.Create(
+			&TrackPlayRecord{
+				ID: 3, Artist: "B", Album: "Album2", Track: "T3", AlbumID: 8, Duration: 300, Source: "Roon",
+				PlayTime: now,
+			},
+		).Error,
+	)
 
 	dbStats, err := GetAlbumListeningStats(t.Context(), 7)
 	require.NoError(t, err)

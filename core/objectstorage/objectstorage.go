@@ -18,7 +18,7 @@ type Provider interface {
 	DeleteObject(ctx context.Context, objectKey string) error
 	DeleteObjects(ctx context.Context, objectKeys []string) error
 	GetObjectCDNURL(objectKey string) string
-	BuildOriginalObjectKey(seed string) string
+	BuildOriginalObjectKey(bucket, seed string) string
 }
 
 var (

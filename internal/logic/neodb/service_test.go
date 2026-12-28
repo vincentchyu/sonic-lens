@@ -20,6 +20,9 @@ type mockRemoteClient struct {
 	searchFn        func(ctx context.Context, params neodbsdk.SearchParams) (*neodbsdk.PagedResponse[neodbsdk.Item], error)
 	getAlbumFn      func(ctx context.Context, uuid string) (*neodbsdk.Album, error)
 	listItemPostsFn func(ctx context.Context, uuid string, params neodbsdk.ListPostsParams) (*neodbsdk.PagedResponse[neodbsdk.Post], error)
+	getMyMarkFn     func(ctx context.Context, itemUUID string) (*neodbsdk.ShelfRecord, error)
+	getMyMarksByItemsFn func(ctx context.Context, itemUUIDs []string) ([]neodbsdk.ShelfRecord, error)
+	markItemFn      func(ctx context.Context, itemUUID string, input neodbsdk.MarkInput) (*neodbsdk.ActionResult, error)
 }
 
 func (m *mockRemoteClient) Search(ctx context.Context, params neodbsdk.SearchParams) (*neodbsdk.PagedResponse[neodbsdk.Item], error) {
@@ -32,6 +35,27 @@ func (m *mockRemoteClient) GetAlbum(ctx context.Context, uuid string) (*neodbsdk
 
 func (m *mockRemoteClient) ListItemPosts(ctx context.Context, uuid string, params neodbsdk.ListPostsParams) (*neodbsdk.PagedResponse[neodbsdk.Post], error) {
 	return m.listItemPostsFn(ctx, uuid, params)
+}
+
+func (m *mockRemoteClient) GetMyMark(ctx context.Context, itemUUID string) (*neodbsdk.ShelfRecord, error) {
+	if m.getMyMarkFn == nil {
+		return nil, neodbsdk.ErrTokenRequired
+	}
+	return m.getMyMarkFn(ctx, itemUUID)
+}
+
+func (m *mockRemoteClient) GetMyMarksByItems(ctx context.Context, itemUUIDs []string) ([]neodbsdk.ShelfRecord, error) {
+	if m.getMyMarksByItemsFn == nil {
+		return nil, neodbsdk.ErrTokenRequired
+	}
+	return m.getMyMarksByItemsFn(ctx, itemUUIDs)
+}
+
+func (m *mockRemoteClient) MarkItem(ctx context.Context, itemUUID string, input neodbsdk.MarkInput) (*neodbsdk.ActionResult, error) {
+	if m.markItemFn == nil {
+		return nil, neodbsdk.ErrTokenRequired
+	}
+	return m.markItemFn(ctx, itemUUID, input)
 }
 
 func setupNeoDBServiceTestDB(t *testing.T) {
@@ -81,8 +105,14 @@ func setupNeoDBServiceTestDB(t *testing.T) {
 			track_list TEXT,
 			raw_json TEXT,
 			fetched_at DATETIME,
+			listened_marked_at DATETIME,
 			created_at DATETIME,
 			updated_at DATETIME
+		)`,
+		`CREATE TABLE track_play_records (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			album_id INTEGER NOT NULL,
+			play_time DATETIME
 		)`,
 		`CREATE TABLE library_change_log (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -158,8 +188,75 @@ func TestSearchCandidatesDisambiguation(t *testing.T) {
 	require.Greater(t, candidates[0].Score, candidates[1].Score)
 }
 
+func TestSearchCandidatesPinsMarkedListened(t *testing.T) {
+	setupNeoDBServiceTestDB(t)
+
+	// 高分候选（未标记）与低分候选（用户已标记「已完成」）；期望后者被置顶，前者按评分顺序随后。
+	remote := &mockRemoteClient{
+		searchFn: func(ctx context.Context, params neodbsdk.SearchParams) (*neodbsdk.PagedResponse[neodbsdk.Item], error) {
+			return &neodbsdk.PagedResponse[neodbsdk.Item]{
+				Data: []neodbsdk.Item{
+					{UUID: "high-unmarked", Title: "OK Computer", DisplayTitle: "OK Computer", RatingCount: 511,
+						Credits: []neodbsdk.Credit{{Role: "artist", Name: "Radiohead"}}},
+					{UUID: "low-marked", Title: "OK Computer (Deluxe)", DisplayTitle: "OK Computer (Deluxe)", RatingCount: 1,
+						Credits: []neodbsdk.Credit{{Role: "artist", Name: "Radiohead"}}},
+				},
+			}, nil
+		},
+		getMyMarksByItemsFn: func(ctx context.Context, itemUUIDs []string) ([]neodbsdk.ShelfRecord, error) {
+			// 仅低分候选被用户标记为已完成。
+			return []neodbsdk.ShelfRecord{
+				{
+					ShelfType:   string(neodbsdk.ShelfComplete),
+					CreatedTime: time.Date(2024, 3, 1, 10, 0, 0, 0, time.UTC),
+					Item:        neodbsdk.Item{UUID: "low-marked"},
+				},
+			}, nil
+		},
+	}
+
+	svc := NewServiceWithClient(remote, nil)
+	candidates, err := svc.SearchCandidates(t.Context(), 101, "")
+	require.NoError(t, err)
+	require.Len(t, candidates, 2)
+	// 已标记候选置顶。
+	require.Equal(t, "low-marked", candidates[0].UUID)
+	require.True(t, candidates[0].MarkedListened)
+	require.Equal(t, string(neodbsdk.ShelfComplete), candidates[0].MyMarkShelfType)
+	require.NotNil(t, candidates[0].MyMarkedAt)
+	// 未标记候选随后，且不标记为已听。
+	require.Equal(t, "high-unmarked", candidates[1].UUID)
+	require.False(t, candidates[1].MarkedListened)
+	require.Empty(t, candidates[1].MyMarkShelfType)
+}
+
+func TestSearchCandidatesDegradesWithoutToken(t *testing.T) {
+	setupNeoDBServiceTestDB(t)
+
+	remote := &mockRemoteClient{
+		searchFn: func(ctx context.Context, params neodbsdk.SearchParams) (*neodbsdk.PagedResponse[neodbsdk.Item], error) {
+			return &neodbsdk.PagedResponse[neodbsdk.Item]{
+				Data: []neodbsdk.Item{
+					{UUID: "only-uuid", Title: "OK Computer", DisplayTitle: "OK Computer", RatingCount: 511,
+						Credits: []neodbsdk.Credit{{Role: "artist", Name: "Radiohead"}}},
+				},
+			}, nil
+		},
+		// 未设置 getMyMarksByItemsFn：模拟未配置 Token，应静默降级。
+	}
+
+	svc := NewServiceWithClient(remote, nil)
+	candidates, err := svc.SearchCandidates(t.Context(), 101, "")
+	require.NoError(t, err)
+	require.Len(t, candidates, 1)
+	require.Equal(t, "only-uuid", candidates[0].UUID)
+	require.False(t, candidates[0].MarkedListened, "未配置 Token 时应静默降级，不误标已听")
+}
+
 func TestBindRefreshUnbindAndBuildContextPreview(t *testing.T) {
 	setupNeoDBServiceTestDB(t)
+	// 本用例走非锁定专辑路径；锁定拦截由 TestLockedAlbumFreezesNeoDBMetaOps 单独覆盖。
+	require.NoError(t, model.GetDB().Exec("UPDATE album SET sync_status = 3 WHERE id = 101").Error)
 
 	rating := 9.3
 	star10 := 10
@@ -590,4 +687,126 @@ func TestOKComputerObjectTagPostsDecodeAndRedisCache(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, items2, 2)
 	require.Equal(t, 1, requestCount)
+}
+
+func TestMarkAlbumListenedUsesAveragePlayTime(t *testing.T) {
+	setupNeoDBServiceTestDB(t)
+	base := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	require.NoError(t, model.GetDB().Exec("INSERT INTO track_play_records (album_id, play_time) VALUES (?, ?), (?, ?), (?, ?)",
+		101, base, 101, base.Add(48*time.Hour), 202, base.Add(365*24*time.Hour)).Error)
+	require.NoError(t, model.UpsertAlbumNeoDB(t.Context(), &model.AlbumNeoDB{
+		AlbumID: 101, NeoDBUUID: "album-101", Confirmed: false, Title: "测试专辑",
+	}))
+
+	var gotUUID string
+	var gotInput neodbsdk.MarkInput
+	myMarkCalls := 0
+	remote := &mockRemoteClient{
+		getMyMarkFn: func(context.Context, string) (*neodbsdk.ShelfRecord, error) {
+			myMarkCalls++
+			return &neodbsdk.ShelfRecord{ShelfType: string(neodbsdk.ShelfProgress)}, nil
+		},
+		markItemFn: func(_ context.Context, uuid string, input neodbsdk.MarkInput) (*neodbsdk.ActionResult, error) {
+			gotUUID, gotInput = uuid, input
+			return &neodbsdk.ActionResult{Message: "ok"}, nil
+		},
+	}
+	svc := NewServiceWithClient(remote, nil)
+	preview, err := svc.PreviewMarkAlbumListened(t.Context(), 101)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), preview.PlayRecordCount)
+	require.Equal(t, base.Add(24*time.Hour), preview.AveragePlayTime)
+	require.Equal(t, string(neodbsdk.ShelfProgress), preview.ExistingShelfType)
+
+	marked, err := svc.MarkAlbumListened(t.Context(), 101)
+	require.NoError(t, err)
+	require.Equal(t, "album-101", gotUUID)
+	require.Equal(t, neodbsdk.ShelfComplete, gotInput.ShelfType)
+	require.Equal(t, 0, gotInput.Visibility)
+	require.False(t, gotInput.PostToFediverse)
+	require.NotNil(t, gotInput.CreatedTime)
+	require.Equal(t, base.Add(24*time.Hour).UTC().Format(time.RFC3339), *gotInput.CreatedTime)
+	require.Equal(t, string(neodbsdk.ShelfComplete), marked.ExistingShelfType)
+	require.True(t, marked.AlreadyMarked)
+	require.NotNil(t, marked.ListenedMarkedAt)
+	require.Equal(t, preview.AveragePlayTime, *marked.ListenedMarkedAt)
+	record, err := model.GetAlbumNeoDBByAlbumID(t.Context(), 101)
+	require.NoError(t, err)
+	require.Equal(t, marked.ListenedMarkedAt, record.ListenedMarkedAt)
+
+	_, err = svc.PreviewMarkAlbumListened(t.Context(), 101)
+	require.NoError(t, err)
+	require.Equal(t, 2, myMarkCalls, "本地已听标志存在时不应再次查询 NeoDB")
+}
+
+func TestPreviewMarkAlbumListenedWithoutRecords(t *testing.T) {
+	setupNeoDBServiceTestDB(t)
+	require.NoError(t, model.UpsertAlbumNeoDB(t.Context(), &model.AlbumNeoDB{
+		AlbumID: 101, NeoDBUUID: "album-101", Confirmed: true,
+	}))
+	svc := NewServiceWithClient(&mockRemoteClient{
+		getMyMarkFn: func(context.Context, string) (*neodbsdk.ShelfRecord, error) {
+			return nil, &neodbsdk.APIError{StatusCode: http.StatusNotFound}
+		},
+	}, nil)
+	_, err := svc.PreviewMarkAlbumListened(t.Context(), 101)
+	require.ErrorIs(t, err, ErrAlbumHasNoPlayRecords)
+}
+
+func TestPreviewMarkAlbumListenedPersistsRemoteCompleteWithoutPlayRecords(t *testing.T) {
+	setupNeoDBServiceTestDB(t)
+	require.NoError(t, model.UpsertAlbumNeoDB(t.Context(), &model.AlbumNeoDB{
+		AlbumID: 101, NeoDBUUID: "album-101", Confirmed: true,
+	}))
+	remoteMarkedAt := time.Date(2022, 8, 9, 10, 11, 12, 0, time.FixedZone("NeoDB", 8*60*60))
+	svc := NewServiceWithClient(&mockRemoteClient{
+		getMyMarkFn: func(context.Context, string) (*neodbsdk.ShelfRecord, error) {
+			return &neodbsdk.ShelfRecord{
+				ShelfType:   string(neodbsdk.ShelfComplete),
+				CreatedTime: remoteMarkedAt,
+			}, nil
+		},
+	}, nil)
+
+	preview, err := svc.PreviewMarkAlbumListened(t.Context(), 101)
+	require.NoError(t, err)
+	require.True(t, preview.AlreadyMarked)
+	require.Equal(t, string(neodbsdk.ShelfComplete), preview.ExistingShelfType)
+	require.NotNil(t, preview.ListenedMarkedAt)
+	require.Equal(t, remoteMarkedAt.UTC(), *preview.ListenedMarkedAt)
+	record, err := model.GetAlbumNeoDBByAlbumID(t.Context(), 101)
+	require.NoError(t, err)
+	require.Equal(t, preview.ListenedMarkedAt, record.ListenedMarkedAt)
+}
+
+func TestLockedAlbumFreezesNeoDBMetaOps(t *testing.T) {
+	setupNeoDBServiceTestDB(t)
+	// 将专辑置为已锁定 (sync_status=4) 并预置一条绑定，验证元数据维护全部被冻结。
+	require.NoError(t, model.GetDB().Exec("UPDATE album SET sync_status = 4 WHERE id = 101").Error)
+	require.NoError(t, model.UpsertAlbumNeoDB(t.Context(), &model.AlbumNeoDB{
+		AlbumID: 101, NeoDBUUID: "album-101", Confirmed: true, Title: "锁定专辑",
+	}))
+	base := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	require.NoError(t, model.GetDB().Exec("INSERT INTO track_play_records (album_id, play_time) VALUES (?, ?)", 101, base).Error)
+
+	svc := NewServiceWithClient(&mockRemoteClient{
+		getMyMarkFn: func(context.Context, string) (*neodbsdk.ShelfRecord, error) {
+			// 远端尚无个人标记（404）：走本地流水推算完成时间的路径。
+			return nil, &neodbsdk.APIError{StatusCode: http.StatusNotFound}
+		},
+		markItemFn: func(_ context.Context, _ string, _ neodbsdk.MarkInput) (*neodbsdk.ActionResult, error) {
+			return &neodbsdk.ActionResult{Message: "ok"}, nil
+		},
+	}, nil)
+
+	_, err := svc.BindAlbum(t.Context(), 101, "album-locked-target", true)
+	require.ErrorIs(t, err, ErrAlbumLocked, "锁定专辑禁止绑定 NeoDB 条目")
+	_, err = svc.RefreshAlbum(t.Context(), 101)
+	require.ErrorIs(t, err, ErrAlbumLocked, "锁定专辑禁止刷新 NeoDB 快照")
+	require.ErrorIs(t, svc.UnbindAlbum(t.Context(), 101), ErrAlbumLocked, "锁定专辑禁止解绑")
+
+	// 「标记已听」属于播放事实记录，锁定态仍应放行。
+	marked, err := svc.MarkAlbumListened(t.Context(), 101)
+	require.NoError(t, err, "标记已听不受锁定限制")
+	require.NotNil(t, marked.ListenedMarkedAt)
 }

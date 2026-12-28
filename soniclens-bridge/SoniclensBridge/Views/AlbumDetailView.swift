@@ -82,10 +82,16 @@ struct ClickableArtistAlbumLine: View {
         if let trimmedAlbum {
             if let validAlbumID {
                 HStack(spacing: 4) {
-                    Text("\(artist) ·")
+                    ArtistNavigationTrigger(artistName: artist) {
+                        Text(artist)
+                            .font(font)
+                            .foregroundStyle(artistColor)
+                            .lineLimit(1)
+                            .contentShape(Rectangle())
+                    }
+                    Text("·")
                         .font(font)
                         .foregroundStyle(artistColor)
-                        .lineLimit(1)
 
                     AlbumNavigationTrigger(albumID: validAlbumID, onOpenAlbum: onOpenAlbum) {
                         HStack(spacing: 3) {
@@ -103,18 +109,30 @@ struct ClickableArtistAlbumLine: View {
                 }
                 .frame(maxWidth: centered ? .infinity : nil, alignment: centered ? .center : .leading)
             } else {
-                Text("\(artist) · \(trimmedAlbum)")
+                HStack(spacing: 4) {
+                    ArtistNavigationTrigger(artistName: artist) {
+                        Text(artist)
+                            .font(font)
+                            .foregroundStyle(artistColor)
+                            .lineLimit(1)
+                            .contentShape(Rectangle())
+                    }
+                    Text("· \(trimmedAlbum)")
+                        .font(font)
+                        .foregroundStyle(artistColor)
+                        .lineLimit(lineLimit)
+                }
+                .frame(maxWidth: centered ? .infinity : nil, alignment: centered ? .center : .leading)
+            }
+        } else {
+            ArtistNavigationTrigger(artistName: artist) {
+                Text(artist)
                     .font(font)
                     .foregroundStyle(artistColor)
                     .lineLimit(lineLimit)
                     .multilineTextAlignment(centered ? .center : .leading)
+                    .contentShape(Rectangle())
             }
-        } else {
-            Text(artist)
-                .font(font)
-                .foregroundStyle(artistColor)
-                .lineLimit(lineLimit)
-                .multilineTextAlignment(centered ? .center : .leading)
         }
     }
 }
@@ -1806,9 +1824,12 @@ struct AlbumHeroSection: View {
                 .font(SonicTypography.editorialTitle(compact: layout == .phone))
                 .foregroundStyle(SonicTheme.textPrimary)
 
-            Text(detail.artist)
-                .font(SonicTypography.heroSubtitle(compact: layout == .phone))
-                .foregroundStyle(SonicTheme.textSecondary)
+            ArtistNavigationTrigger(artistName: detail.artist) {
+                Text(detail.artist)
+                    .font(SonicTypography.heroSubtitle(compact: layout == .phone))
+                    .foregroundStyle(SonicTheme.textSecondary)
+                    .contentShape(Rectangle())
+            }
         }
         .textSelection(.enabled)
     }
@@ -1837,7 +1858,7 @@ struct AlbumHeroSection: View {
     private var metaFlow: some View {
         let isCompact = layout == .phone
         let hasReleaseDate = (detail.releaseDate?.isEmpty == false)
-        let hasBadges = favoriteTrackCount > 0 || (neodbInfo?.formattedRating != nil) || isLoadingNeoDB || showNeoDBUnmatchedHint
+        let hasBadges = favoriteTrackCount > 0 || (neodbInfo?.formattedRating != nil) || (neodbInfo?.formattedListenedMarked != nil) || isLoadingNeoDB || showNeoDBUnmatchedHint
 
         VStack(alignment: .leading, spacing: 10) {
             if hasReleaseDate || !factFragments.isEmpty {
@@ -1873,6 +1894,10 @@ struct AlbumHeroSection: View {
                         AlbumNeoDBLoadingChip(text: neodbInfo != nil ? "拉取评论中" : "加载中")
                     } else if showNeoDBUnmatchedHint {
                         AlbumNeoDBUnmatchedChip(onTap: onOpenNeoDBManage)
+                    }
+                    // 本地确认已听的闭环回显：评分胶囊之外补一枚绿色「✓ 已听 日期」标记胶囊
+                    if let listenedMarked = neodbInfo?.formattedListenedMarked {
+                        AlbumNeoDBListenedChip(text: listenedMarked)
                     }
                     if favoriteTrackCount > 0 {
                         AlbumMetaChip(title: "收藏", value: "\(favoriteTrackCount) 首")
@@ -2590,6 +2615,27 @@ struct AlbumNeoDBUnmatchedChip: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(UIAccessibilityID.albumNeoDBUnmatchedChip)
+    }
+}
+
+/// NeoDB 已听标记回显胶囊：与 admin 列表绿色 ✓ 已听徽标同语义，形成标记闭环展示。
+struct AlbumNeoDBListenedChip: View {
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.caption2)
+                .foregroundStyle(Color.green)
+            Text(text)
+                .font(SonicTypography.metaValue())
+                .foregroundStyle(SonicTheme.textPrimary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(Color.green.opacity(0.14), in: RoundedRectangle(cornerRadius: 8))
+        .accessibilityIdentifier(UIAccessibilityID.albumNeoDBListenedChip)
     }
 }
 

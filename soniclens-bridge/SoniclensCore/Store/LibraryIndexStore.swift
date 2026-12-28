@@ -358,16 +358,56 @@ actor LibraryIndexStore {
         return try fetchAlbums(sql: sql, binds: ["%\(trimmed)%"], limit: limit, offset: offset)
     }
 
+    func albumExists(id: Int64) throws -> Bool {
+        try openIfNeeded()
+        let sql = "SELECT 1 FROM album_index WHERE id = ? LIMIT 1;"
+        guard let statement = try prepare(sql) else {
+            throw StoreError.prepareStatement(sql)
+        }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_int64(statement, 1, id)
+        return sqlite3_step(statement) == SQLITE_ROW
+    }
+
     func findTrack(artist: String, album: String, track: String, trackNumber: Int? = nil, discNumber: Int? = nil) throws -> Track? {
         try openIfNeeded()
+        if let exact = try queryTrack(
+            artist: artist,
+            album: album,
+            track: track,
+            trackNumber: trackNumber,
+            discNumber: discNumber,
+            caseInsensitive: false
+        ) {
+            return exact
+        }
+        return try queryTrack(
+            artist: artist,
+            album: album,
+            track: track,
+            trackNumber: trackNumber,
+            discNumber: discNumber,
+            caseInsensitive: true
+        )
+    }
+
+    private func queryTrack(
+        artist: String,
+        album: String,
+        track: String,
+        trackNumber: Int?,
+        discNumber: Int?,
+        caseInsensitive: Bool
+    ) throws -> Track? {
         let hasPosition = trackNumber != nil || discNumber != nil
+        let collation = caseInsensitive ? " COLLATE NOCASE" : ""
         let sql: String
         if hasPosition {
             sql = """
             SELECT id, artist, album, track, play_count, track_number, disc_number, duration,
                    is_apple_music_fav, is_last_fm_fav, has_insight, created_at, updated_at
             FROM track_index
-            WHERE artist = ? AND album = ? AND track = ?
+            WHERE artist = ?\(collation) AND album = ?\(collation) AND track = ?\(collation)
               AND track_number = COALESCE(?, track_number)
               AND disc_number = COALESCE(?, disc_number)
             LIMIT 1;
@@ -377,7 +417,7 @@ actor LibraryIndexStore {
             SELECT id, artist, album, track, play_count, track_number, disc_number, duration,
                    is_apple_music_fav, is_last_fm_fav, has_insight, created_at, updated_at
             FROM track_index
-            WHERE artist = ? AND album = ? AND track = ?
+            WHERE artist = ?\(collation) AND album = ?\(collation) AND track = ?\(collation)
             LIMIT 1;
             """
         }

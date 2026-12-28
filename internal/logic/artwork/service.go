@@ -11,6 +11,7 @@ import (
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
+	"github.com/vincentchyu/sonic-lens/common"
 	artworkcore "github.com/vincentchyu/sonic-lens/core/artwork"
 	"github.com/vincentchyu/sonic-lens/core/log"
 	"github.com/vincentchyu/sonic-lens/core/objectstorage"
@@ -468,7 +469,7 @@ func resolveByArtworkKey(
 func resolveBySeed(
 	ctx context.Context, obj objectstorage.Provider, seed string,
 ) (ResolveArtworkResult, bool, error) {
-	objectKey := obj.BuildOriginalObjectKey(seed)
+	objectKey := obj.BuildOriginalObjectKey(common.ObjectBucketAlbum, seed)
 	if objectKey == "" {
 		return ResolveArtworkResult{}, false, nil
 	}

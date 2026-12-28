@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/vincentchyu/sonic-lens/common"
+	"github.com/vincentchyu/sonic-lens/core/objectstorage"
 	"github.com/vincentchyu/sonic-lens/internal/cache"
 	"github.com/vincentchyu/sonic-lens/internal/logic/track"
 	"github.com/vincentchyu/sonic-lens/internal/model"
@@ -44,12 +45,34 @@ func normalizeTextFields(fields map[string]any, keys []string, skipNormalize boo
 
 // ListAlbums 分页多维查询专辑列表。
 func (s *Service) ListAlbums(ctx context.Context, filter model.AdminAlbumFilter) ([]*model.Album, int64, error) {
-	return model.AdminListAlbums(ctx, filter)
+	albums, total, err := model.AdminListAlbums(ctx, filter)
+	if err != nil {
+		return nil, 0, err
+	}
+	NormalizeAlbumPublicCoverArtURLs(albums...)
+	return albums, total, nil
 }
 
 // GetAlbum 读取单张专辑详情。
 func (s *Service) GetAlbum(ctx context.Context, id int64) (*model.Album, error) {
-	return model.GetAlbum(ctx, id)
+	album, err := model.GetAlbum(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	NormalizeAlbumPublicCoverArtURLs(album)
+	return album, nil
+}
+
+// NormalizeAlbumPublicCoverArtURLs 统一通过对象存储公开 URL 规则规范化专辑封面地址。
+// 相对路径会按当前对象存储配置拼接公开 origin；历史回环地址仅在配置了非回环 origin 时替换，
+// 避免剥离端口导致本地开发或独立 MinIO 场景裂图。
+func NormalizeAlbumPublicCoverArtURLs(albums ...*model.Album) {
+	for _, album := range albums {
+		if album == nil {
+			continue
+		}
+		album.CoverArtURL = objectstorage.BuildPublicURL(album.CoverArtURL)
+	}
 }
 
 // CreateAlbum 新建专辑并自动规整文本字段。
@@ -248,6 +271,15 @@ func (s *Service) UpdateTrackAlbum(ctx context.Context, id int64, fields map[str
 	return updated, nil
 }
 
+// SaveTrackAlbumOrder 在专辑尚未进入精选维护时保存曲目顺序。
+func (s *Service) SaveTrackAlbumOrder(ctx context.Context, albumID int64, orders []model.AdminTrackAlbumOrder) error {
+	if err := model.AdminSaveTrackAlbumOrder(ctx, albumID, orders); err != nil {
+		return err
+	}
+	s.invalidateCache(ctx, "api:/api/albums*", "api:/api/track*")
+	return nil
+}
+
 // DeleteTrackAlbum 解除曲目专辑关联。
 func (s *Service) DeleteTrackAlbum(ctx context.Context, id int64) error {
 	if err := model.AdminDeleteTrackAlbumByID(ctx, id); err != nil {
@@ -284,8 +316,40 @@ func (s *Service) CreateArtistProfile(ctx context.Context, p *model.ArtistProfil
 	return p, nil
 }
 
+// GetArtistProfileDetail 查询艺术家全量详情及其所有关联表数据，并规范化头像与专辑封面 URL。
+func (s *Service) GetArtistProfileDetail(ctx context.Context, id int64) (*model.AdminArtistProfileDetail, error) {
+	detail, err := model.AdminGetArtistProfileDetail(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if detail.Profile != nil {
+		detail.Profile.AvatarURL = objectstorage.BuildPublicURL(detail.Profile.AvatarURL)
+	}
+	NormalizeAlbumPublicCoverArtURLs(detail.Albums...)
+	return detail, nil
+}
+
+// FindArtistProfileByName 按艺术家名称或已确认别名定位艺术家档案。
+func (s *Service) FindArtistProfileByName(ctx context.Context, name string) (*model.ArtistProfile, error) {
+	profile, err := model.AdminFindArtistProfileByName(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	profile.AvatarURL = objectstorage.BuildPublicURL(profile.AvatarURL)
+	return profile, nil
+}
+
+// InvalidateArtistAvatarCaches 在艺术家头像变更后失效热门艺术家与仪表盘相关缓存。
+func (s *Service) InvalidateArtistAvatarCaches(ctx context.Context) {
+	s.invalidateCache(
+		ctx,
+		"api:/api/artist-profiles*",
+		"api:/api/dashboard/top-artists*",
+	)
+}
+
 var allowedArtistProfileUpdateFields = []string{
-	"artist_name", "normalized_artist_key", "artist_mbid", "avatar_url", "avatar_mime", "avatar_object_key",
+	"artist_name", "normalized_artist_key", "artist_mbid", "avatar_url", "avatar_mime", "avatar_object_key", "avatar_source_meta",
 }
 
 // UpdateArtistProfile 更新艺术家资料。

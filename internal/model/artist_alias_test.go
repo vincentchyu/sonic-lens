@@ -39,7 +39,8 @@ func setupArtistAliasTestDB(t *testing.T) (*gorm.DB, func()) {
 			album_subtitle TEXT DEFAULT '',
 			track TEXT NOT NULL,
 			track_number INTEGER DEFAULT 0,
-			disc_number INTEGER DEFAULT 1
+			disc_number INTEGER DEFAULT 1,
+			merged_into_track_id INTEGER NOT NULL DEFAULT 0
 		);
 		CREATE TABLE track_album (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,

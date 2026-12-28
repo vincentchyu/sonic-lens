@@ -246,6 +246,15 @@ func AdminUpdateAlbumNeoDB(ctx context.Context, id int64, fields map[string]any)
 		if err := tx.First(&updated, id).Error; err != nil {
 			return err
 		}
+		// 专辑处于已锁定状态 (sync_status=4) 时冻结 NeoDB 本地字段维护，与专辑主表更新口径一致。
+		var album Album
+		err := tx.Select("sync_status").First(&album, updated.AlbumID).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		if err == nil && album.SyncStatus == 4 {
+			return errors.New("专辑已锁定 (sync_status=4)，请先解锁后再修改 NeoDB 本地字段")
+		}
 		if err := tx.Model(&updated).Updates(fields).Error; err != nil {
 			return err
 		}
