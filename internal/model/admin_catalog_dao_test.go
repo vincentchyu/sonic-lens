@@ -45,17 +45,33 @@ func TestAdminUpdateAlbumFields_SyncsLinkedTrackAlbumAndSubtitle(t *testing.T) {
 	}
 	require.NoError(t, db.Create(&track1).Error)
 	require.NoError(t, db.Create(&track2).Error)
-	require.NoError(t, db.Create(&TrackAlbum{AlbumID: album.ID, TrackID: track1.ID, DiscNumber: 1, TrackNumber: 13, Track: track1.Track}).Error)
-	require.NoError(t, db.Create(&TrackAlbum{AlbumID: album.ID, TrackID: track2.ID, DiscNumber: 1, TrackNumber: 2, Track: track2.Track}).Error)
+	require.NoError(
+		t, db.Create(
+			&TrackAlbum{
+				AlbumID: album.ID, TrackID: track1.ID, DiscNumber: 1, TrackNumber: 13, Track: track1.Track,
+			},
+		).Error,
+	)
+	require.NoError(
+		t, db.Create(
+			&TrackAlbum{
+				AlbumID: album.ID, TrackID: track2.ID, DiscNumber: 1, TrackNumber: 2, Track: track2.Track,
+			},
+		).Error,
+	)
 
 	// 1. 修改 album.name 和 album.name_subtitle，关联曲目应同步更新并写入 library_change_log
 	var beforeLogCount int64
-	require.NoError(t, db.Model(&LibraryChangeLog{}).Where("entity_type = ?", LibraryEntityTrack).Count(&beforeLogCount).Error)
+	require.NoError(
+		t, db.Model(&LibraryChangeLog{}).Where("entity_type = ?", LibraryEntityTrack).Count(&beforeLogCount).Error,
+	)
 
-	updated, err := AdminUpdateAlbumFields(ctx, album.ID, map[string]any{
-		"name":          "'Til We Meet Again",
-		"name_subtitle": "",
-	})
+	updated, err := AdminUpdateAlbumFields(
+		ctx, album.ID, map[string]any{
+			"name":          "'Til We Meet Again",
+			"name_subtitle": "",
+		},
+	)
 	require.NoError(t, err)
 	assert.Equal(t, "'Til We Meet Again", updated.Name)
 	assert.Equal(t, "", updated.NameSubtitle)
@@ -69,17 +85,23 @@ func TestAdminUpdateAlbumFields_SyncsLinkedTrackAlbumAndSubtitle(t *testing.T) {
 	assert.Equal(t, "", got2.AlbumSubtitle)
 
 	var afterLogCount int64
-	require.NoError(t, db.Model(&LibraryChangeLog{}).Where("entity_type = ?", LibraryEntityTrack).Count(&afterLogCount).Error)
+	require.NoError(
+		t, db.Model(&LibraryChangeLog{}).Where("entity_type = ?", LibraryEntityTrack).Count(&afterLogCount).Error,
+	)
 	assert.Equal(t, beforeLogCount+2, afterLogCount)
 
 	// 2. 仅修改 genre，不改 name/name_subtitle 时，不应触发关联曲目更新
-	_, err = AdminUpdateAlbumFields(ctx, album.ID, map[string]any{
-		"genre": "Vocal Jazz",
-	})
+	_, err = AdminUpdateAlbumFields(
+		ctx, album.ID, map[string]any{
+			"genre": "Vocal Jazz",
+		},
+	)
 	require.NoError(t, err)
 
 	var afterGenreLogCount int64
-	require.NoError(t, db.Model(&LibraryChangeLog{}).Where("entity_type = ?", LibraryEntityTrack).Count(&afterGenreLogCount).Error)
+	require.NoError(
+		t, db.Model(&LibraryChangeLog{}).Where("entity_type = ?", LibraryEntityTrack).Count(&afterGenreLogCount).Error,
+	)
 	assert.Equal(t, afterLogCount, afterGenreLogCount)
 
 	// 3. 构造六元组唯一键冲突曲目：冲突曲目跳过保留原值，其他无冲突曲目正常同步
@@ -94,16 +116,18 @@ func TestAdminUpdateAlbumFields_SyncsLinkedTrackAlbumAndSubtitle(t *testing.T) {
 	}
 	require.NoError(t, db.Create(&conflictExisting).Error)
 
-	updated, err = AdminUpdateAlbumFields(ctx, album.ID, map[string]any{
-		"name": "Target Album",
-	})
+	updated, err = AdminUpdateAlbumFields(
+		ctx, album.ID, map[string]any{
+			"name": "Target Album",
+		},
+	)
 	require.NoError(t, err)
 	assert.Equal(t, "Target Album", updated.Name)
 
 	require.NoError(t, db.First(&got1, track1.ID).Error)
 	require.NoError(t, db.First(&got2, track2.ID).Error)
-	assert.Equal(t, "Target Album", got1.Album)         // 无冲突，正常同步
-	assert.Equal(t, "'Til We Meet Again", got2.Album)  // 有唯一键冲突，安全跳过保留原值
+	assert.Equal(t, "Target Album", got1.Album)       // 无冲突，正常同步
+	assert.Equal(t, "'Til We Meet Again", got2.Album) // 有唯一键冲突，安全跳过保留原值
 }
 
 func TestGetAdminOverviewAlertsTx_SidebarMetrics(t *testing.T) {
@@ -114,7 +138,9 @@ func TestGetAdminOverviewAlertsTx_SidebarMetrics(t *testing.T) {
 	db := GetDB().WithContext(ctx)
 
 	// 补齐测试中用到的附加表（SQLite 内存库）
-	require.NoError(t, db.Exec(`
+	require.NoError(
+		t, db.Exec(
+			`
 		CREATE TABLE IF NOT EXISTS artist_profile (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			artist_key TEXT NOT NULL UNIQUE,
@@ -140,7 +166,9 @@ func TestGetAdminOverviewAlertsTx_SidebarMetrics(t *testing.T) {
 			id TEXT PRIMARY KEY,
 			status TEXT NOT NULL
 		);
-	`).Error)
+	`,
+		).Error,
+	)
 
 	// 1. 专辑：2 张非锁定（sync_status=0, 3）+ 1 张已锁定（sync_status=4）
 	require.NoError(t, db.Create(&Album{Name: "A1", Artist: "Ar1", SyncStatus: 0}).Error)
@@ -153,52 +181,79 @@ func TestGetAdminOverviewAlertsTx_SidebarMetrics(t *testing.T) {
 	orphanTrack := Track{Artist: "Ar1", Album: "Orphan", Track: "T2", DiscNumber: 1, TrackNumber: 2}
 	require.NoError(t, db.Create(&linkedTrack).Error)
 	require.NoError(t, db.Create(&orphanTrack).Error)
-	require.NoError(t, db.Create(&TrackAlbum{AlbumID: a2.ID, TrackID: linkedTrack.ID, DiscNumber: 1, TrackNumber: 1, Track: "T1"}).Error)
+	require.NoError(
+		t, db.Create(
+			&TrackAlbum{
+				AlbumID: a2.ID, TrackID: linkedTrack.ID, DiscNumber: 1, TrackNumber: 1, Track: "T1",
+			},
+		).Error,
+	)
 
 	// 3. 未归因流派（内存全局状态，测试结束复位）
 	prevUnmatched := GetUnmatchedGenres()
-	setUnmatchedGenres([]UnmatchedGenreItem{
-		{RawGenre: "Indie Dream", PlayCount: 3},
-		{RawGenre: "CityPop Test", PlayCount: 1},
-	})
+	setUnmatchedGenres(
+		[]UnmatchedGenreItem{
+			{RawGenre: "Indie Dream", PlayCount: 3},
+			{RawGenre: "CityPop Test", PlayCount: 1},
+		},
+	)
 	defer setUnmatchedGenres(prevUnmatched)
 
 	// 4. 艺术家资料：2 条
-	require.NoError(t, db.Exec(`INSERT INTO artist_profile (artist_key, artist_name) VALUES ('ar1', 'Ar1'), ('ar2', 'Ar2')`).Error)
+	require.NoError(
+		t, db.Exec(`INSERT INTO artist_profile (artist_key, artist_name) VALUES ('ar1', 'Ar1'), ('ar2', 'Ar2')`).Error,
+	)
 
 	// 5. 播放流水：2 条未入库（library_applied=0）+ 1 条已入库（library_applied=1）
-	require.NoError(t, db.Exec(`
+	require.NoError(
+		t, db.Exec(
+			`
 		INSERT INTO track_play_records (artist, track, album, library_applied, album_id, resolved_track_id) VALUES
 		('Ar1', 'T1', 'A1', 0, 0, 0),
 		('Ar1', 'T2', 'A2', 0, 1, 1),
 		('Ar1', 'T3', 'A3', 1, 1, 1)
-	`).Error)
+	`,
+		).Error,
+	)
 
 	// 6. 上报外发队列：1 条 pending + 1 条 dead + 1 条 done（未完成=2）
-	require.NoError(t, db.Exec(`
+	require.NoError(
+		t, db.Exec(
+			`
 		INSERT INTO scrobble_outbox (provider, op_type, ref_id, payload_json, status) VALUES
 		('lastfm', 'scrobble', 1, '{}', ?),
 		('listenbrainz', 'scrobble', 2, '{}', ?),
 		('lastfm', 'scrobble', 3, '{}', ?)
-	`, ScrobbleOutboxStatusPending, ScrobbleOutboxStatusDead, ScrobbleOutboxStatusDone).Error)
+	`, ScrobbleOutboxStatusPending, ScrobbleOutboxStatusDead, ScrobbleOutboxStatusDone,
+		).Error,
+	)
 
 	// 7. 待归因专辑工单：2 条维护中（open, staged 且 resolved_album_id=0）+ 1 条 failed + 1 条已关联完成
-	require.NoError(t, db.Exec(`
+	require.NoError(
+		t, db.Exec(
+			`
 		INSERT INTO pending_album_work_item (artist, album, normalized_identity_key, status, resolved_album_id) VALUES
 		('Ar1', 'P1', 'k1', ?, 0),
 		('Ar1', 'P2', 'k2', ?, 0),
 		('Ar1', 'P3', 'k3', ?, 0),
 		('Ar1', 'P4', 'k4', ?, 10),
 		('Ar1', 'P5', 'k5', ?, 0)
-	`, PendingAlbumWorkItemStatusOpen, PendingAlbumWorkItemStatusStaged, PendingAlbumWorkItemStatusFailed, PendingAlbumWorkItemStatusOpen, PendingAlbumWorkItemStatusCompleted).Error)
+	`, PendingAlbumWorkItemStatusOpen, PendingAlbumWorkItemStatusStaged, PendingAlbumWorkItemStatusFailed,
+			PendingAlbumWorkItemStatusOpen, PendingAlbumWorkItemStatusCompleted,
+		).Error,
+	)
 
 	// 8. 歌词：2 条无 track_id + 1 条已绑定 track_id
-	require.NoError(t, db.Exec(`
+	require.NoError(
+		t, db.Exec(
+			`
 		INSERT INTO track_lyrics (track_id, artist, album, track) VALUES
 		(0, 'Ar1', 'A1', 'L1'),
 		(NULL, 'Ar1', 'A1', 'L2'),
 		(10, 'Ar1', 'A1', 'L3')
-	`).Error)
+	`,
+		).Error,
+	)
 
 	alerts, err := GetAdminOverviewAlertsTx(db)
 	require.NoError(t, err)
@@ -222,17 +277,88 @@ func TestGetUniqueAlbumIDByTrackIDTx(t *testing.T) {
 	db := GetDB().WithContext(ctx)
 
 	// 1. 仅关联 1 张专辑：返回该 album_id
-	require.NoError(t, db.Create(&TrackAlbum{AlbumID: 4650, TrackID: 3019, DiscNumber: 1, TrackNumber: 11, Track: "未定名"}).Error)
+	require.NoError(
+		t, db.Create(&TrackAlbum{AlbumID: 4650, TrackID: 3019, DiscNumber: 1, TrackNumber: 11, Track: "未定名"}).Error,
+	)
 	assert.Equal(t, int64(4650), getUniqueAlbumIDByTrackIDTx(db, 3019))
 
 	// 2. 关联多张专辑（如精选集）：返回 0 避免误归因
-	require.NoError(t, db.Create(&TrackAlbum{AlbumID: 5001, TrackID: 3020, DiscNumber: 1, TrackNumber: 1, Track: "多专曲目"}).Error)
-	require.NoError(t, db.Create(&TrackAlbum{AlbumID: 5002, TrackID: 3020, DiscNumber: 1, TrackNumber: 2, Track: "多专曲目"}).Error)
+	require.NoError(
+		t, db.Create(&TrackAlbum{AlbumID: 5001, TrackID: 3020, DiscNumber: 1, TrackNumber: 1, Track: "多专曲目"}).Error,
+	)
+	require.NoError(
+		t, db.Create(&TrackAlbum{AlbumID: 5002, TrackID: 3020, DiscNumber: 1, TrackNumber: 2, Track: "多专曲目"}).Error,
+	)
 	assert.Equal(t, int64(0), getUniqueAlbumIDByTrackIDTx(db, 3020))
 
 	// 3. 未关联任何专辑 / 无效 ID：返回 0
 	assert.Equal(t, int64(0), getUniqueAlbumIDByTrackIDTx(db, 9999))
 	assert.Equal(t, int64(0), getUniqueAlbumIDByTrackIDTx(db, 0))
+}
+
+func TestAdminListTrackAlbumGroups(t *testing.T) {
+	cleanup := setupAdminTestSchema(t)
+	defer cleanup()
+
+	ctx := t.Context()
+	db := GetDB().WithContext(ctx)
+
+	album := Album{Name: "Linked Album", Artist: "ArLinked", SyncStatus: 3}
+	require.NoError(t, db.Create(&album).Error)
+
+	linked := Track{Artist: "ArLinked", Album: "Linked Album", Track: "L1", DiscNumber: 1, TrackNumber: 1, PlayCount: 5}
+	require.NoError(t, db.Create(&linked).Error)
+	require.NoError(
+		t, db.Create(
+			&TrackAlbum{
+				AlbumID: album.ID, TrackID: linked.ID, DiscNumber: 1, TrackNumber: 1, Track: linked.Track,
+			},
+		).Error,
+	)
+
+	// 孤儿专辑 A：2 首曲目、总播放 7、1 首收藏
+	require.NoError(
+		t, db.Create(
+			&Track{
+				Artist: "Artist A", Album: "Album A", Track: "A1", DiscNumber: 1, TrackNumber: 1, PlayCount: 3,
+				IsAppleMusicFav: true,
+			},
+		).Error,
+	)
+	require.NoError(
+		t, db.Create(
+			&Track{
+				Artist: "Artist A", Album: "Album A", Track: "A2", DiscNumber: 1, TrackNumber: 2, PlayCount: 4,
+			},
+		).Error,
+	)
+	// 孤儿专辑 B：1 首曲目、总播放 10、0 首收藏
+	require.NoError(
+		t, db.Create(
+			&Track{
+				Artist: "Artist B", Album: "Album B", Track: "B1", DiscNumber: 1, TrackNumber: 1, PlayCount: 10,
+			},
+		).Error,
+	)
+
+	groups, total, err := AdminListTrackAlbumGroups(ctx, AdminTrackFilter{OrphanOnly: true, Limit: 20})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), total)
+	require.Len(t, groups, 2)
+	assert.Equal(t, "Album A", groups[0].Album)
+	assert.Equal(t, int64(2), groups[0].TrackCount)
+	assert.Equal(t, int64(7), groups[0].PlayCount)
+	assert.Equal(t, int64(1), groups[0].FavCount)
+	assert.Equal(t, "Album B", groups[1].Album)
+
+	// 按总播放降序：Album B 应排在 Album A 前面
+	byPlays, _, err := AdminListTrackAlbumGroups(
+		ctx, AdminTrackFilter{OrphanOnly: true, SortBy: "play_count", SortOrder: "desc", Limit: 20},
+	)
+	require.NoError(t, err)
+	require.Len(t, byPlays, 2)
+	assert.Equal(t, "Album B", byPlays[0].Album)
+	assert.Equal(t, "Album A", byPlays[1].Album)
 }
 
 func TestApplyTrackPlayRecordToResolvedTrackTx_NoDoubleCountTrack(t *testing.T) {
@@ -254,13 +380,23 @@ func TestApplyTrackPlayRecordToResolvedTrackTx_NoDoubleCountTrack(t *testing.T) 
 		PlayCount:   1, // 播放发生时已计过 1 次
 	}
 	require.NoError(t, db.Create(&track).Error)
-	require.NoError(t, db.Create(&TrackAlbum{AlbumID: album.ID, TrackID: track.ID, DiscNumber: 1, TrackNumber: 6, Track: track.Track}).Error)
+	require.NoError(
+		t, db.Create(
+			&TrackAlbum{
+				AlbumID: album.ID, TrackID: track.ID, DiscNumber: 1, TrackNumber: 6, Track: track.Track,
+			},
+		).Error,
+	)
 
 	// 场景：流水已归因到 track.ID，但未入库（album_id = 0, library_applied = 0）
-	require.NoError(t, db.Exec(`
+	require.NoError(
+		t, db.Exec(
+			`
 		INSERT INTO track_play_records (artist, track, album, disc_number, track_number, album_id, resolved_track_id, resolution_status, library_applied)
 		VALUES (?, ?, ?, 1, 6, 0, ?, 'resolved', 0)
-	`, track.Artist, track.Track, track.Album, track.ID).Error)
+	`, track.Artist, track.Track, track.Album, track.ID,
+		).Error,
+	)
 	var recID int64
 	require.NoError(t, db.Raw(`SELECT id FROM track_play_records LIMIT 1`).Scan(&recID).Error)
 
@@ -302,7 +438,9 @@ func TestMapUnmatchedGenre_PersistsAliasAndCleansHistory(t *testing.T) {
 
 	ctx := context.Background()
 	db := GetDB().WithContext(ctx)
-	require.NoError(t, db.Exec(`
+	require.NoError(
+		t, db.Exec(
+			`
 		CREATE TABLE IF NOT EXISTS genre (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			name TEXT NOT NULL UNIQUE,
@@ -312,12 +450,17 @@ func TestMapUnmatchedGenre_PersistsAliasAndCleansHistory(t *testing.T) {
 			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 		);
-	`).Error)
+	`,
+		).Error,
+	)
 
 	require.NoError(t, db.Create(&Genre{Name: "Lounge", NameZh: "弛放", PlayCount: 3}).Error)
 	require.NoError(t, db.Create(&Album{Name: "Sofa Beats", Artist: "Tester", Genre: "沙发"}).Error)
 	require.NoError(t, db.Create(&Track{Artist: "Tester", Album: "Sofa Beats", Track: "T1", Genre: "沙发"}).Error)
-	require.NoError(t, db.Exec(`INSERT INTO track_play_records (artist, track, album, genre) VALUES ('Tester', 'T1', 'Sofa Beats', '沙发')`).Error)
+	require.NoError(
+		t,
+		db.Exec(`INSERT INTO track_play_records (artist, track, album, genre) VALUES ('Tester', 'T1', 'Sofa Beats', '沙发')`).Error,
+	)
 
 	report, err := MapUnmatchedGenre(ctx, "沙发", "Lounge", "")
 	require.NoError(t, err)
@@ -338,7 +481,9 @@ func TestMergeGenres_DryRunAndExtraSync(t *testing.T) {
 
 	ctx := context.Background()
 	db := GetDB().WithContext(ctx)
-	require.NoError(t, db.Exec(`
+	require.NoError(
+		t, db.Exec(
+			`
 		CREATE TABLE IF NOT EXISTS genre (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			name TEXT NOT NULL UNIQUE,
@@ -348,7 +493,9 @@ func TestMergeGenres_DryRunAndExtraSync(t *testing.T) {
 			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 		);
-	`).Error)
+	`,
+		).Error,
+	)
 
 	src := Genre{Name: "氛围音乐", NameZh: "", PlayCount: 5}
 	dst := Genre{Name: "Ambient", NameZh: "氛围", PlayCount: 10}

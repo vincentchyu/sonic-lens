@@ -39,6 +39,9 @@ const (
 	ArtistAliasSourceLibraryHint = "library_hint"
 )
 
+// ErrArtistAliasCycle 表示待写入或启用的别名规则会与现有已确认规则形成反向或循环映射。
+var ErrArtistAliasCycle = errors.New("检测到反向或循环艺术家别名规则")
+
 // ArtistAlias 维护艺术家别名到权威规范名的持久化映射规则，
 // 解决 Apple Music 等播放器按地区强行翻译繁体名或罗马字的问题。
 type ArtistAlias struct {
@@ -190,36 +193,161 @@ func CountPendingArtistAliases(ctx context.Context) (int64, error) {
 	return cnt, err
 }
 
+// detectArtistAliasCycleTx 沿着已确认别名映射链检查写入 aliasKey -> canonicalName 是否会成环。
+// 若检测到环路，返回直接构成环路的已确认规则。
+func detectArtistAliasCycleTx(tx *gorm.DB, aliasKey, canonicalName string, excludeID int64) (*ArtistAlias, error) {
+	if aliasKey == "" {
+		return nil, nil
+	}
+	nextKey := NormalizeArtistAliasKey(canonicalName)
+	if nextKey == "" || nextKey == aliasKey {
+		return nil, nil
+	}
+	visited := map[string]struct{}{aliasKey: {}}
+	const maxHops = 16
+	for range maxHops {
+		if _, seen := visited[nextKey]; seen {
+			return nil, nil
+		}
+		visited[nextKey] = struct{}{}
+
+		query := tx.Model(&ArtistAlias{}).
+			Where("normalized_alias_key = ? AND status = ?", nextKey, ArtistAliasStatusConfirmed)
+		if excludeID > 0 {
+			query = query.Where("id <> ?", excludeID)
+		}
+		var hop ArtistAlias
+		err := query.First(&hop).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		hopTargetKey := NormalizeArtistAliasKey(hop.CanonicalName)
+		if hopTargetKey == aliasKey {
+			return &hop, nil
+		}
+		if hopTargetKey == "" || hopTargetKey == nextKey {
+			return nil, nil
+		}
+		nextKey = hopTargetKey
+	}
+	return nil, nil
+}
+
+// ReconcileReverseAndChainedAliases 在纠偏确定 target 为权威规范名后，
+// 自动将反向规则 target -> source 置为 ignored，并将其他指向 source 的规则改指 target。
+func ReconcileReverseAndChainedAliases(ctx context.Context, sourceArtist, targetArtist string) (int64, int64, error) {
+	source := strings.TrimSpace(sourceArtist)
+	target := strings.TrimSpace(targetArtist)
+	sourceKey := NormalizeArtistAliasKey(source)
+	targetKey := NormalizeArtistAliasKey(target)
+	if sourceKey == "" || targetKey == "" || sourceKey == targetKey {
+		return 0, 0, nil
+	}
+	var ignoredCount, redirectedCount int64
+	err := InTx(
+		ctx, func(tx *gorm.DB) error {
+			now := tx.NowFunc()
+			var reverseRows []ArtistAlias
+			if err := tx.Model(&ArtistAlias{}).
+				Where("normalized_alias_key = ? AND status = ?", targetKey, ArtistAliasStatusConfirmed).
+				Find(&reverseRows).Error; err != nil {
+				return fmt.Errorf("查询反向别名规则失败: %w", err)
+			}
+			for _, row := range reverseRows {
+				if NormalizeArtistAliasKey(row.CanonicalName) != sourceKey {
+					continue
+				}
+				if err := tx.Model(&ArtistAlias{}).
+					Where("id = ?", row.ID).
+					Updates(
+						map[string]any{
+							"status":     ArtistAliasStatusIgnored,
+							"updated_at": now,
+						},
+					).Error; err != nil {
+					return fmt.Errorf("禁用反向别名规则 #%d 失败: %w", row.ID, err)
+				}
+				ignoredCount++
+			}
+
+			var chainedRows []ArtistAlias
+			if err := tx.Model(&ArtistAlias{}).
+				Where(
+					"canonical_name = ? AND normalized_alias_key <> ? AND normalized_alias_key <> ?", source, sourceKey,
+					targetKey,
+				).
+				Find(&chainedRows).Error; err != nil {
+				return fmt.Errorf("查询链式别名规则失败: %w", err)
+			}
+			for _, row := range chainedRows {
+				if err := tx.Model(&ArtistAlias{}).
+					Where("id = ?", row.ID).
+					Updates(
+						map[string]any{
+							"canonical_name": target,
+							"updated_at":     now,
+						},
+					).Error; err != nil {
+					return fmt.Errorf("重定向链式别名规则 #%d 失败: %w", row.ID, err)
+				}
+				redirectedCount++
+			}
+			return nil
+		},
+	)
+	return ignoredCount, redirectedCount, err
+}
+
 // UpsertArtistAlias 按 normalized_alias_key 幂等新增或覆盖别名规则。
 func UpsertArtistAlias(ctx context.Context, alias *ArtistAlias) (*ArtistAlias, error) {
 	if err := normalizeArtistAliasRecord(alias); err != nil {
 		return nil, err
 	}
-	now := GetDB().WithContext(ctx).NowFunc()
+	db := GetDB().WithContext(ctx)
+	if alias.Status == ArtistAliasStatusConfirmed {
+		conflict, err := detectArtistAliasCycleTx(db, alias.NormalizedAliasKey, alias.CanonicalName, 0)
+		if err != nil {
+			return nil, fmt.Errorf("检测别名环路失败: %w", err)
+		}
+		if conflict != nil {
+			return nil, fmt.Errorf(
+				"%w：已存在 %q → %q (#%d)，请先修改或忽略反向规则",
+				ErrArtistAliasCycle, conflict.AliasName, conflict.CanonicalName, conflict.ID,
+			)
+		}
+	}
+	now := db.NowFunc()
 	alias.UpdatedAt = now
 	if alias.CreatedAt.IsZero() {
 		alias.CreatedAt = now
 	}
 
-	err := GetDB().WithContext(ctx).Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "normalized_alias_key"}},
-		DoUpdates: clause.Assignments(map[string]any{
-			"alias_name":     alias.AliasName,
-			"canonical_name": alias.CanonicalName,
-			"scope":          alias.Scope,
-			"artist_mbid":    alias.ArtistMBID,
-			"source":         alias.Source,
-			"status":         alias.Status,
-			"sample_album":   alias.SampleAlbum,
-			"updated_at":     now,
-		}),
-	}).Create(alias).Error
+	err := db.Clauses(
+		clause.OnConflict{
+			Columns: []clause.Column{{Name: "normalized_alias_key"}},
+			DoUpdates: clause.Assignments(
+				map[string]any{
+					"alias_name":     alias.AliasName,
+					"canonical_name": alias.CanonicalName,
+					"scope":          alias.Scope,
+					"artist_mbid":    alias.ArtistMBID,
+					"source":         alias.Source,
+					"status":         alias.Status,
+					"sample_album":   alias.SampleAlbum,
+					"updated_at":     now,
+				},
+			),
+		},
+	).Create(alias).Error
 	if err != nil {
 		return nil, err
 	}
 
 	var stored ArtistAlias
-	if err := GetDB().WithContext(ctx).
+	if err := db.
 		Where("normalized_alias_key = ?", alias.NormalizedAliasKey).
 		First(&stored).Error; err != nil {
 		return nil, err
@@ -256,10 +384,12 @@ func SeedArtistAliasesIfAbsent(ctx context.Context, seeds []ArtistAlias) error {
 	if len(valid) == 0 {
 		return nil
 	}
-	return db.WithContext(ctx).Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "normalized_alias_key"}},
-		DoNothing: true,
-	}).Create(&valid).Error
+	return db.WithContext(ctx).Clauses(
+		clause.OnConflict{
+			Columns:   []clause.Column{{Name: "normalized_alias_key"}},
+			DoNothing: true,
+		},
+	).Create(&valid).Error
 }
 
 // UpsertPendingArtistAliasHint 由曲库反查触发，写入或更新待确认别名候选；
@@ -284,11 +414,13 @@ func UpsertPendingArtistAliasHint(ctx context.Context, aliasName, canonicalName,
 		}
 		return db.WithContext(ctx).Model(&ArtistAlias{}).
 			Where("id = ?", existing.ID).
-			Updates(map[string]any{
-				"canonical_name": strings.TrimSpace(canonicalName),
-				"sample_album":   strings.TrimSpace(sampleAlbum),
-				"updated_at":     db.NowFunc(),
-			}).Error
+			Updates(
+				map[string]any{
+					"canonical_name": strings.TrimSpace(canonicalName),
+					"sample_album":   strings.TrimSpace(sampleAlbum),
+					"updated_at":     db.NowFunc(),
+				},
+			).Error
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
@@ -303,10 +435,12 @@ func UpsertPendingArtistAliasHint(ctx context.Context, aliasName, canonicalName,
 		Status:             ArtistAliasStatusPending,
 		SampleAlbum:        strings.TrimSpace(sampleAlbum),
 	}
-	return db.WithContext(ctx).Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "normalized_alias_key"}},
-		DoNothing: true,
-	}).Create(hint).Error
+	return db.WithContext(ctx).Clauses(
+		clause.OnConflict{
+			Columns:   []clause.Column{{Name: "normalized_alias_key"}},
+			DoNothing: true,
+		},
+	).Create(hint).Error
 }
 
 // UpdateArtistAlias 按白名单字段更新别名规则并同步归一化键。
@@ -355,9 +489,38 @@ func UpdateArtistAlias(ctx context.Context, id int64, fields map[string]any) (*A
 	if len(updates) == 0 {
 		return nil, errors.New("未提供任何可更新的别名字段")
 	}
-	updates["updated_at"] = GetDB().WithContext(ctx).NowFunc()
+	db := GetDB().WithContext(ctx)
+	var current ArtistAlias
+	if err := db.Where("id = ?", id).First(&current).Error; err != nil {
+		return nil, err
+	}
+	finalStatus := current.Status
+	if s, ok := updates["status"].(string); ok {
+		finalStatus = s
+	}
+	finalAliasKey := current.NormalizedAliasKey
+	if s, ok := updates["normalized_alias_key"].(string); ok {
+		finalAliasKey = s
+	}
+	finalCanonical := current.CanonicalName
+	if s, ok := updates["canonical_name"].(string); ok {
+		finalCanonical = s
+	}
+	if finalStatus == ArtistAliasStatusConfirmed {
+		conflict, err := detectArtistAliasCycleTx(db, finalAliasKey, finalCanonical, id)
+		if err != nil {
+			return nil, fmt.Errorf("检测别名环路失败: %w", err)
+		}
+		if conflict != nil {
+			return nil, fmt.Errorf(
+				"%w：已存在 %q → %q (#%d)，请先修改或忽略反向规则",
+				ErrArtistAliasCycle, conflict.AliasName, conflict.CanonicalName, conflict.ID,
+			)
+		}
+	}
+	updates["updated_at"] = db.NowFunc()
 
-	res := GetDB().WithContext(ctx).Model(&ArtistAlias{}).Where("id = ?", id).Updates(updates)
+	res := db.Model(&ArtistAlias{}).Where("id = ?", id).Updates(updates)
 	if res.Error != nil {
 		return nil, fmt.Errorf("更新艺术家别名失败: %w", res.Error)
 	}

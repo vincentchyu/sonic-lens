@@ -3,12 +3,14 @@ import {navigate} from '../core/router.js';
 import {resolveNextAlbumId} from '../core/album_nav.js';
 import {artistLinkHTML} from '../core/artist_nav.js';
 import {albumSyncStatusMeta, esc, fmtTime, mediaURL, releaseTypeMeta} from '../core/format.js';
+import {downloadInsightMarkdown} from '../core/insight_editorial.js';
+import {openNeoDBReviewDrawer} from '../components/neodb_review_drawer.js';
 import {openEditDrawer} from '../components/edit_drawer.js';
 import {openMBReleaseVisualDrawer} from '../components/mb_release_drawer.js';
 import {mountMBPreviewEditor} from '../components/mb_preview_editor.js';
 import {mountMBCandidatePicker} from '../components/mb_candidate_picker.js';
 import {openInsightLauncher} from '../components/insight_launcher.js';
-import {openInsightViewer} from '../components/insight_viewer.js';
+import {openInsightViewer, renderInsightVersionHeader} from '../components/insight_viewer.js';
 import {openMergeModal} from '../components/merge_modal.js';
 import {confirmAction} from '../components/confirm_modal.js';
 import {openUnlinkModal} from '../components/unlink_modal.js';
@@ -71,6 +73,7 @@ export async function renderAlbumDetail(root, ctx) {
         selectedMB: null,
         preview: null,
         tabPickers: [],
+        pickerState: {},
     };
 
     const cleanupTabPickers = () => {
@@ -246,7 +249,118 @@ export async function renderAlbumDetail(root, ctx) {
                     </div>`}
                 </form>
             </section>
+            <section class="panel" id="adAliasSection" style="margin-top:16px;">
+                <div class="panel-header" style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+                    <div>
+                        <h3 class="panel-title">专辑别名（本地化译名映射）</h3>
+                        <div class="form-hint">用于弹性消化 Apple Music 等播放器按地区翻译的专辑标题，命中后自动归并到当前专辑 #${a.id}。</div>
+                    </div>
+                </div>
+                <form id="adAddAliasForm" style="display:flex;gap:8px;align-items:center;margin:12px 0;">
+                    <input class="input" name="alias_title" placeholder="输入原始译名，如：他的歷史:昨日、今日、明日 第一輯 (套裝)" style="flex:1;" />
+                    <button type="submit" class="btn btn-primary btn-sm">添加别名并生效</button>
+                </form>
+                <div id="adAliasList"><div class="loading-state">加载中...</div></div>
+            </section>
         `;
+        const renderAliases = async () => {
+            const listEl = body.querySelector('#adAliasList');
+            if (!listEl) return;
+            try {
+                const res = await api.get(`/api/admin/albums/${albumId}/aliases`);
+                const items = res.items || [];
+                if (!items.length) {
+                    listEl.innerHTML = '<div class="empty-state" style="padding:12px 0;">暂无专辑别名规则</div>';
+                    return;
+                }
+                listEl.innerHTML = `
+                    <div class="table-wrap">
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>别名标题</th>
+                                    <th>归一化键</th>
+                                    <th>来源</th>
+                                    <th>状态</th>
+                                    <th>操作</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${items.map((it) => {
+                    const confirmed = it.status === 'confirmed';
+                    return `
+                                    <tr data-alias-id="${it.id}">
+                                        <td>${esc(it.alias_title)}</td>
+                                        <td class="cell-mono">${esc(it.normalized_alias_title)}</td>
+                                        <td><span class="chip">${esc(it.source || 'manual')}</span></td>
+                                        <td><span class="chip ${confirmed ? 'ok' : 'muted'}">${confirmed ? '生效中' : esc(it.status)}</span></td>
+                                        <td>
+                                            <div class="cell-actions">
+                                                <button class="btn btn-sm" data-act="toggle-alias" data-next="${confirmed ? 'ignored' : 'confirmed'}">
+                                                    ${confirmed ? '停用' : '启用'}
+                                                </button>
+                                                <button class="btn btn-sm btn-danger" data-act="delete-alias">删除</button>
+                                            </div>
+                                        </td>
+                                    </tr>`;
+                }).join('')}
+                            </tbody>
+                        </table>
+                    </div>
+                `;
+                listEl.querySelectorAll('button[data-act="toggle-alias"]').forEach((btn) => {
+                    btn.onclick = async () => {
+                        const row = btn.closest('tr[data-alias-id]');
+                        const id = Number(row?.dataset.aliasId);
+                        const next = btn.dataset.next;
+                        if (!id) return;
+                        await withButtonBusy(btn, '处理中...', async () => {
+                            await api.put(`/api/admin/album-aliases/${id}/status`, {status: next});
+                            showToast(next === 'confirmed' ? '别名已启用并刷新缓存' : '别名已停用并刷新缓存', 'ok');
+                            await renderAliases();
+                        });
+                    };
+                });
+                listEl.querySelectorAll('button[data-act="delete-alias"]').forEach((btn) => {
+                    btn.onclick = async () => {
+                        const row = btn.closest('tr[data-alias-id]');
+                        const id = Number(row?.dataset.aliasId);
+                        if (!id) return;
+                        const ok = await confirmAction({
+                            title: '删除专辑别名',
+                            message: `确定删除该别名规则 #${id}？删除后立即刷新缓存。`,
+                            confirmText: '删除',
+                            danger: true,
+                        });
+                        if (!ok) return;
+                        await withButtonBusy(btn, '删除中...', async () => {
+                            await api.del(`/api/admin/album-aliases/${id}`);
+                            showToast('专辑别名已删除并刷新缓存', 'ok');
+                            await renderAliases();
+                        });
+                    };
+                });
+            } catch (err) {
+                listEl.innerHTML = `<div class="empty-state" style="padding:12px 0;">加载别名失败：${esc(err?.message || err)}</div>`;
+            }
+        };
+        body.querySelector('#adAddAliasForm').onsubmit = async (e) => {
+            e.preventDefault();
+            const input = e.currentTarget.elements.namedItem('alias_title');
+            const aliasTitle = (input?.value || '').trim();
+            if (!aliasTitle) {
+                showToast('请输入别名标题', 'warn');
+                return;
+            }
+            const btn = e.currentTarget.querySelector('button[type="submit"]');
+            await withButtonBusy(btn, '保存中...', async () => {
+                await api.post(`/api/admin/albums/${albumId}/aliases`, {alias_title: aliasTitle, status: 'confirmed'});
+                if (input) input.value = '';
+                showToast('专辑别名已添加并即时生效', 'ok');
+                await renderAliases();
+            });
+        };
+        void renderAliases();
         const artistPicker = mountArtistPicker(body.querySelector('#adArtistSlot'), {
             name: 'artist', value: a.artist || '', readOnly: isLocked,
         });
@@ -309,10 +423,14 @@ export async function renderAlbumDetail(root, ctx) {
                                     ${discs[dn].map((r) => {
                                         const redundantTitle = r.track || '';
                                         const hasDiff = redundantTitle && r.track_title && redundantTitle !== r.track_title;
+            const insightCount = Number(r.insight_count || 0);
+            const insightDot = r.has_insight
+                ? `<span class="insight-dot" title="已有 ${insightCount || 1} 个可用音眸版本" aria-label="已有音眸"></span>`
+                : '';
                                         return `
                                         <tr data-link-id="${r.id}" data-track-id="${r.track_id}" ${canReorder && !isLocked ? 'draggable="true" style="cursor:grab;"' : ''}>
                                             <td class="cell-mono"><span>${r.track_number || 0}</span>${canReorder && !isLocked ? ' <span class="form-hint" aria-hidden="true" title="拖动调整顺序">↕</span>' : ''}</td>
-                                            <td><a class="entity-link" href="#/tracks/${r.track_id}">${esc(r.track_title || r.track)}</a> <a class="fk-link" href="#/tracks/${r.track_id}">#${r.track_id}</a></td>
+                                            <td><a class="entity-link" href="#/tracks/${r.track_id}">${esc(r.track_title || r.track)}</a>${insightDot} <a class="fk-link" href="#/tracks/${r.track_id}">#${r.track_id}</a></td>
                                             <td>${redundantTitle ? `${esc(redundantTitle)}${hasDiff ? ' <span class="chip warn" title="与主表曲名不一致">差异</span>' : ''}` : '<span class="form-hint">-</span>'}</td>
                                             <td>${esc(r.track_artist || '-')}</td>
                                             <td class="cell-mono">${esc(r.mb_recording_id || '-')}</td>
@@ -595,6 +713,7 @@ export async function renderAlbumDetail(root, ctx) {
             readOnly: isLocked,
             showLinkButton: true,
             showManualLink: false,
+            persistedState: state.pickerState,
             onManualPreview: async (mbid, btn) => {
                 await withButtonBusy(btn, '预审中...', async () => {
                     await loadAndMountPreview(0, mbid, false);
@@ -623,9 +742,18 @@ export async function renderAlbumDetail(root, ctx) {
                     openMBReleaseVisualDrawer(target, {
                         isBound: boundMBIDSet.has(row.mbid),
                         readOnly: isLocked,
-                        onFetchDetail: async (cur) => api.post('/api/admin/release-mbs/lookup', {
+                        onLoadCached: async (cur) => {
+                            const cached = await api.post('/api/admin/release-mbs/lookup', {
+                                release_mb_id: Number(cur?.id || row.id || 0),
+                                mbid: cur?.mbid || row.mbid,
+                                cache_only: true,
+                            });
+                            return (cached && cached.json_data) ? cached : null;
+                        },
+                        onFetchDetail: async (cur, forceRefresh = false) => api.post('/api/admin/release-mbs/lookup', {
                             release_mb_id: Number(cur?.id || row.id || 0),
                             mbid: cur?.mbid || row.mbid,
+                            force_refresh: forceRefresh,
                         }),
                         onLink: async (cur) => {
                             const targetID = Number(cur?.id || row.id || 0);
@@ -652,6 +780,37 @@ export async function renderAlbumDetail(root, ctx) {
         const res = await api.get(`/api/albums/${albumId}/neodb`);
         const bound = res.bound && res.data;
         const isLocked = Number(state.album?.sync_status) === 4;
+        const hasReview = Boolean(bound && (res.data.review_synced_at || res.data.review_title || res.data.review_url));
+        const hasListened = Boolean(bound && res.data.listened_marked_at);
+        const neodbTabBtn = root.querySelector('.tab-btn[data-tab="neodb"]');
+        if (neodbTabBtn) {
+            const existingDot = neodbTabBtn.querySelector('.tab-dot');
+            if (hasReview && !existingDot) {
+                const dot = document.createElement('span');
+                dot.className = 'tab-dot';
+                dot.title = res.data.review_title ? `已发布长评：${res.data.review_title}` : '已发布个人长评';
+                neodbTabBtn.appendChild(dot);
+            } else if (!hasReview && existingDot) {
+                existingDot.remove();
+            }
+        }
+        const listenedDate = hasListened ? fmtTime(res.data.listened_marked_at).split(' ')[0] : '';
+        const reviewDate = res.data?.review_synced_at ? fmtTime(res.data.review_synced_at).split(' ')[0] : '';
+        const myRecordHTML = (hasListened || hasReview) ? `
+            <div class="form-field full">
+                <label>我的 NeoDB 记录</label>
+                <div class="neodb-my-record">
+                    <div class="neodb-my-record-lines">
+                        ${hasListened ? `<div class="neodb-my-record-item is-listened"><span class="neodb-status-icon">✓</span><span>已听</span><span class="neodb-my-record-meta">${esc(listenedDate)}</span></div>` : ''}
+                        ${hasReview ? `<div class="neodb-my-record-item is-reviewed"><span class="neodb-status-icon">✦</span><span>已评</span><span class="neodb-my-record-title" title="${esc(res.data.review_title || '')}">${esc(res.data.review_title ? `「${res.data.review_title}」` : '已存在个人长评')}</span>${reviewDate ? `<span class="neodb-my-record-meta">· ${esc(reviewDate)}</span>` : ''}</div>` : ''}
+                    </div>
+                    ${hasReview ? `<div class="cell-actions">
+                        <button type="button" class="btn btn-sm" id="ndOpenReviewBtn">离线阅读 / 编辑</button>
+                        ${res.data.review_url ? `<a class="btn btn-sm" href="${esc(res.data.review_url)}" target="_blank" rel="noopener">↗ 查看长评</a>` : ''}
+                    </div>` : ''}
+                </div>
+            </div>
+        ` : '';
         // 锁定态仅冻结 NeoDB 元数据维护（绑定/刷新/解绑/编辑本地字段）；「标记已听」属于播放事实记录，保持可用。
         // 锁定提示由页面顶部的统一 alert-banner 承载，本标签不再重复渲染横幅。
         const metaDis = isLocked ? 'disabled title="专辑已锁定，请先点击右上角「解锁维护」"' : '';
@@ -660,17 +819,19 @@ export async function renderAlbumDetail(root, ctx) {
                 <section class="panel">
                     <div class="panel-header">
                         <h3 class="panel-title">当前已绑定 NeoDB 资料</h3>
-                        ${bound ? `<div class="cell-actions">${res.data.neodb_url ? `<a class="btn btn-sm" href="${esc(res.data.neodb_url)}" target="_blank" rel="noopener">↗ NeoDB 原页</a>` : ''}${res.data.listened_marked_at ? `<span class="btn btn-sm" title="已标记已听：${esc(fmtTime(res.data.listened_marked_at).split(' ')[0])}" style="color:var(--ok);cursor:default;">✓ 已标记已听</span>` : '<button class="btn btn-sm" id="ndMarkListenedBtn">按播放记录标记已听</button>'}<button class="btn btn-sm" id="ndRefreshBtn" ${metaDis}>刷新快照</button><button class="btn btn-sm btn-danger" id="ndUnbindBtn" ${metaDis}>解绑</button></div>` : ''}
+                        ${bound ? `<div class="cell-actions">${res.data.neodb_url ? `<a class="btn btn-sm" href="${esc(res.data.neodb_url)}" target="_blank" rel="noopener">↗ NeoDB 原页</a>` : ''}${!hasListened ? '<button class="btn btn-sm" id="ndMarkListenedBtn">按播放记录标记已听</button>' : ''}<button class="btn btn-sm" id="ndRefreshBtn" ${metaDis}>刷新快照</button><button class="btn btn-sm btn-danger" id="ndUnbindBtn" ${metaDis}>解绑</button></div>` : ''}
                     </div>
                     ${bound ? `
                         <div class="form-grid" id="ndBoundInfo">
                             <div class="form-field full"><label>标题</label><div><strong>${esc(res.data.title)}</strong> · <span class="code-inline">${esc(res.data.neodb_uuid)}</span></div></div>
                             <div class="form-field"><label>厂牌</label><div>${esc(res.data.company || '-')}</div></div>
                             <div class="form-field"><label>评分</label><div style="display:flex;align-items:center;gap:8px;">${res.data.rating ? `<span class="rating-highlight" title="NeoDB 社区评分">★ ${esc(res.data.rating)}</span>${res.data.rating_count ? `<span style="font-size:11.5px;color:var(--text-muted);">${esc(res.data.rating_count)} 人评分</span>` : ''}` : '-'}</div></div>
+                            ${myRecordHTML}
                             <div class="form-field full"><label>简介</label><div style="font-size:12.5px;color:var(--text-muted);line-height:1.55;">${esc(res.data.description || '暂无简介')}</div></div>
-                            <div class="form-field full" style="flex-direction:row;gap:8px;">
+                            <div class="form-field full" style="flex-direction:row;gap:8px;flex-wrap:wrap;">
                                 <button class="btn btn-sm" id="ndEditBtn" ${metaDis}>编辑本地字段</button>
                                 <button class="btn btn-sm" id="ndCtxBtn">查看社区评价上下文</button>
+                                ${(!state.album.cover_art_url && !state.album.cover_art_object_key && res.data.cover_image_url) ? `<button class="btn btn-sm btn-primary" id="ndBackfillCoverBtn" ${metaDis}>用 NeoDB 封面补全</button>` : ''}
                             </div>
                             ${res.data.external_resources && res.data.external_resources.length ? `
                             <div class="form-field full">
@@ -698,6 +859,14 @@ export async function renderAlbumDetail(root, ctx) {
         `;
 
         if (bound) {
+            const openReviewBtn = body.querySelector('#ndOpenReviewBtn');
+            if (openReviewBtn) openReviewBtn.onclick = () => {
+                openNeoDBReviewDrawer({
+                    albumId,
+                    targetType: 'album',
+                    onPublished: () => renderNeoDBTab(body),
+                });
+            };
             const markListenedBtn = body.querySelector('#ndMarkListenedBtn');
             if (markListenedBtn) markListenedBtn.onclick = async (e) => {
                 // 「标记已听」是播放事实记录，锁定专辑也允许操作。
@@ -728,6 +897,19 @@ export async function renderAlbumDetail(root, ctx) {
                     const markedText = result.listened_marked_at ? fmtTime(result.listened_marked_at) : (result.average_play_time ? fmtTime(result.average_play_time) : '-');
                     const countText = result.play_record_count ? `（${result.play_record_count} 条流水）` : '';
                     showToast(`已标记 NeoDB 完成，标记日期：${markedText}${countText}`, 'ok');
+                    await renderNeoDBTab(body);
+                });
+            };
+            const backfillCoverBtn = body.querySelector('#ndBackfillCoverBtn');
+            if (backfillCoverBtn) backfillCoverBtn.onclick = async (e) => {
+                await withButtonBusy(e.currentTarget, '补全中...', async () => {
+                    const bf = await api.post(`/api/albums/${albumId}/neodb/backfill-cover`);
+                    if (bf?.cover_backfilled) {
+                        showToast('已使用 NeoDB 封面补全专辑封面', 'ok');
+                        await loadAlbum();
+                    } else {
+                        showToast('未补全封面（可能已有封面或下载失败）', 'warn');
+                    }
                     await renderNeoDBTab(body);
                 });
             };
@@ -886,8 +1068,13 @@ export async function renderAlbumDetail(root, ctx) {
                             if (!confirmed) return;
                         }
                         await withButtonBusy(bindBtn, '绑定中...', async () => {
-                            await api.post(`/api/albums/${albumId}/neodb/bind`, { neodb_uuid: uuid });
-                            showToast('NeoDB 绑定成功', 'ok');
+                            const bindRes = await api.post(`/api/albums/${albumId}/neodb/bind`, {neodb_uuid: uuid});
+                            if (bindRes?.cover_backfilled) {
+                                showToast('NeoDB 绑定成功，已自动补全专辑封面', 'ok');
+                                await loadAlbum();
+                            } else {
+                                showToast('NeoDB 绑定成功', 'ok');
+                            }
                             renderNeoDBTab(body);
                         });
                     };
@@ -902,19 +1089,23 @@ export async function renderAlbumDetail(root, ctx) {
     const renderInsightTab = async (body) => {
         const res = await api.get('/api/album-insight', { albumID: albumId });
         const insights = res.insights || [];
+        const recommendedId = res.recommended_insight_id || 0;
         body.innerHTML = `
             <section class="panel">
                 <div class="panel-header">
                     <h3 class="panel-title">专辑音眸版本 (${insights.length})</h3>
+                    <span style="font-size:12px;color:var(--text-dim);margin-right:auto;margin-left:10px;">按反馈评分降序，同分最新优先</span>
                     <button class="btn btn-primary btn-sm" id="adNewInsightBtn">+ 发起新音眸任务</button>
                 </div>
                 ${insights.length === 0 ? '<div class="empty-state">暂无专辑音眸解析</div>' : insights.map((ins) => `
                     <div class="cand-card" data-ins-id="${ins.id}">
-                        <div class="cand-title">#${ins.id} · ${esc(ins.llm_provider || 'AI')} ${ins.is_disabled ? '<span class="chip danger">已禁用</span>' : '<span class="chip ok">启用中</span>'}</div>
+                        ${renderInsightVersionHeader(ins, recommendedId)}
                         <div style="font-size:12.5px;color:var(--text-muted);">${esc((ins.analysis_summary || '').slice(0, 180))}...</div>
                         <div class="cell-actions">
                             <button class="btn btn-sm btn-primary" data-ins-act="view">阅读与审核</button>
                             <button class="btn btn-sm" data-ins-act="edit">在线修订</button>
+                            <button class="btn btn-sm" data-ins-act="export-md">导出 Markdown</button>
+                            <button class="btn btn-sm" data-ins-act="publish-neodb">发布到 NeoDB</button>
                             <button class="btn btn-sm" data-ins-act="toggle">切换启停</button>
                             <button class="btn btn-sm btn-danger" data-ins-act="delete">删除</button>
                         </div>
@@ -954,6 +1145,13 @@ export async function renderAlbumDetail(root, ctx) {
                         renderInsightTab(body);
                     },
                 });
+            } else if (act === 'export-md') {
+                const full = await api.get(`/api/insights/${id}`, {analysis_target_type: 'album'});
+                const filename = downloadInsightMarkdown(full, 'album');
+                showToast(`已导出 ${filename}`, 'ok');
+            } else if (act === 'publish-neodb') {
+                const full = await api.get(`/api/insights/${id}`, {analysis_target_type: 'album'});
+                openNeoDBReviewDrawer({albumId, insightData: full, targetType: 'album'});
             } else if (act === 'toggle') {
                 await api.post(`/api/insights/${id}/toggle-status?analysis_target_type=album`);
                 renderInsightTab(body);
@@ -979,15 +1177,24 @@ export async function renderAlbumDetail(root, ctx) {
                     <table class="data-table">
                         <thead><tr><th>ID</th><th>播放时间</th><th>曲目</th><th>来源</th><th>状态</th></tr></thead>
                         <tbody>
-                            ${rows.length === 0 ? '<tr><td colspan="5" class="empty-state">暂无播放流水</td></tr>' : rows.map((r) => `
+                            ${rows.length === 0 ? '<tr><td colspan="5" class="empty-state">暂无播放流水</td></tr>' : rows.map((r) => {
+            const displayTrack = r.resolved_track || r.track;
+            const rawTrackHint = r.resolved_track && r.resolved_track !== r.track
+                ? ` <span class="form-hint" title="播放器原始上报曲名：${esc(r.track)}">原报曲目: ${esc(r.track)}</span>`
+                : '';
+            const rawAlbumHint = r.album && r.album !== state.album.name
+                ? ` <span class="form-hint" title="播放器原始上报专辑名：${esc(r.album)}">原报专辑: ${esc(r.album)}</span>`
+                : '';
+            return `
                                 <tr>
                                     <td class="cell-mono"><a class="fk-link" href="#/play-records?id=${r.id}">#${r.id}</a></td>
                                     <td class="cell-time">${fmtTime(r.play_time)}</td>
-                                    <td>${r.resolved_track_id > 0 ? `<a class="entity-link" href="#/tracks/${r.resolved_track_id}">${esc(r.track)}</a>` : esc(r.track)}</td>
+                                    <td>${r.resolved_track_id > 0 ? `<a class="entity-link" href="#/tracks/${r.resolved_track_id}">${esc(displayTrack)}</a>` : esc(displayTrack)}${rawTrackHint}${rawAlbumHint}</td>
                                     <td>${esc(r.source)}</td>
                                     <td>${r.scrobbled ? '<span class="chip ok">已上报</span>' : '<span class="chip warn">未上报</span>'}</td>
                                 </tr>
-                            `).join('')}
+                            `;
+        }).join('')}
                         </tbody>
                     </table>
                 </div>

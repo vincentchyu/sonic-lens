@@ -103,10 +103,12 @@ func setupRouter(name string) *gin.Engine {
 	r.StaticFile("/static/logo_all_black.svg", "./static/logo_all_black.svg")
 	// Admin 采用零构建原生 ES Modules，返回 no-cache 确保浏览器每次普通刷新都能协商获取最新脚本与样式。
 	adminStatic := r.Group("/static/admin")
-	adminStatic.Use(func(c *gin.Context) {
-		c.Header("Cache-Control", "no-cache")
-		c.Next()
-	})
+	adminStatic.Use(
+		func(c *gin.Context) {
+			c.Header("Cache-Control", "no-cache")
+			c.Next()
+		},
+	)
 	adminStatic.Static("/", "./static/admin")
 	// 托管演示种子内置的离线封面与艺人头像。
 	r.Static("/static/seed", "./static/seed")
@@ -235,17 +237,19 @@ func setupRouter(name string) *gin.Engine {
 	}
 	registerInsightFeedbackRoutes(r, insightService)
 	registerAlbumNeoDBRoutes(r, neodbService)
-	adminService := admin.NewService(admin.Dependencies{
-		TrackService:         trackService,
-		GenreService:         genreService,
-		InsightService:       insightService,
-		PendingAlbumService:  pendingAlbumService,
-		MusicBrainzService:   musicbrainzService,
-		NeoDBService:         neodbService,
-		ArtistProfileService: artistProfileService,
-		InvalidateCache:      invalidateRedisCachePatterns,
-	})
-	registerAdminRoutes(r, adminService)
+	adminService := admin.NewService(
+		admin.Dependencies{
+			TrackService:         trackService,
+			GenreService:         genreService,
+			InsightService:       insightService,
+			PendingAlbumService:  pendingAlbumService,
+			MusicBrainzService:   musicbrainzService,
+			NeoDBService:         neodbService,
+			ArtistProfileService: artistProfileService,
+			InvalidateCache:      invalidateRedisCachePatterns,
+		},
+	)
+	registerAdminRoutes(r, adminService, insightService)
 	r.GET(
 		"/api/track-play-counts", func(c *gin.Context) {
 			limit, _ := strconv.Atoi(c.DefaultQuery("limit", "10"))
@@ -327,18 +331,19 @@ func setupRouter(name string) *gin.Engine {
 				return
 			}
 
+			trackID := parseInt64Query(c, "track_id")
 			artist := c.Query("artist")
 			album := c.Query("album")
 			track := c.Query("track")
 			trackNumber := parseInt8Query(c, "trackNumber")
 			discNumber := parseInt8Query(c, "discNumber")
 
-			if artist == "" || track == "" {
+			if trackID <= 0 && (artist == "" || track == "") {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "参数不足"})
 				return
 			}
-			insights, err := insightService.GetInsightOnly(
-				c.Request.Context(), artist, album, track, trackNumber, discNumber,
+			insights, err := insightService.GetInsightOnlyByTrackID(
+				c.Request.Context(), trackID, artist, album, track, trackNumber, discNumber,
 			)
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
@@ -392,22 +397,30 @@ func setupRouter(name string) *gin.Engine {
 	// Get play for a specific track
 	r.GET(
 		"/api/track", redisCache(1*time.Minute), func(c *gin.Context) {
+			trackID := parseInt64Query(c, "track_id")
 			artist := c.Query("artist")
 			album := c.Query("album")
 			trackName := c.Query("trackName")
 			trackNumber := parseInt8Query(c, "trackNumber")
 			discNumber := parseInt8Query(c, "discNumber")
 
-			if artist == "" || album == "" || trackName == "" {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "artist, album, and trackName are required"})
-				return
-			}
-
-			record, err := trackService.GetTrackByIdentity(
-				c.Request.Context(), artist, album, trackName, trackNumber, discNumber,
+			var (
+				record *model.Track
+				err    error
 			)
+			if trackID > 0 {
+				record, err = trackService.GetTrackByID(c.Request.Context(), trackID)
+			} else {
+				if artist == "" || album == "" || trackName == "" {
+					c.JSON(http.StatusBadRequest, gin.H{"error": "track_id or (artist, album, trackName) are required"})
+					return
+				}
+				record, err = trackService.GetTrackByIdentity(
+					c.Request.Context(), artist, album, trackName, trackNumber, discNumber,
+				)
+			}
 			if err != nil {
-				if err.Error() == "record not found" {
+				if errors.Is(err, gorm.ErrRecordNotFound) || err.Error() == "record not found" {
 					c.JSON(http.StatusOK, gin.H{"play_count": 0})
 					return
 				}
@@ -415,31 +428,41 @@ func setupRouter(name string) *gin.Engine {
 				return
 			}
 
-			// 通过 TrackAlbum 查询 album_id
+			// 通过 TrackAlbum 查询权威 album_id 与专辑名，避免返回脏 track.album 字符串
 			albumID := int64(0)
+			canonicalAlbum := record.Album
 			if record.ID > 0 {
-				if ta, err := trackService.GetTrackAlbumByTrackID(c.Request.Context(), record.ID); err == nil {
+				if ta, err := trackService.GetTrackAlbumByTrackID(
+					c.Request.Context(), record.ID,
+				); err == nil && ta != nil {
 					albumID = ta.AlbumID
+					if albumID > 0 {
+						if albumRec, aErr := trackService.GetAlbumByID(
+							c.Request.Context(), albumID,
+						); aErr == nil && albumRec != nil && strings.TrimSpace(albumRec.Name) != "" {
+							canonicalAlbum = albumRec.Name
+						}
+					}
 				}
 			}
 
 			c.JSON(
 				http.StatusOK, gin.H{
-					"id":                 record.ID,
-					"artist":             record.Artist,
-					"album":              record.Album,
-					"track":              record.Track,
-					"play_count":         record.PlayCount,
-					"album_id":           albumID,
-					"duration":           record.Duration,
-					"track_number":       record.TrackNumber,
-					"disc_number":        record.DiscNumber,
-					"genre":              record.Genre,
+					"id":                  record.ID,
+					"artist":              record.Artist,
+					"album":               canonicalAlbum,
+					"track":               record.Track,
+					"play_count":          record.PlayCount,
+					"album_id":            albumID,
+					"duration":            record.Duration,
+					"track_number":        record.TrackNumber,
+					"disc_number":         record.DiscNumber,
+					"genre":               record.Genre,
 					"is_apple_music_fav":  record.IsAppleMusicFav,
 					"is_last_fm_fav":      record.IsLastFmFav,
 					"is_listenbrainz_fav": record.IsListenBrainzFav,
-					"source":             record.Source,
-					"updated_at":         record.UpdatedAt,
+					"source":              record.Source,
+					"updated_at":          record.UpdatedAt,
 				},
 			)
 		},
@@ -853,7 +876,9 @@ func setupRouter(name string) *gin.Engine {
 				return
 			}
 			if force {
-				res, err := pendingAlbumService.SearchPendingAlbumMBReleasesWithOptions(c.Request.Context(), workItemID, true)
+				res, err := pendingAlbumService.SearchPendingAlbumMBReleasesWithOptions(
+					c.Request.Context(), workItemID, true,
+				)
 				if err != nil {
 					c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 					return
@@ -1308,6 +1333,34 @@ func setupRouter(name string) *gin.Engine {
 		},
 	)
 
+	// 获取面向客户端的轻量艺术家目录快照（与管理后台 /api/artist-profiles 分离），支持 ETag / 304 校验
+	r.GET(
+		"/api/artists", func(c *gin.Context) {
+			ctx := c.Request.Context()
+			version, err := artistProfileService.GetPublicCatalogDigest(ctx)
+			if err != nil {
+				log.Error(ctx, "获取艺术家目录指纹失败", zap.Error(err))
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "获取艺术家目录失败"})
+				return
+			}
+			c.Header("Cache-Control", "no-cache")
+			if matchIfNoneMatch(c.GetHeader("If-None-Match"), version) {
+				c.Header("ETag", `"`+version+`"`)
+				c.Status(http.StatusNotModified)
+				return
+			}
+
+			catalog, err := artistProfileService.GetPublicCatalog(ctx)
+			if err != nil {
+				log.Error(ctx, "获取艺术家目录快照失败", zap.Error(err))
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "获取艺术家目录失败"})
+				return
+			}
+			c.Header("ETag", `"`+catalog.Version+`"`)
+			c.JSON(http.StatusOK, catalog)
+		},
+	)
+
 	// 获取艺术家资料列表
 	r.GET(
 		"/api/artist-profiles", func(c *gin.Context) {
@@ -1317,7 +1370,9 @@ func setupRouter(name string) *gin.Engine {
 			missingAvatarRaw := strings.TrimSpace(strings.ToLower(c.Query("missing_avatar")))
 			missingAvatarOnly := missingAvatarRaw == "1" || missingAvatarRaw == "true"
 
-			result, err := artistProfileService.ListProfilesWithFilter(ctx, limit, offset, c.Query("keyword"), missingAvatarOnly)
+			result, err := artistProfileService.ListProfilesWithOptions(
+				ctx, limit, offset, c.Query("keyword"), missingAvatarOnly, c.Query("sort"),
+			)
 			if err != nil {
 				log.Error(ctx, "获取艺术家资料列表失败", zap.Error(err))
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "获取艺术家资料列表失败"})
@@ -1374,10 +1429,12 @@ func setupRouter(name string) *gin.Engine {
 				items = append(items, cand.ArtistName)
 			}
 
-			c.JSON(http.StatusOK, gin.H{
-				"items":      items,
-				"candidates": candidates,
-			})
+			c.JSON(
+				http.StatusOK, gin.H{
+					"items":      items,
+					"candidates": candidates,
+				},
+			)
 		},
 	)
 
@@ -2318,16 +2375,7 @@ func setupRouter(name string) *gin.Engine {
 		"/api/favorite", func(c *gin.Context) {
 			ctx := c.Request.Context()
 
-			var req struct {
-				Artist      string `json:"artist"`
-				AlbumArtist string `json:"album_artist"`
-				Album       string `json:"album"`
-				Track       string `json:"track"`
-				TrackNumber int8   `json:"track_number"`
-				DiscNumber  int8   `json:"disc_number"`
-				Source      string `json:"source"`
-				Favorite    bool   `json:"favorite"`
-			}
+			var req favoriteRequest
 
 			if err := c.ShouldBindJSON(&req); err != nil {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
@@ -2345,34 +2393,9 @@ func setupRouter(name string) *gin.Engine {
 					candidate.Data.Album == req.Album &&
 					candidate.Data.Title == req.Track {
 					matchedPlaying = candidate
-					if req.TrackNumber <= 0 {
-						req.TrackNumber = candidate.Data.TrackNumber
-					}
-					if req.DiscNumber <= 0 {
-						req.DiscNumber = candidate.Data.DiscNumber
-					}
 				}
 			}
-			var metadata model.TrackMetadata
-			metadata.TrackNumber = req.TrackNumber
-			metadata.DiscNumber = req.DiscNumber
-			metadata.AlbumArtist = common.NormalizeAlbumArtist(req.AlbumArtist)
-			if matchedPlaying != nil && matchedPlaying.Data.PlayerInfoHandler != nil {
-				if metadata.AlbumArtist == "" {
-					metadata.AlbumArtist = matchedPlaying.Data.PlayerInfoHandler.GetAlbumArtist()
-				}
-				metadata.Duration = matchedPlaying.Data.PlayerInfoHandler.GetDuration()
-				metadata.Genre = matchedPlaying.Data.PlayerInfoHandler.GetGenre()
-				metadata.Composer = matchedPlaying.Data.PlayerInfoHandler.GetComposer()
-				metadata.ReleaseDate = matchedPlaying.Data.PlayerInfoHandler.GetReleaseDate()
-				metadata.OriginalReleaseDate = matchedPlaying.Data.PlayerInfoHandler.GetOriginalReleaseDate()
-				metadata.MusicBrainzID = matchedPlaying.Data.PlayerInfoHandler.GetMusicBrainzID()
-				metadata.Source = matchedPlaying.Data.PlayerInfoHandler.GetSource()
-				metadata.BundleID = matchedPlaying.Data.PlayerInfoHandler.GetBundleID()
-				metadata.UniqueID = matchedPlaying.Data.PlayerInfoHandler.GetUniqueID()
-				metadata.PlayerType = req.Source
-				metadata.Confidence = matchedPlaying.Data.Confidence
-			}
+			metadata := resolveFavoriteRequestMetadata(req, matchedPlaying)
 			// 调用logic层方法处理收藏逻辑
 			favoriteProjection, err := trackService.SetTrackFavorite(
 				ctx,
@@ -2666,17 +2689,17 @@ func registerAIRoutes(r gin.IRoutes, insightService aiRouteService) {
 			}
 
 			var req struct {
-				TargetType     string `json:"target_type"`
-				Artist         string `json:"artist"`
-				Album          string `json:"album"`
-				Track          string `json:"track"`
-				TrackNumber    int8   `json:"track_number"`
-				DiscNumber     int8   `json:"disc_number"`
-				AlbumID        int64  `json:"album_id"`
-				Provider       string `json:"provider"`
-				Model                  string                              `json:"model"`
-				ModelType              string                              `json:"modelType"`
-				ClientPlatform         string                              `json:"client_platform"`
+				TargetType             string                               `json:"target_type"`
+				Artist                 string                               `json:"artist"`
+				Album                  string                               `json:"album"`
+				Track                  string                               `json:"track"`
+				TrackNumber            int8                                 `json:"track_number"`
+				DiscNumber             int8                                 `json:"disc_number"`
+				AlbumID                int64                                `json:"album_id"`
+				Provider               string                               `json:"provider"`
+				Model                  string                               `json:"model"`
+				ModelType              string                               `json:"modelType"`
+				ClientPlatform         string                               `json:"client_platform"`
 				ExternalContextOptions *insight.AlbumExternalContextOptions `json:"external_context_options"`
 			}
 			if err := c.ShouldBindJSON(&req); err != nil {
@@ -2687,15 +2710,15 @@ func registerAIRoutes(r gin.IRoutes, insightService aiRouteService) {
 			job, existing, err := insightService.CreateInsightJob(
 				c.Request.Context(),
 				insight.CreateInsightJobRequest{
-					TargetType:      common.ParseAnalysisTargetType(req.TargetType),
-					Artist:          req.Artist,
-					Album:           req.Album,
-					Track:           req.Track,
-					TrackNumber:     req.TrackNumber,
-					DiscNumber:      req.DiscNumber,
-					AlbumID:         req.AlbumID,
-					Provider:        req.Provider,
-					Model:           req.Model,
+					TargetType:             common.ParseAnalysisTargetType(req.TargetType),
+					Artist:                 req.Artist,
+					Album:                  req.Album,
+					Track:                  req.Track,
+					TrackNumber:            req.TrackNumber,
+					DiscNumber:             req.DiscNumber,
+					AlbumID:                req.AlbumID,
+					Provider:               req.Provider,
+					Model:                  req.Model,
 					LegacyModelType:        req.ModelType,
 					ClientPlatform:         req.ClientPlatform,
 					ExternalContextOptions: req.ExternalContextOptions,
@@ -3355,4 +3378,84 @@ func buildTrendWindowResponse(
 		}
 	}
 	return daily, hourly
+}
+
+type favoriteRequest struct {
+	Artist        string `json:"artist"`
+	AlbumArtist   string `json:"album_artist"`
+	Album         string `json:"album"`
+	AlbumSubtitle string `json:"album_subtitle"`
+	Track         string `json:"track"`
+	TrackNumber   int8   `json:"track_number"`
+	DiscNumber    int8   `json:"disc_number"`
+	Source        string `json:"source"`
+	Favorite      bool   `json:"favorite"`
+}
+
+// resolveFavoriteRequestMetadata 统一合成收藏请求元数据，确保专辑副标题与曲目位置在命中当前播放快照时完整透传。
+func resolveFavoriteRequestMetadata(req favoriteRequest, matchedPlaying *websocket.WsInfo) model.TrackMetadata {
+	albumSubtitle := strings.TrimSpace(req.AlbumSubtitle)
+	trackNumber := req.TrackNumber
+	discNumber := req.DiscNumber
+	if matchedPlaying != nil {
+		if albumSubtitle == "" {
+			albumSubtitle = strings.TrimSpace(matchedPlaying.Data.AlbumSubtitle)
+		}
+		if trackNumber <= 0 {
+			trackNumber = matchedPlaying.Data.TrackNumber
+		}
+		if discNumber <= 0 {
+			discNumber = matchedPlaying.Data.DiscNumber
+		}
+	}
+
+	metadata := model.TrackMetadata{
+		AlbumArtist:   common.NormalizeAlbumArtist(req.AlbumArtist),
+		AlbumSubtitle: albumSubtitle,
+		TrackNumber:   trackNumber,
+		DiscNumber:    discNumber,
+	}
+	if matchedPlaying != nil && matchedPlaying.Data.PlayerInfoHandler != nil {
+		if metadata.AlbumArtist == "" {
+			metadata.AlbumArtist = matchedPlaying.Data.PlayerInfoHandler.GetAlbumArtist()
+		}
+		metadata.Duration = matchedPlaying.Data.PlayerInfoHandler.GetDuration()
+		metadata.Genre = matchedPlaying.Data.PlayerInfoHandler.GetGenre()
+		metadata.Composer = matchedPlaying.Data.PlayerInfoHandler.GetComposer()
+		metadata.ReleaseDate = matchedPlaying.Data.PlayerInfoHandler.GetReleaseDate()
+		metadata.OriginalReleaseDate = matchedPlaying.Data.PlayerInfoHandler.GetOriginalReleaseDate()
+		metadata.MusicBrainzID = matchedPlaying.Data.PlayerInfoHandler.GetMusicBrainzID()
+		metadata.Source = matchedPlaying.Data.PlayerInfoHandler.GetSource()
+		metadata.BundleID = matchedPlaying.Data.PlayerInfoHandler.GetBundleID()
+		metadata.UniqueID = matchedPlaying.Data.PlayerInfoHandler.GetUniqueID()
+		metadata.PlayerType = req.Source
+		metadata.Confidence = matchedPlaying.Data.Confidence
+	}
+	return metadata
+}
+
+// matchIfNoneMatch 按 HTTP RFC 语义校验 If-None-Match 头，支持多值、弱 ETag 前缀与通配符 *。
+func matchIfNoneMatch(headerVal, version string) bool {
+	headerVal = strings.TrimSpace(headerVal)
+	version = strings.TrimSpace(version)
+	if headerVal == "" || version == "" {
+		return false
+	}
+	for raw := range strings.SplitSeq(headerVal, ",") {
+		candidate := strings.TrimSpace(raw)
+		if candidate == "" {
+			continue
+		}
+		if candidate == "*" {
+			return true
+		}
+		if trimmed, ok := strings.CutPrefix(candidate, "W/"); ok {
+			candidate = strings.TrimSpace(trimmed)
+		}
+		candidate = strings.Trim(candidate, `"`)
+		if candidate == version {
+			return true
+		}
+	}
+	return false
 }

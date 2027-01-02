@@ -85,6 +85,37 @@ func GetNegativeAlbumFeedbacksByLookup(ctx context.Context, lookup AlbumInsightL
 	return feedbacks, nil
 }
 
+// GetAlbumFeedbacksByLookup 获取某张专辑对应的有效正负反馈（全部差评以及附带文字评论的好评），供下次分析注入上下文。
+func GetAlbumFeedbacksByLookup(ctx context.Context, lookup AlbumInsightLookup) ([]*AlbumInsightFeedback, error) {
+	lookup = normalizeAlbumInsightLookup(lookup)
+	var feedbacks []*AlbumInsightFeedback
+	base := GetDB().WithContext(ctx).
+		Table("album_insight_feedbacks").
+		Joins("JOIN album_insight ON album_insight_feedbacks.insight_id = album_insight.id").
+		Where("album_insight_feedbacks.score < 0 OR (album_insight_feedbacks.score > 0 AND TRIM(album_insight_feedbacks.comment) <> '')").
+		Order("album_insight_feedbacks.created_at DESC, album_insight_feedbacks.id DESC")
+
+	if lookup.AlbumID > 0 {
+		err := base.Session(&gorm.Session{}).
+			Where("album_insight.album_id = ?", lookup.AlbumID).
+			Find(&feedbacks).Error
+		if err == nil && len(feedbacks) > 0 {
+			return feedbacks, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	err := base.Session(&gorm.Session{}).
+		Where("album_insight.artist = ? AND album_insight.album = ?", lookup.Artist, lookup.Album).
+		Find(&feedbacks).Error
+	if err != nil {
+		return nil, err
+	}
+	return feedbacks, nil
+}
+
 // GetAlbumInsightLatestFeedbackScores 获取指定专辑音眸的最新反馈分值，供列表轻量状态展示。
 func GetAlbumInsightLatestFeedbackScores(ctx context.Context, insightIDs []int64) (map[int64]int, error) {
 	result := make(map[int64]int)

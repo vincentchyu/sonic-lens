@@ -1,19 +1,27 @@
-import { api } from '../core/api.js';
-import { navigate } from '../core/router.js';
-import { artistLinkHTML } from '../core/artist_nav.js';
-import { esc, fmtTime, prettyJSON, jobStatusMeta, llmLogStatusMeta } from '../core/format.js';
-import { openJSONDrawer } from '../components/edit_drawer.js';
-import { openInsightViewer } from '../components/insight_viewer.js';
-import { confirmAction } from '../components/confirm_modal.js';
-import { showToast } from '../components/toast.js';
+import {api} from '../core/api.js';
+import {navigate} from '../core/router.js';
+import {artistLinkHTML} from '../core/artist_nav.js';
+import {esc, fmtTime, jobStatusMeta, llmLogStatusMeta} from '../core/format.js';
+import {openJSONDrawer} from '../components/edit_drawer.js';
+import {openInsightViewer} from '../components/insight_viewer.js';
+import {confirmAction} from '../components/confirm_modal.js';
+import {showToast} from '../components/toast.js';
 
 const STEP_STATUS_TEXT = {
     pending: '待执行',
     running: '执行中',
     completed: '已完成',
+    degraded: '已降级',
     failed: '失败',
     skipped: '已跳过',
 };
+
+function fmtStepDuration(ms) {
+    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
+    if (ms < 1000) return `${ms}ms`;
+    const sec = ms / 1000;
+    return sec < 60 ? `${sec.toFixed(1)}s` : `${Math.floor(sec / 60)}m ${(sec % 60).toFixed(0)}s`;
+}
 
 export async function renderInsightJobDetail(root, ctx) {
     const jobId = ctx.id;
@@ -80,15 +88,19 @@ export async function renderInsightJobDetail(root, ctx) {
                         ${(job.status === 'queued' || job.status === 'running') ? '<span class="chip info">自动同步中</span>' : ''}
                     </div>
                     <div class="timeline-steps">
-                        ${steps.length === 0 ? `<div class="empty-state">${esc(job.current_step || '暂无步骤明细')}</div>` : steps.map((s) => `
+                        ${steps.length === 0 ? `<div class="empty-state">${esc(job.current_step || '暂无步骤明细')}</div>` : steps.map((s) => {
+            const note = s.note || s.message || s.detail || '';
+            const dur = fmtStepDuration(s.duration_ms);
+            return `
                             <div class="step-node ${esc(s.status || '')}">
                                 <span class="step-dot"></span>
                                 <div>
-                                    <div><strong>${esc(s.label || s.title || s.code)}</strong> <span class="chip">${esc(STEP_STATUS_TEXT[s.status] || s.status || '-')}</span></div>
-                                    <div class="form-hint">${esc(s.message || s.detail || '')}</div>
+                                    <div><strong>${esc(s.label || s.title || s.code)}</strong> <span class="chip">${esc(STEP_STATUS_TEXT[s.status] || s.status || '-')}</span>${dur ? ` <span class="form-hint cell-mono">${esc(dur)}</span>` : ''}</div>
+                                    ${note ? `<div class="form-hint">${esc(note)}</div>` : ''}
                                 </div>
                             </div>
-                        `).join('')}
+                        `;
+        }).join('')}
                     </div>
                 </section>
                 <section class="panel">
@@ -137,7 +149,7 @@ export async function renderInsightJobDetail(root, ctx) {
             const logId = Number(e.target.closest('[data-log-id]')?.dataset.logId);
             if (!logId) return;
             const full = await api.get(`/api/admin/llm-call-logs/${logId}`);
-            openJSONDrawer({ title: `LLM 调用日志 #${logId}`, data: { ...full, request_json: prettyJSON(full.request_json), response_json: prettyJSON(full.response_json) } });
+            openJSONDrawer({title: `LLM 调用日志 #${logId}`, data: full});
         };
 
         stopPolling();

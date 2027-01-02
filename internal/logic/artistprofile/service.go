@@ -34,20 +34,33 @@ const artistImageDownloadTimeout = 10 * time.Second
 // Service 定义艺术家资料服务接口。
 type Service interface {
 	ListProfiles(ctx context.Context, limit, offset int, keyword string) (ListResult, error)
-	ListProfilesWithFilter(ctx context.Context, limit, offset int, keyword string, missingAvatarOnly bool) (ListResult, error)
+	ListProfilesWithFilter(ctx context.Context, limit, offset int, keyword string, missingAvatarOnly bool) (
+		ListResult, error,
+	)
+	ListProfilesWithOptions(
+		ctx context.Context, limit, offset int, keyword string, missingAvatarOnly bool, sort string,
+	) (ListResult, error)
 	ListTopArtistSources(ctx context.Context, limit int) ([]string, error)
 	ListTopArtistCandidates(ctx context.Context, limit int) ([]TopArtistCandidate, error)
 	SearchArtistCandidates(ctx context.Context, keyword string, limit int) ([]TopArtistCandidate, error)
 	UploadAvatar(ctx context.Context, artistName, imageData string) (*model.ArtistProfile, error)
 	MergeProfilesIntoTopArtists(ctx context.Context, items []map[string]any) ([]map[string]any, error)
-	// PreviewAvatars 按配置顺序调用全部已启用头像源，汇总候选列表与溯源 JSON（不入库）。
+	// PreviewAvatars 优先从已保存的 avatar_source_meta 还原候选列表，未命中时再调用外部头像源。
 	PreviewAvatars(ctx context.Context, artistName string) (*AvatarPreview, error)
+	// PreviewAvatarsWithOptions 支持强制跳过本地存档，按配置顺序重新检索全部已启用头像源。
+	PreviewAvatarsWithOptions(ctx context.Context, artistName string, forceRefresh bool) (*AvatarPreview, error)
 	// FetchAvatar 保存用户选中的外部头像候选，或按配置优先级自动拉取高置信头像并转存对象存储。
 	FetchAvatar(ctx context.Context, req AvatarFetchRequest) (*AvatarFetchResult, error)
 	// BatchFetchAvatars 串行批量补齐头像，单条失败不中断。
 	BatchFetchAvatars(ctx context.Context, artistNames []string, allowDeezerExactAuto bool) ([]AvatarFetchResult, error)
+	// FetchBio 级联查询 Wikipedia / TheAudioDB 艺术家简介，支持仅预览或直接写入档案。
+	FetchBio(ctx context.Context, profileID int64, req BioFetchRequest) (*BioFetchResult, error)
 	// GetPublicDetail 按艺术家名或已确认别名返回面向客户端的关键详情（未建档时自动从曲库聚合）。
 	GetPublicDetail(ctx context.Context, artistName string) (*PublicDetail, error)
+	// GetPublicCatalogDigest 返回客户端艺术家目录快照的版本指纹，用于 ETag/304 校验。
+	GetPublicCatalogDigest(ctx context.Context) (string, error)
+	// GetPublicCatalog 返回供客户端本地快照缓存的精简艺术家目录（排除后台重字段）。
+	GetPublicCatalog(ctx context.Context) (*PublicCatalog, error)
 }
 
 // TopArtistCandidate 描述带建档/头像/MBID 状态与热度统计的艺术家候选。
@@ -76,6 +89,11 @@ type ListItem struct {
 	AvatarObjectKey     string `json:"avatar_object_key"`
 	// AvatarSourceMeta 携带最近一次外部头像拉取的原始响应 JSON，供后台溯源查看。
 	AvatarSourceMeta string `json:"avatar_source_meta,omitempty"`
+	Bio              string `json:"bio,omitempty"`
+	BioSource        string `json:"bio_source,omitempty"`
+	BioSourceURL     string `json:"bio_source_url,omitempty"`
+	BioUpdatedAt     string `json:"bio_updated_at,omitempty"`
+	BioMeta          string `json:"bio_meta,omitempty"`
 	CreatedAt        string `json:"created_at"`
 	UpdatedAt        string `json:"updated_at"`
 }
@@ -95,8 +113,16 @@ func (s *service) ListProfiles(ctx context.Context, limit, offset int, keyword s
 	return s.ListProfilesWithFilter(ctx, limit, offset, keyword, false)
 }
 
-func (s *service) ListProfilesWithFilter(ctx context.Context, limit, offset int, keyword string, missingAvatarOnly bool) (ListResult, error) {
-	rows, total, err := model.ListArtistProfilesWithFilter(ctx, limit, offset, keyword, missingAvatarOnly)
+func (s *service) ListProfilesWithFilter(
+	ctx context.Context, limit, offset int, keyword string, missingAvatarOnly bool,
+) (ListResult, error) {
+	return s.ListProfilesWithOptions(ctx, limit, offset, keyword, missingAvatarOnly, "")
+}
+
+func (s *service) ListProfilesWithOptions(
+	ctx context.Context, limit, offset int, keyword string, missingAvatarOnly bool, sort string,
+) (ListResult, error) {
+	rows, total, err := model.ListArtistProfilesWithOptions(ctx, limit, offset, keyword, missingAvatarOnly, sort)
 	if err != nil {
 		return ListResult{}, err
 	}
@@ -186,7 +212,9 @@ func (s *service) SearchArtistCandidates(ctx context.Context, keyword string, li
 	return s.enrichArtistCandidates(ctx, rows, true)
 }
 
-func (s *service) enrichArtistCandidates(ctx context.Context, rows []model.ArtistCandidateRow, sortByStatus bool) ([]TopArtistCandidate, error) {
+func (s *service) enrichArtistCandidates(
+	ctx context.Context, rows []model.ArtistCandidateRow, sortByStatus bool,
+) ([]TopArtistCandidate, error) {
 	aliases, err := model.ListConfirmedArtistAliases(ctx)
 	if err != nil {
 		return nil, err
@@ -281,14 +309,16 @@ func artistCandidateSortRank(c TopArtistCandidate) int {
 
 // sortArtistCandidates 按「未建档无头像 - 已建档无头像 - 已建档有头像」排序，同组内按播放数、曲目数降序及名称升序排列。
 func sortArtistCandidates(candidates []TopArtistCandidate) {
-	slices.SortFunc(candidates, func(a, b TopArtistCandidate) int {
-		return cmp.Or(
-			cmp.Compare(artistCandidateSortRank(a), artistCandidateSortRank(b)),
-			cmp.Compare(b.PlayCount, a.PlayCount),
-			cmp.Compare(b.TrackCount, a.TrackCount),
-			strings.Compare(a.ArtistName, b.ArtistName),
-		)
-	})
+	slices.SortFunc(
+		candidates, func(a, b TopArtistCandidate) int {
+			return cmp.Or(
+				cmp.Compare(artistCandidateSortRank(a), artistCandidateSortRank(b)),
+				cmp.Compare(b.PlayCount, a.PlayCount),
+				cmp.Compare(b.TrackCount, a.TrackCount),
+				strings.Compare(a.ArtistName, b.ArtistName),
+			)
+		},
+	)
 }
 
 func (s *service) UploadAvatar(ctx context.Context, artistName, imageData string) (*model.ArtistProfile, error) {
@@ -366,6 +396,10 @@ func buildListItem(profile model.ArtistProfile) ListItem {
 			avatarURL = strings.TrimSpace(provider.GetObjectCDNURL(profile.AvatarObjectKey))
 		}
 	}
+	bioUpdatedAt := ""
+	if profile.BioUpdatedAt != nil && !profile.BioUpdatedAt.IsZero() {
+		bioUpdatedAt = profile.BioUpdatedAt.Format(timeLayout)
+	}
 	return ListItem{
 		ID:                  profile.ID,
 		ArtistName:          profile.ArtistName,
@@ -375,6 +409,11 @@ func buildListItem(profile model.ArtistProfile) ListItem {
 		AvatarMime:          profile.AvatarMime,
 		AvatarObjectKey:     profile.AvatarObjectKey,
 		AvatarSourceMeta:    profile.AvatarSourceMeta,
+		Bio:                 profile.Bio,
+		BioSource:           profile.BioSource,
+		BioSourceURL:        profile.BioSourceURL,
+		BioUpdatedAt:        bioUpdatedAt,
+		BioMeta:             profile.BioMeta,
 		CreatedAt:           profile.CreatedAt.Format(timeLayout),
 		UpdatedAt:           profile.UpdatedAt.Format(timeLayout),
 	}
@@ -469,8 +508,16 @@ func isLegacyDashboardSchemaError(err error) bool {
 	) || strings.Contains(msg, "unknown column"))
 }
 
-// PreviewAvatars 按配置顺序遍历全部已启用的 AvatarSourceProvider，汇总候选列表供前端对比选择。
+// PreviewAvatars 优先读取本地已保存的 avatar_source_meta 还原候选，未命中时再实时检索外部头像源。
 func (s *service) PreviewAvatars(ctx context.Context, artistName string) (*AvatarPreview, error) {
+	return s.PreviewAvatarsWithOptions(ctx, artistName, false)
+}
+
+// PreviewAvatarsWithOptions 在 forceRefresh=false 时优先读取数据库存档；
+// 为 true 或存档缺失/不可解析时按配置顺序遍历全部已启用的 AvatarSourceProvider 汇总候选列表。
+func (s *service) PreviewAvatarsWithOptions(ctx context.Context, artistName string, forceRefresh bool) (
+	*AvatarPreview, error,
+) {
 	artistName = strings.TrimSpace(artistName)
 	if artistName == "" {
 		return nil, fmt.Errorf("艺术家名称不能为空")
@@ -478,6 +525,11 @@ func (s *service) PreviewAvatars(ctx context.Context, artistName string) (*Avata
 
 	normalizedKey := model.NormalizeArtistProfileKey(artistName)
 	existing, _ := model.GetArtistProfileByNormalizedKey(ctx, normalizedKey)
+	if !forceRefresh {
+		if cached, ok := buildPreviewFromSavedMeta(artistName, existing); ok {
+			return cached, nil
+		}
+	}
 	mbid := ""
 	if existing != nil {
 		mbid = strings.TrimSpace(existing.ArtistMBID)
@@ -498,22 +550,28 @@ func (s *service) PreviewAvatars(ctx context.Context, artistName string) (*Avata
 		}
 		preview.Providers = append(preview.Providers, provider.Name())
 		if !provider.Enabled() {
-			preview.SourceErrors = append(preview.SourceErrors, AvatarSourceError{
-				Source: provider.Name(),
-				Reason: "未配置或已禁用，已自动跳过",
-			})
+			preview.SourceErrors = append(
+				preview.SourceErrors, AvatarSourceError{
+					Source: provider.Name(),
+					Reason: "未配置或已禁用，已自动跳过",
+				},
+			)
 			continue
 		}
-		res, err := provider.Search(ctx, AvatarQuery{
-			ArtistName: artistName,
-			MBID:       mbid,
-			Limit:      8,
-		})
+		res, err := provider.Search(
+			ctx, AvatarQuery{
+				ArtistName: artistName,
+				MBID:       mbid,
+				Limit:      8,
+			},
+		)
 		if err != nil {
-			preview.SourceErrors = append(preview.SourceErrors, AvatarSourceError{
-				Source: provider.Name(),
-				Reason: err.Error(),
-			})
+			preview.SourceErrors = append(
+				preview.SourceErrors, AvatarSourceError{
+					Source: provider.Name(),
+					Reason: err.Error(),
+				},
+			)
 			continue
 		}
 		if res == nil {
@@ -587,7 +645,9 @@ func (s *service) FetchAvatar(ctx context.Context, req AvatarFetchRequest) (*Ava
 	rawJSON := strings.TrimSpace(req.RawJSON)
 
 	if targetURL == "" {
-		candidate, providerRaw, providerMBID, status, reason := s.pickAutoAvatarCandidate(ctx, artistName, mbid, req.AllowDeezerExactAuto)
+		candidate, providerRaw, providerMBID, status, reason := s.pickAutoAvatarCandidate(
+			ctx, artistName, mbid, req.AllowDeezerExactAuto,
+		)
 		if status != "" {
 			return &AvatarFetchResult{
 				ArtistName: artistName,
@@ -661,7 +721,9 @@ func (s *service) FetchAvatar(ctx context.Context, req AvatarFetchRequest) (*Ava
 
 // pickAutoAvatarCandidate 在批量/自动模式下按配置顺序挑选高置信头像候选。
 // 按 MBID 精确匹配的源直接自动采用；按名检索的 Deezer 源默认返回 needs_review 防同名错配。
-func (s *service) pickAutoAvatarCandidate(ctx context.Context, artistName, mbid string, allowDeezerExactAuto bool) (*AvatarCandidate, string, string, string, string) {
+func (s *service) pickAutoAvatarCandidate(
+	ctx context.Context, artistName, mbid string, allowDeezerExactAuto bool,
+) (*AvatarCandidate, string, string, string, string) {
 	providers := avatarProvidersFactory()
 	var sawReviewable bool
 	var lastErr string
@@ -670,11 +732,13 @@ func (s *service) pickAutoAvatarCandidate(ctx context.Context, artistName, mbid 
 		if provider == nil || !provider.Enabled() {
 			continue
 		}
-		res, err := provider.Search(ctx, AvatarQuery{
-			ArtistName: artistName,
-			MBID:       mbid,
-			Limit:      5,
-		})
+		res, err := provider.Search(
+			ctx, AvatarQuery{
+				ArtistName: artistName,
+				MBID:       mbid,
+				Limit:      5,
+			},
+		)
 		if err != nil {
 			lastErr = fmt.Sprintf("%s: %s", provider.Name(), err.Error())
 			continue
@@ -704,7 +768,9 @@ func (s *service) pickAutoAvatarCandidate(ctx context.Context, artistName, mbid 
 }
 
 // BatchFetchAvatars 串行批量补齐头像以遵守外部源速率限制，单条失败不中断整批。
-func (s *service) BatchFetchAvatars(ctx context.Context, artistNames []string, allowDeezerExactAuto bool) ([]AvatarFetchResult, error) {
+func (s *service) BatchFetchAvatars(
+	ctx context.Context, artistNames []string, allowDeezerExactAuto bool,
+) ([]AvatarFetchResult, error) {
 	if objectStorageGet() == nil {
 		return nil, fmt.Errorf("对象存储未启用，无法转存外部头像")
 	}
@@ -714,10 +780,12 @@ func (s *service) BatchFetchAvatars(ctx context.Context, artistNames []string, a
 		if name == "" {
 			continue
 		}
-		result, err := s.FetchAvatar(ctx, AvatarFetchRequest{
-			ArtistName:           name,
-			AllowDeezerExactAuto: allowDeezerExactAuto,
-		})
+		result, err := s.FetchAvatar(
+			ctx, AvatarFetchRequest{
+				ArtistName:           name,
+				AllowDeezerExactAuto: allowDeezerExactAuto,
+			},
+		)
 		if err != nil {
 			results = append(results, AvatarFetchResult{ArtistName: name, Status: "failed", Reason: err.Error()})
 			continue

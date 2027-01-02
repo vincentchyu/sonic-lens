@@ -1,7 +1,7 @@
-import { api } from './api.js';
-import { navigate } from './router.js';
-import { esc } from './format.js';
-import { showToast } from '../components/toast.js';
+import {api} from './api.js';
+import {navigate} from './router.js';
+import {esc} from './format.js';
+import {showToast} from '../components/toast.js';
 
 // artistLinkHTML 渲染指向艺术家工作台的超链接；已知 ID 时直达 #/artists/:id，
 // 仅知名称时挂载 data-artist-lookup 交由全局委托按名称/别名反查跳转。
@@ -29,7 +29,7 @@ export function bindArtistLookupDelegate() {
         const name = (link.dataset.artistLookup || '').trim();
         if (!name) return;
         try {
-            const profile = await api.get(`/api/admin/artist-profiles/by-name?name=${encodeURIComponent(name)}`, { silent: true });
+            const profile = await api.get('/api/admin/artist-profiles/by-name', {name}, {silent: true});
             if (profile && profile.id) {
                 navigate(`/artists/${profile.id}`);
                 return;

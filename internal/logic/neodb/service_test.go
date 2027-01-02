@@ -17,15 +17,27 @@ import (
 )
 
 type mockRemoteClient struct {
-	searchFn        func(ctx context.Context, params neodbsdk.SearchParams) (*neodbsdk.PagedResponse[neodbsdk.Item], error)
+	searchFn func(ctx context.Context, params neodbsdk.SearchParams) (
+		*neodbsdk.PagedResponse[neodbsdk.Item], error,
+	)
 	getAlbumFn      func(ctx context.Context, uuid string) (*neodbsdk.Album, error)
-	listItemPostsFn func(ctx context.Context, uuid string, params neodbsdk.ListPostsParams) (*neodbsdk.PagedResponse[neodbsdk.Post], error)
-	getMyMarkFn     func(ctx context.Context, itemUUID string) (*neodbsdk.ShelfRecord, error)
+	listItemPostsFn func(
+		ctx context.Context, uuid string, params neodbsdk.ListPostsParams,
+	) (*neodbsdk.PagedResponse[neodbsdk.Post], error)
+	getMyMarkFn         func(ctx context.Context, itemUUID string) (*neodbsdk.ShelfRecord, error)
 	getMyMarksByItemsFn func(ctx context.Context, itemUUIDs []string) ([]neodbsdk.ShelfRecord, error)
-	markItemFn      func(ctx context.Context, itemUUID string, input neodbsdk.MarkInput) (*neodbsdk.ActionResult, error)
+	markItemFn          func(ctx context.Context, itemUUID string, input neodbsdk.MarkInput) (
+		*neodbsdk.ActionResult, error,
+	)
+	getMyReviewByItemFn func(ctx context.Context, itemUUID string) (*neodbsdk.Review, error)
+	upsertReviewFn      func(ctx context.Context, itemUUID string, input neodbsdk.ReviewInput) (
+		*neodbsdk.ActionResult, error,
+	)
 }
 
-func (m *mockRemoteClient) Search(ctx context.Context, params neodbsdk.SearchParams) (*neodbsdk.PagedResponse[neodbsdk.Item], error) {
+func (m *mockRemoteClient) Search(
+	ctx context.Context, params neodbsdk.SearchParams,
+) (*neodbsdk.PagedResponse[neodbsdk.Item], error) {
 	return m.searchFn(ctx, params)
 }
 
@@ -33,7 +45,9 @@ func (m *mockRemoteClient) GetAlbum(ctx context.Context, uuid string) (*neodbsdk
 	return m.getAlbumFn(ctx, uuid)
 }
 
-func (m *mockRemoteClient) ListItemPosts(ctx context.Context, uuid string, params neodbsdk.ListPostsParams) (*neodbsdk.PagedResponse[neodbsdk.Post], error) {
+func (m *mockRemoteClient) ListItemPosts(
+	ctx context.Context, uuid string, params neodbsdk.ListPostsParams,
+) (*neodbsdk.PagedResponse[neodbsdk.Post], error) {
 	return m.listItemPostsFn(ctx, uuid, params)
 }
 
@@ -51,11 +65,29 @@ func (m *mockRemoteClient) GetMyMarksByItems(ctx context.Context, itemUUIDs []st
 	return m.getMyMarksByItemsFn(ctx, itemUUIDs)
 }
 
-func (m *mockRemoteClient) MarkItem(ctx context.Context, itemUUID string, input neodbsdk.MarkInput) (*neodbsdk.ActionResult, error) {
+func (m *mockRemoteClient) MarkItem(
+	ctx context.Context, itemUUID string, input neodbsdk.MarkInput,
+) (*neodbsdk.ActionResult, error) {
 	if m.markItemFn == nil {
 		return nil, neodbsdk.ErrTokenRequired
 	}
 	return m.markItemFn(ctx, itemUUID, input)
+}
+
+func (m *mockRemoteClient) GetMyReviewByItem(ctx context.Context, itemUUID string) (*neodbsdk.Review, error) {
+	if m.getMyReviewByItemFn == nil {
+		return nil, neodbsdk.ErrTokenRequired
+	}
+	return m.getMyReviewByItemFn(ctx, itemUUID)
+}
+
+func (m *mockRemoteClient) UpsertReview(
+	ctx context.Context, itemUUID string, input neodbsdk.ReviewInput,
+) (*neodbsdk.ActionResult, error) {
+	if m.upsertReviewFn == nil {
+		return nil, neodbsdk.ErrTokenRequired
+	}
+	return m.upsertReviewFn(ctx, itemUUID, input)
 }
 
 func setupNeoDBServiceTestDB(t *testing.T) {
@@ -106,6 +138,12 @@ func setupNeoDBServiceTestDB(t *testing.T) {
 			raw_json TEXT,
 			fetched_at DATETIME,
 			listened_marked_at DATETIME,
+			review_uuid TEXT DEFAULT '',
+			review_url TEXT DEFAULT '',
+			review_title TEXT DEFAULT '',
+			review_content TEXT,
+			review_visibility INTEGER DEFAULT 0,
+			review_synced_at DATETIME,
 			created_at DATETIME,
 			updated_at DATETIME
 		)`,
@@ -124,12 +162,16 @@ func setupNeoDBServiceTestDB(t *testing.T) {
 	)
 	testutil.SetupTestGlobalMySQL(t, db)
 
-	require.NoError(t, db.Create(&model.Album{
-		ID:          101,
-		Name:        "OK Computer",
-		Artist:      "Radiohead",
-		ReleaseDate: "1997-05-21",
-	}).Error)
+	require.NoError(
+		t, db.Create(
+			&model.Album{
+				ID:          101,
+				Name:        "OK Computer",
+				Artist:      "Radiohead",
+				ReleaseDate: "1997-05-21",
+			},
+		).Error,
+	)
 }
 
 func TestSearchCandidatesDisambiguation(t *testing.T) {
@@ -138,7 +180,9 @@ func TestSearchCandidatesDisambiguation(t *testing.T) {
 	mainRating := 9.3
 	tributeRating := 7.0
 	remote := &mockRemoteClient{
-		searchFn: func(ctx context.Context, params neodbsdk.SearchParams) (*neodbsdk.PagedResponse[neodbsdk.Item], error) {
+		searchFn: func(ctx context.Context, params neodbsdk.SearchParams) (
+			*neodbsdk.PagedResponse[neodbsdk.Item], error,
+		) {
 			if params.Query == "OK Computer" {
 				return &neodbsdk.PagedResponse[neodbsdk.Item]{
 					Data: []neodbsdk.Item{
@@ -159,7 +203,10 @@ func TestSearchCandidatesDisambiguation(t *testing.T) {
 							Tags:         []string{"1997", "Radiohead", "rock"},
 							Credits:      []neodbsdk.Credit{{Role: "artist", Name: "Radiohead"}},
 							LocalizedDescription: []neodbsdk.LocalizedText{
-								{Lang: "zh-cn", Text: "Radiohead 1997年里程碑式的艺术摇滚专辑，深刻探讨现代科技异化与疏离感。"},
+								{
+									Lang: "zh-cn",
+									Text: "Radiohead 1997年里程碑式的艺术摇滚专辑，深刻探讨现代科技异化与疏离感。",
+								},
 							},
 						},
 					},
@@ -193,13 +240,20 @@ func TestSearchCandidatesPinsMarkedListened(t *testing.T) {
 
 	// 高分候选（未标记）与低分候选（用户已标记「已完成」）；期望后者被置顶，前者按评分顺序随后。
 	remote := &mockRemoteClient{
-		searchFn: func(ctx context.Context, params neodbsdk.SearchParams) (*neodbsdk.PagedResponse[neodbsdk.Item], error) {
+		searchFn: func(ctx context.Context, params neodbsdk.SearchParams) (
+			*neodbsdk.PagedResponse[neodbsdk.Item], error,
+		) {
 			return &neodbsdk.PagedResponse[neodbsdk.Item]{
 				Data: []neodbsdk.Item{
-					{UUID: "high-unmarked", Title: "OK Computer", DisplayTitle: "OK Computer", RatingCount: 511,
-						Credits: []neodbsdk.Credit{{Role: "artist", Name: "Radiohead"}}},
-					{UUID: "low-marked", Title: "OK Computer (Deluxe)", DisplayTitle: "OK Computer (Deluxe)", RatingCount: 1,
-						Credits: []neodbsdk.Credit{{Role: "artist", Name: "Radiohead"}}},
+					{
+						UUID: "high-unmarked", Title: "OK Computer", DisplayTitle: "OK Computer", RatingCount: 511,
+						Credits: []neodbsdk.Credit{{Role: "artist", Name: "Radiohead"}},
+					},
+					{
+						UUID: "low-marked", Title: "OK Computer (Deluxe)", DisplayTitle: "OK Computer (Deluxe)",
+						RatingCount: 1,
+						Credits:     []neodbsdk.Credit{{Role: "artist", Name: "Radiohead"}},
+					},
 				},
 			}, nil
 		},
@@ -234,11 +288,15 @@ func TestSearchCandidatesDegradesWithoutToken(t *testing.T) {
 	setupNeoDBServiceTestDB(t)
 
 	remote := &mockRemoteClient{
-		searchFn: func(ctx context.Context, params neodbsdk.SearchParams) (*neodbsdk.PagedResponse[neodbsdk.Item], error) {
+		searchFn: func(ctx context.Context, params neodbsdk.SearchParams) (
+			*neodbsdk.PagedResponse[neodbsdk.Item], error,
+		) {
 			return &neodbsdk.PagedResponse[neodbsdk.Item]{
 				Data: []neodbsdk.Item{
-					{UUID: "only-uuid", Title: "OK Computer", DisplayTitle: "OK Computer", RatingCount: 511,
-						Credits: []neodbsdk.Credit{{Role: "artist", Name: "Radiohead"}}},
+					{
+						UUID: "only-uuid", Title: "OK Computer", DisplayTitle: "OK Computer", RatingCount: 511,
+						Credits: []neodbsdk.Credit{{Role: "artist", Name: "Radiohead"}},
+					},
 				},
 			}, nil
 		},
@@ -285,7 +343,9 @@ func TestBindRefreshUnbindAndBuildContextPreview(t *testing.T) {
 				TrackList:   "1. Airbag\n2. Paranoid Android",
 			}, nil
 		},
-		listItemPostsFn: func(ctx context.Context, uuid string, params neodbsdk.ListPostsParams) (*neodbsdk.PagedResponse[neodbsdk.Post], error) {
+		listItemPostsFn: func(
+			ctx context.Context, uuid string, params neodbsdk.ListPostsParams,
+		) (*neodbsdk.PagedResponse[neodbsdk.Post], error) {
 			if params.Type == neodbsdk.PostTypeComment {
 				return &neodbsdk.PagedResponse[neodbsdk.Post]{
 					Data: []neodbsdk.Post{
@@ -345,7 +405,10 @@ func TestBindRefreshUnbindAndBuildContextPreview(t *testing.T) {
 						Account:         neodbsdk.Account{Username: "critic", DisplayName: "乐评人"},
 						ExtNeoDB: &neodbsdk.ExtNeoDB{
 							RelatedWith: []neodbsdk.ExtNeoDBRelation{
-								{Type: "Review", Content: "真实社区长评：从 Airbag 到 The Tourist 完成了精妙的闭环结构。"},
+								{
+									Type:    "Review",
+									Content: "真实社区长评：从 Airbag 到 The Tourist 完成了精妙的闭环结构。",
+								},
 							},
 						},
 					},
@@ -431,7 +494,9 @@ func TestBuildContextPreviewRedisCacheAndSkipZero(t *testing.T) {
 				},
 			}, nil
 		},
-		listItemPostsFn: func(ctx context.Context, uuid string, params neodbsdk.ListPostsParams) (*neodbsdk.PagedResponse[neodbsdk.Post], error) {
+		listItemPostsFn: func(
+			ctx context.Context, uuid string, params neodbsdk.ListPostsParams,
+		) (*neodbsdk.PagedResponse[neodbsdk.Post], error) {
 			if params.Type == neodbsdk.PostTypeReview {
 				reviewCalls++
 				return &neodbsdk.PagedResponse[neodbsdk.Post]{
@@ -523,17 +588,23 @@ func TestBuildContextPreviewAutoMatchAndNoMatchCache(t *testing.T) {
 	setupNeoDBServiceTestDB(t)
 
 	// 插入一张无明确高置信候选的模糊专辑 102
-	require.NoError(t, model.GetDB().Create(&model.Album{
-		ID:          102,
-		Name:        "Ambiguous Demo",
-		Artist:      "Unknown Artist",
-		ReleaseDate: "2020-01-01",
-	}).Error)
+	require.NoError(
+		t, model.GetDB().Create(
+			&model.Album{
+				ID:          102,
+				Name:        "Ambiguous Demo",
+				Artist:      "Unknown Artist",
+				ReleaseDate: "2020-01-01",
+			},
+		).Error,
+	)
 
 	rating := 9.3
 	searchCalls := 0
 	remote := &mockRemoteClient{
-		searchFn: func(ctx context.Context, params neodbsdk.SearchParams) (*neodbsdk.PagedResponse[neodbsdk.Item], error) {
+		searchFn: func(ctx context.Context, params neodbsdk.SearchParams) (
+			*neodbsdk.PagedResponse[neodbsdk.Item], error,
+		) {
 			searchCalls++
 			if strings.Contains(params.Query, "OK Computer") {
 				return &neodbsdk.PagedResponse[neodbsdk.Item]{
@@ -547,7 +618,10 @@ func TestBuildContextPreviewAutoMatchAndNoMatchCache(t *testing.T) {
 							Tags:         []string{"1997", "Radiohead"},
 							Credits:      []neodbsdk.Credit{{Role: "artist", Name: "Radiohead"}},
 							LocalizedDescription: []neodbsdk.LocalizedText{
-								{Lang: "zh-cn", Text: "Radiohead 1997年里程碑式的艺术摇滚专辑，深刻探讨现代科技异化与疏离感。"},
+								{
+									Lang: "zh-cn",
+									Text: "Radiohead 1997年里程碑式的艺术摇滚专辑，深刻探讨现代科技异化与疏离感。",
+								},
 							},
 						},
 						{
@@ -583,7 +657,9 @@ func TestBuildContextPreviewAutoMatchAndNoMatchCache(t *testing.T) {
 				Company: []string{"Parlophone"},
 			}, nil
 		},
-		listItemPostsFn: func(ctx context.Context, uuid string, params neodbsdk.ListPostsParams) (*neodbsdk.PagedResponse[neodbsdk.Post], error) {
+		listItemPostsFn: func(
+			ctx context.Context, uuid string, params neodbsdk.ListPostsParams,
+		) (*neodbsdk.PagedResponse[neodbsdk.Post], error) {
 			return &neodbsdk.PagedResponse[neodbsdk.Post]{
 				Data: []neodbsdk.Post{
 					{
@@ -591,7 +667,11 @@ func TestBuildContextPreviewAutoMatchAndNoMatchCache(t *testing.T) {
 						FavouritesCount: 6,
 						Account:         neodbsdk.Account{Username: "u1"},
 						ExtNeoDB: &neodbsdk.ExtNeoDB{
-							RelatedWith: []neodbsdk.ExtNeoDBRelation{{Type: "Comment", Content: "自动匹配命中后带出的短评"}},
+							RelatedWith: []neodbsdk.ExtNeoDBRelation{
+								{
+									Type: "Comment", Content: "自动匹配命中后带出的短评",
+								},
+							},
 						},
 					},
 				},
@@ -636,10 +716,13 @@ func TestBuildContextPreviewAutoMatchAndNoMatchCache(t *testing.T) {
 
 func TestOKComputerObjectTagPostsDecodeAndRedisCache(t *testing.T) {
 	requestCount := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requestCount++
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{
+	srv := httptest.NewServer(
+		http.HandlerFunc(
+			func(w http.ResponseWriter, r *http.Request) {
+				requestCount++
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(
+					w, `{
 			"data": [
 				{
 					"id": "ok-post-1",
@@ -664,8 +747,11 @@ func TestOKComputerObjectTagPostsDecodeAndRedisCache(t *testing.T) {
 			],
 			"pages": 1,
 			"count": 2
-		}`)
-	}))
+		}`,
+				)
+			},
+		),
+	)
 	defer srv.Close()
 
 	sdkClient := neodbsdk.NewClient(neodbsdk.WithBaseURL(srv.URL))
@@ -692,11 +778,19 @@ func TestOKComputerObjectTagPostsDecodeAndRedisCache(t *testing.T) {
 func TestMarkAlbumListenedUsesAveragePlayTime(t *testing.T) {
 	setupNeoDBServiceTestDB(t)
 	base := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-	require.NoError(t, model.GetDB().Exec("INSERT INTO track_play_records (album_id, play_time) VALUES (?, ?), (?, ?), (?, ?)",
-		101, base, 101, base.Add(48*time.Hour), 202, base.Add(365*24*time.Hour)).Error)
-	require.NoError(t, model.UpsertAlbumNeoDB(t.Context(), &model.AlbumNeoDB{
-		AlbumID: 101, NeoDBUUID: "album-101", Confirmed: false, Title: "测试专辑",
-	}))
+	require.NoError(
+		t, model.GetDB().Exec(
+			"INSERT INTO track_play_records (album_id, play_time) VALUES (?, ?), (?, ?), (?, ?)",
+			101, base, 101, base.Add(48*time.Hour), 202, base.Add(365*24*time.Hour),
+		).Error,
+	)
+	require.NoError(
+		t, model.UpsertAlbumNeoDB(
+			t.Context(), &model.AlbumNeoDB{
+				AlbumID: 101, NeoDBUUID: "album-101", Confirmed: false, Title: "测试专辑",
+			},
+		),
+	)
 
 	var gotUUID string
 	var gotInput neodbsdk.MarkInput
@@ -741,32 +835,44 @@ func TestMarkAlbumListenedUsesAveragePlayTime(t *testing.T) {
 
 func TestPreviewMarkAlbumListenedWithoutRecords(t *testing.T) {
 	setupNeoDBServiceTestDB(t)
-	require.NoError(t, model.UpsertAlbumNeoDB(t.Context(), &model.AlbumNeoDB{
-		AlbumID: 101, NeoDBUUID: "album-101", Confirmed: true,
-	}))
-	svc := NewServiceWithClient(&mockRemoteClient{
-		getMyMarkFn: func(context.Context, string) (*neodbsdk.ShelfRecord, error) {
-			return nil, &neodbsdk.APIError{StatusCode: http.StatusNotFound}
-		},
-	}, nil)
+	require.NoError(
+		t, model.UpsertAlbumNeoDB(
+			t.Context(), &model.AlbumNeoDB{
+				AlbumID: 101, NeoDBUUID: "album-101", Confirmed: true,
+			},
+		),
+	)
+	svc := NewServiceWithClient(
+		&mockRemoteClient{
+			getMyMarkFn: func(context.Context, string) (*neodbsdk.ShelfRecord, error) {
+				return nil, &neodbsdk.APIError{StatusCode: http.StatusNotFound}
+			},
+		}, nil,
+	)
 	_, err := svc.PreviewMarkAlbumListened(t.Context(), 101)
 	require.ErrorIs(t, err, ErrAlbumHasNoPlayRecords)
 }
 
 func TestPreviewMarkAlbumListenedPersistsRemoteCompleteWithoutPlayRecords(t *testing.T) {
 	setupNeoDBServiceTestDB(t)
-	require.NoError(t, model.UpsertAlbumNeoDB(t.Context(), &model.AlbumNeoDB{
-		AlbumID: 101, NeoDBUUID: "album-101", Confirmed: true,
-	}))
+	require.NoError(
+		t, model.UpsertAlbumNeoDB(
+			t.Context(), &model.AlbumNeoDB{
+				AlbumID: 101, NeoDBUUID: "album-101", Confirmed: true,
+			},
+		),
+	)
 	remoteMarkedAt := time.Date(2022, 8, 9, 10, 11, 12, 0, time.FixedZone("NeoDB", 8*60*60))
-	svc := NewServiceWithClient(&mockRemoteClient{
-		getMyMarkFn: func(context.Context, string) (*neodbsdk.ShelfRecord, error) {
-			return &neodbsdk.ShelfRecord{
-				ShelfType:   string(neodbsdk.ShelfComplete),
-				CreatedTime: remoteMarkedAt,
-			}, nil
-		},
-	}, nil)
+	svc := NewServiceWithClient(
+		&mockRemoteClient{
+			getMyMarkFn: func(context.Context, string) (*neodbsdk.ShelfRecord, error) {
+				return &neodbsdk.ShelfRecord{
+					ShelfType:   string(neodbsdk.ShelfComplete),
+					CreatedTime: remoteMarkedAt,
+				}, nil
+			},
+		}, nil,
+	)
 
 	preview, err := svc.PreviewMarkAlbumListened(t.Context(), 101)
 	require.NoError(t, err)
@@ -783,21 +889,29 @@ func TestLockedAlbumFreezesNeoDBMetaOps(t *testing.T) {
 	setupNeoDBServiceTestDB(t)
 	// 将专辑置为已锁定 (sync_status=4) 并预置一条绑定，验证元数据维护全部被冻结。
 	require.NoError(t, model.GetDB().Exec("UPDATE album SET sync_status = 4 WHERE id = 101").Error)
-	require.NoError(t, model.UpsertAlbumNeoDB(t.Context(), &model.AlbumNeoDB{
-		AlbumID: 101, NeoDBUUID: "album-101", Confirmed: true, Title: "锁定专辑",
-	}))
+	require.NoError(
+		t, model.UpsertAlbumNeoDB(
+			t.Context(), &model.AlbumNeoDB{
+				AlbumID: 101, NeoDBUUID: "album-101", Confirmed: true, Title: "锁定专辑",
+			},
+		),
+	)
 	base := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
-	require.NoError(t, model.GetDB().Exec("INSERT INTO track_play_records (album_id, play_time) VALUES (?, ?)", 101, base).Error)
+	require.NoError(
+		t, model.GetDB().Exec("INSERT INTO track_play_records (album_id, play_time) VALUES (?, ?)", 101, base).Error,
+	)
 
-	svc := NewServiceWithClient(&mockRemoteClient{
-		getMyMarkFn: func(context.Context, string) (*neodbsdk.ShelfRecord, error) {
-			// 远端尚无个人标记（404）：走本地流水推算完成时间的路径。
-			return nil, &neodbsdk.APIError{StatusCode: http.StatusNotFound}
-		},
-		markItemFn: func(_ context.Context, _ string, _ neodbsdk.MarkInput) (*neodbsdk.ActionResult, error) {
-			return &neodbsdk.ActionResult{Message: "ok"}, nil
-		},
-	}, nil)
+	svc := NewServiceWithClient(
+		&mockRemoteClient{
+			getMyMarkFn: func(context.Context, string) (*neodbsdk.ShelfRecord, error) {
+				// 远端尚无个人标记（404）：走本地流水推算完成时间的路径。
+				return nil, &neodbsdk.APIError{StatusCode: http.StatusNotFound}
+			},
+			markItemFn: func(_ context.Context, _ string, _ neodbsdk.MarkInput) (*neodbsdk.ActionResult, error) {
+				return &neodbsdk.ActionResult{Message: "ok"}, nil
+			},
+		}, nil,
+	)
 
 	_, err := svc.BindAlbum(t.Context(), 101, "album-locked-target", true)
 	require.ErrorIs(t, err, ErrAlbumLocked, "锁定专辑禁止绑定 NeoDB 条目")
@@ -809,4 +923,185 @@ func TestLockedAlbumFreezesNeoDBMetaOps(t *testing.T) {
 	marked, err := svc.MarkAlbumListened(t.Context(), 101)
 	require.NoError(t, err, "标记已听不受锁定限制")
 	require.NotNil(t, marked.ListenedMarkedAt)
+}
+
+func TestGetAndPublishAlbumReview(t *testing.T) {
+	setupNeoDBServiceTestDB(t)
+	ctx := t.Context()
+
+	// 未绑定时直接返回 ErrAlbumNotBound
+	emptySvc := NewServiceWithClient(&mockRemoteClient{}, nil)
+	_, err := emptySvc.GetAlbumReview(ctx, 101)
+	require.ErrorIs(t, err, ErrAlbumNotBound)
+
+	require.NoError(
+		t, model.UpsertAlbumNeoDB(
+			ctx, &model.AlbumNeoDB{
+				AlbumID:   101,
+				NeoDBUUID: "album-uuid-101",
+				NeoDBURL:  "https://neodb.social/album/album-uuid-101",
+				Title:     "24'相见恨晚",
+				Confirmed: true,
+			},
+		),
+	)
+
+	// 1. 远端无长评（404）返回 exists=false
+	svcNotFound := NewServiceWithClient(
+		&mockRemoteClient{
+			getMyReviewByItemFn: func(context.Context, string) (*neodbsdk.Review, error) {
+				return nil, &neodbsdk.APIError{StatusCode: http.StatusNotFound}
+			},
+		}, nil,
+	)
+	view, err := svcNotFound.GetAlbumReview(ctx, 101)
+	require.NoError(t, err)
+	require.False(t, view.Exists)
+	require.Equal(t, "album-uuid-101", view.NeoDBUUID)
+
+	// 2. 缺少 Token 返回 ErrNeoDBTokenNotConfigured
+	_, err = emptySvc.GetAlbumReview(ctx, 101)
+	require.ErrorIs(t, err, ErrNeoDBTokenNotConfigured)
+
+	// 3. 参数校验失败
+	_, err = svcNotFound.PublishAlbumReview(
+		ctx, 101, PublishAlbumReviewInput{Title: "  ", Content: "正文", Visibility: 0},
+	)
+	require.ErrorIs(t, err, ErrInvalidReviewInput)
+	_, err = svcNotFound.PublishAlbumReview(
+		ctx, 101, PublishAlbumReviewInput{Title: "标题", Content: "  ", Visibility: 0},
+	)
+	require.ErrorIs(t, err, ErrInvalidReviewInput)
+	_, err = svcNotFound.PublishAlbumReview(
+		ctx, 101, PublishAlbumReviewInput{Title: "标题", Content: "正文", Visibility: 9},
+	)
+	require.ErrorIs(t, err, ErrInvalidReviewInput)
+
+	// 4. 正常发布长评并失效缓存、回查权威 URL
+	var capturedInput neodbsdk.ReviewInput
+	publishedAt := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	getCalls := 0
+	cache := &memPostsCache{
+		data: map[string]string{
+			postsCacheKey("album-uuid-101", neodbsdk.PostTypeReview): "stale",
+		},
+	}
+	svc := newServiceWithDeps(
+		&mockRemoteClient{
+			upsertReviewFn: func(
+				_ context.Context, itemUUID string, input neodbsdk.ReviewInput,
+			) (*neodbsdk.ActionResult, error) {
+				require.Equal(t, "album-uuid-101", itemUUID)
+				capturedInput = input
+				return &neodbsdk.ActionResult{Message: "ok"}, nil
+			},
+			getMyReviewByItemFn: func(_ context.Context, itemUUID string) (*neodbsdk.Review, error) {
+				getCalls++
+				require.Equal(t, "album-uuid-101", itemUUID)
+				return &neodbsdk.Review{
+					UUID:        "rev-uuid-9",
+					URL:         "/review/rev-uuid-9",
+					Title:       "我的长评标题",
+					Content:     "长评正文",
+					Visibility:  1,
+					CreatedTime: publishedAt,
+				}, nil
+			},
+		}, cache, nil,
+	)
+
+	res, err := svc.PublishAlbumReview(
+		ctx, 101, PublishAlbumReviewInput{
+			Title:           "我的长评标题",
+			Content:         "长评正文",
+			Visibility:      1,
+			PostToFediverse: false,
+		},
+	)
+	require.NoError(t, err)
+	require.True(t, res.Exists)
+	require.Equal(t, "rev-uuid-9", res.ReviewUUID)
+	require.Equal(t, "https://neodb.social/review/rev-uuid-9", res.ReviewURL)
+	require.Equal(t, 1, getCalls)
+	require.Equal(t, "我的长评标题", capturedInput.Title)
+	require.Equal(t, "长评正文", capturedInput.Content)
+	require.NotNil(t, capturedInput.Body)
+	require.Equal(t, "长评正文", *capturedInput.Body)
+	require.Equal(t, 1, capturedInput.Visibility)
+	_, stillCached := cache.Get(ctx, postsCacheKey("album-uuid-101", neodbsdk.PostTypeReview))
+	require.False(t, stillCached, "发布长评后应失效 NeoDB 长评缓存")
+
+	// 验证长评已持久化到本地 album_neodb 快照
+	stored, err := model.GetAlbumNeoDBByAlbumID(ctx, 101)
+	require.NoError(t, err)
+	require.Equal(t, "rev-uuid-9", stored.ReviewUUID)
+	require.Equal(t, "https://neodb.social/review/rev-uuid-9", stored.ReviewURL)
+	require.Equal(t, "我的长评标题", stored.ReviewTitle)
+	require.Equal(t, "长评正文", stored.ReviewContent)
+	require.Equal(t, 1, stored.ReviewVisibility)
+	require.NotNil(t, stored.ReviewSyncedAt)
+
+	// 5. 刷新远端专辑元数据（相同 UUID）时必须保留本地长评快照
+	require.NoError(
+		t, model.UpsertAlbumNeoDB(
+			ctx, &model.AlbumNeoDB{
+				AlbumID:   101,
+				NeoDBUUID: "album-uuid-101",
+				Title:     "24'相见恨晚（刷新）",
+				Confirmed: true,
+			},
+		),
+	)
+	afterRefresh, err := model.GetAlbumNeoDBByAlbumID(ctx, 101)
+	require.NoError(t, err)
+	require.Equal(t, "我的长评标题", afterRefresh.ReviewTitle)
+	require.Equal(t, "长评正文", afterRefresh.ReviewContent)
+	require.NotNil(t, afterRefresh.ReviewSyncedAt)
+
+	// 6. 默认读取优先返回本地快照（零远端调用，毫秒级秒开）
+	remoteCalls := 0
+	remoteSvc := NewServiceWithClient(
+		&mockRemoteClient{
+			getMyReviewByItemFn: func(context.Context, string) (*neodbsdk.Review, error) {
+				remoteCalls++
+				return &neodbsdk.Review{
+					UUID:    "rev-uuid-9",
+					Title:   "远端更新后的标题",
+					Content: "远端正文",
+				}, nil
+			},
+		}, nil,
+	)
+	localView, err := remoteSvc.GetAlbumReview(ctx, 101)
+	require.NoError(t, err)
+	require.Equal(t, 0, remoteCalls, "有本地快照时默认不应请求 NeoDB 远端")
+	require.Equal(t, "我的长评标题", localView.Title)
+
+	// 7. forceRemote=true 时强制同步远端并回写本地快照
+	forcedView, err := remoteSvc.GetAlbumReviewWithOptions(ctx, 101, true)
+	require.NoError(t, err)
+	require.Equal(t, 1, remoteCalls)
+	require.Equal(t, "远端更新后的标题", forcedView.Title)
+	reloaded, err := model.GetAlbumNeoDBByAlbumID(ctx, 101)
+	require.NoError(t, err)
+	require.Equal(t, "远端更新后的标题", reloaded.ReviewTitle)
+}
+
+type memPostsCache struct {
+	data map[string]string
+}
+
+func (c *memPostsCache) Get(_ context.Context, key string) (string, bool) {
+	v, ok := c.data[key]
+	return v, ok
+}
+
+func (c *memPostsCache) Set(_ context.Context, key string, val string, _ time.Duration) {
+	c.data[key] = val
+}
+
+func (c *memPostsCache) Delete(_ context.Context, keys ...string) {
+	for _, k := range keys {
+		delete(c.data, k)
+	}
 }

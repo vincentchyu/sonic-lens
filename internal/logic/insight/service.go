@@ -47,6 +47,10 @@ type Service interface {
 	GetInsightOnly(ctx context.Context, artist, album, track string, trackNumber, discNumber int8) (
 		[]*InsightWithScore, error,
 	)
+	// GetInsightOnlyByTrackID 优先按 track_id 直查音眸解析结果，缺少 trackID 时回退到身份字符串匹配。
+	GetInsightOnlyByTrackID(
+		ctx context.Context, trackID int64, artist, album, track string, trackNumber, discNumber int8,
+	) ([]*InsightWithScore, error)
 	// GetAlbumInsightOnly 仅从数据库获取已有的专辑解析结果，不触发 AI 分析
 	GetAlbumInsightOnly(ctx context.Context, albumID int64) ([]*model.AlbumInsight, error)
 	// GetOrCreateAlbumInsight 获取或创建某张专辑的解析结果，第二个返回值表示是否命中缓存
@@ -109,6 +113,10 @@ type Service interface {
 	GetLyricsAsync(
 		ctx context.Context, artist, album, track string, trackNumber, discNumber int8, force bool,
 	) (*GetLyricsResult, error)
+	// FactCheckInsight 对指定曲目或专辑音眸执行基于本地事实包与云端模型的事实核查（只读，不修改原音眸）。
+	FactCheckInsight(
+		ctx context.Context, targetType common.AnalysisTargetType, insightID int64, provider, modelName string,
+	) (*ai.FactCheckResult, error)
 }
 
 // GetLyricsResult 描述曲目歌词查询或异步触发结果。
@@ -214,29 +222,58 @@ func normalizeInsightAlbumTitle(album string) string {
 func (s *serviceImpl) GetInsightOnly(
 	ctx context.Context, artist, album, track string, trackNumber, discNumber int8,
 ) ([]*InsightWithScore, error) {
+	return s.GetInsightOnlyByTrackID(ctx, 0, artist, album, track, trackNumber, discNumber)
+}
+
+// GetInsightOnlyByTrackID 优先按主键 track_id 直查音眸与关联专辑，避免同名曲目/脏 album 字段串台。
+func (s *serviceImpl) GetInsightOnlyByTrackID(
+	ctx context.Context, trackID int64, artist, album, track string, trackNumber, discNumber int8,
+) ([]*InsightWithScore, error) {
 	artist = strings.TrimSpace(artist)
 	album = normalizeInsightAlbumTitle(album)
 	track = strings.TrimSpace(track)
 
-	trackObj, _ := model.GetTrackByIdentity(ctx, artist, album, track, trackNumber, discNumber)
+	var trackObj *model.Track
 	lookup := model.TrackInsightLookup{Artist: artist, Album: album, Track: track}
-	if trackObj != nil {
-		lookup.TrackID = trackObj.ID
+	if trackID > 0 {
+		lookup.TrackID = trackID
+		if fetched, err := model.GetTrackByID(ctx, trackID); err == nil && fetched != nil {
+			trackObj = fetched
+			if lookup.Artist == "" {
+				lookup.Artist = strings.TrimSpace(fetched.Artist)
+			}
+			if lookup.Album == "" {
+				lookup.Album = normalizeInsightAlbumTitle(fetched.Album)
+			}
+			if lookup.Track == "" {
+				lookup.Track = strings.TrimSpace(fetched.Track)
+			}
+		}
+	} else {
+		trackObj, _ = model.GetTrackByIdentity(ctx, artist, album, track, trackNumber, discNumber)
+		if trackObj != nil {
+			lookup.TrackID = trackObj.ID
+		}
 	}
+
 	insights, err := model.GetTrackInsightsByLookup(ctx, lookup)
 	if err != nil {
 		return nil, err
 	}
 
 	var albumID int64
-	trackID := int64(0)
-	if trackObj != nil && trackObj.ID > 0 {
-		trackID = trackObj.ID
-	} else if len(insights) > 0 && insights[0].TrackID > 0 {
-		trackID = insights[0].TrackID
+	resolvedTrackID := trackID
+	if resolvedTrackID <= 0 {
+		if trackObj != nil && trackObj.ID > 0 {
+			resolvedTrackID = trackObj.ID
+		} else if len(insights) > 0 && insights[0].TrackID > 0 {
+			resolvedTrackID = insights[0].TrackID
+		}
 	}
-	if trackID > 0 {
-		if ta, taErr := model.GetTrackAlbumByTrackID(ctx, trackID); taErr == nil && ta != nil && ta.AlbumID > 0 {
+	if resolvedTrackID > 0 {
+		if ta, taErr := model.GetTrackAlbumByTrackID(
+			ctx, resolvedTrackID,
+		); taErr == nil && ta != nil && ta.AlbumID > 0 {
 			albumID = ta.AlbumID
 		}
 	}
@@ -404,18 +441,53 @@ func (s *serviceImpl) getOrCreateAlbumInsightWithOptions(
 		},
 	)
 
-	feedbackCtx := ""
-	if negativeFeedbacks, fbErr := model.GetNegativeAlbumFeedbacksByLookup(
-		ctx, lookup,
-	); fbErr == nil && len(negativeFeedbacks) > 0 {
-		feedbackCtx = buildAlbumNegativeFeedbackContext(negativeFeedbacks)
-		if feedbackCtx != "" {
-			log.Info(
-				ctx,
-				"检测到历史差评反馈，将注入到专辑分析上下文",
-				zap.String("feedback", feedbackCtx),
-			)
+	llm, err := s.getLLMProvider(selection)
+	if err != nil {
+		log.Error(
+			ctx,
+			"获取专辑分析模型失败",
+			zap.Int64("album_id", albumID),
+			zap.String("artist", detail.Artist),
+			zap.String("album", detail.Name),
+			zap.Error(err),
+		)
+		return nil, false, err
+	}
+
+	var albumFeedbackHistory []*InsightFeedbackHistoryItem
+	var albumSnapshots map[int64]*insightSourceSnapshot
+	if feedbacks, fbErr := model.GetAlbumFeedbacksByLookup(ctx, lookup); fbErr == nil && len(feedbacks) > 0 {
+		albumFeedbackHistory = convertAlbumFeedbackHistory(feedbacks)
+		if shouldDistillFeedback(filterEffectiveFeedbackHistory(albumFeedbackHistory)) {
+			if insightIDs := collectFeedbackInsightIDs(albumFeedbackHistory); len(insightIDs) > 0 {
+				if sourceInsights, srcErr := model.GetAlbumInsightsByIDs(ctx, insightIDs); srcErr == nil {
+					albumSnapshots = buildAlbumSourceSnapshots(sourceInsights)
+				} else {
+					log.Warn(ctx, "加载被评专辑音眸原文切片失败，将继续无切片提纯", zap.Error(srcErr))
+				}
+			}
 		}
+	}
+	feedbackCtx := resolveFeedbackContext(
+		ctx, feedbackContextResolveInput{
+			TargetType:        common.AnalysisTargetTypeAlbum,
+			TargetKey:         model.BuildLLMCallLogAlbumKey(detail.ID),
+			TargetTitle:       detail.Artist + " - " + detail.Name,
+			Artist:            detail.Artist,
+			Album:             detail.Name,
+			History:           albumFeedbackHistory,
+			SourceSnapshots:   albumSnapshots,
+			RequestedProvider: selection.RequestedProvider,
+			RequestedModel:    selection.RequestedModel,
+			ProgressStepCode:  common.InsightJobStepDistillFeedback,
+		}, llm,
+	)
+	if feedbackCtx != "" {
+		log.Info(
+			ctx,
+			"检测到历史正负反馈，将注入到专辑分析上下文",
+			zap.String("feedback", feedbackCtx),
+		)
 	}
 
 	extCtx, extAuditMeta := resolveAlbumExternalContext(ctx, s.neodbService, detail.ID, extOpts)
@@ -433,19 +505,6 @@ func (s *serviceImpl) getOrCreateAlbumInsightWithOptions(
 		FeedbackContext:   feedbackCtx,
 		RequestedProvider: selection.RequestedProvider,
 		RequestedModel:    selection.RequestedModel,
-	}
-
-	llm, err := s.getLLMProvider(selection)
-	if err != nil {
-		log.Error(
-			ctx,
-			"获取专辑分析模型失败",
-			zap.Int64("album_id", albumID),
-			zap.String("artist", detail.Artist),
-			zap.String("album", detail.Name),
-			zap.Error(err),
-		)
-		return nil, false, err
 	}
 
 	common.ReportInsightJobProgress(
@@ -644,16 +703,19 @@ func (s *serviceImpl) GetOrCreateTrackInsight(
 		)
 	}
 
-	// 查询历史差评反馈，用于改进分析质量
-	feedbackCtx := ""
-	if negativeFeedbacks, fbErr := model.GetNegativeFeedbacksByLookup(
-		ctx, lookup,
-	); fbErr == nil && len(negativeFeedbacks) > 0 {
-		feedbackCtx = buildTrackNegativeFeedbackContext(negativeFeedbacks)
-		if feedbackCtx != "" {
-			log.Info(ctx, "检测到历史差评反馈，将注入到分析上下文", zap.String("feedback", feedbackCtx))
-		}
+	llm, err := s.getLLMProvider(selection)
+	if err != nil {
+		log.Error(
+			ctx,
+			"获取分析模型失败",
+			zap.String("artist", artist),
+			zap.String("album", album),
+			zap.String("track", track),
+			zap.Error(err),
+		)
+		return nil, false, err
 	}
+
 	prepareNote := ""
 	if strings.TrimSpace(lyrics) == "" {
 		prepareNote = "未命中歌词，将基于曲目信息分析"
@@ -665,6 +727,40 @@ func (s *serviceImpl) GetOrCreateTrackInsight(
 			Note:     prepareNote,
 		},
 	)
+
+	// 查询历史正负反馈，超阈值时调用 AI 提纯并结合被评原文切片消解指代
+	var trackFeedbackHistory []*InsightFeedbackHistoryItem
+	var trackSnapshots map[int64]*insightSourceSnapshot
+	if feedbacks, fbErr := model.GetTrackFeedbacksByLookup(ctx, lookup); fbErr == nil && len(feedbacks) > 0 {
+		trackFeedbackHistory = convertTrackFeedbackHistory(feedbacks)
+		if shouldDistillFeedback(filterEffectiveFeedbackHistory(trackFeedbackHistory)) {
+			if insightIDs := collectFeedbackInsightIDs(trackFeedbackHistory); len(insightIDs) > 0 {
+				if sourceInsights, srcErr := model.GetTrackInsightsByIDs(ctx, insightIDs); srcErr == nil {
+					trackSnapshots = buildTrackSourceSnapshots(sourceInsights)
+				} else {
+					log.Warn(ctx, "加载被评曲目音眸原文切片失败，将继续无切片提纯", zap.Error(srcErr))
+				}
+			}
+		}
+	}
+	feedbackCtx := resolveFeedbackContext(
+		ctx, feedbackContextResolveInput{
+			TargetType:        common.AnalysisTargetTypeTrack,
+			TargetKey:         model.BuildLLMCallLogTrackKey(artist, album, track),
+			TargetTitle:       artist + " - " + track,
+			Artist:            artist,
+			Album:             album,
+			Track:             track,
+			History:           trackFeedbackHistory,
+			SourceSnapshots:   trackSnapshots,
+			RequestedProvider: selection.RequestedProvider,
+			RequestedModel:    selection.RequestedModel,
+			ProgressStepCode:  common.InsightJobStepDistillFeedback,
+		}, llm,
+	)
+	if feedbackCtx != "" {
+		log.Info(ctx, "检测到历史正负反馈，将注入到分析上下文", zap.String("feedback", feedbackCtx))
+	}
 
 	trackAlbumCtx, trackAlbumAudit := resolveTrackAlbumContext(ctx, trackObj, artist, album)
 
@@ -682,18 +778,6 @@ func (s *serviceImpl) GetOrCreateTrackInsight(
 		RequestedModel:    selection.RequestedModel,
 	}
 
-	llm, err := s.getLLMProvider(selection)
-	if err != nil {
-		log.Error(
-			ctx,
-			"获取分析模型失败",
-			zap.String("artist", artist),
-			zap.String("album", album),
-			zap.String("track", track),
-			zap.Error(err),
-		)
-		return nil, false, err
-	}
 	isMultiStep := usesMultiStepTrackAnalysis(selection.Platform)
 	if !isMultiStep {
 		common.ReportInsightJobProgress(
@@ -889,14 +973,49 @@ func (s *serviceImpl) GetOrCreateInsightStream(
 		log.Warn(ctx, "获取歌词失败，流式分析使用空歌词", zap.Error(err))
 	}
 
-	// 查询历史差评反馈，用于改进分析质量
+	llm, err := s.getLLMProvider(selection)
+	if err != nil {
+		log.Error(
+			ctx,
+			"获取流式分析模型失败",
+			zap.String("artist", artist),
+			zap.String("album", album),
+			zap.String("track", track),
+			zap.Error(err),
+		)
+		return nil, false, err
+	}
+
+	// 查询历史正负反馈，超阈值时调用 AI 提纯并结合被评原文切片消解指代
 	feedbackCtx := ""
-	if negativeFeedbacks, fbErr := model.GetNegativeFeedbacksByLookup(
-		ctx, lookup,
-	); fbErr == nil && len(negativeFeedbacks) > 0 {
-		feedbackCtx = buildTrackNegativeFeedbackContext(negativeFeedbacks)
+	if feedbacks, fbErr := model.GetTrackFeedbacksByLookup(ctx, lookup); fbErr == nil && len(feedbacks) > 0 {
+		history := convertTrackFeedbackHistory(feedbacks)
+		var snapshots map[int64]*insightSourceSnapshot
+		if shouldDistillFeedback(filterEffectiveFeedbackHistory(history)) {
+			if insightIDs := collectFeedbackInsightIDs(history); len(insightIDs) > 0 {
+				if sourceInsights, srcErr := model.GetTrackInsightsByIDs(ctx, insightIDs); srcErr == nil {
+					snapshots = buildTrackSourceSnapshots(sourceInsights)
+				} else {
+					log.Warn(ctx, "加载被评曲目音眸原文切片失败，将继续无切片提纯", zap.Error(srcErr))
+				}
+			}
+		}
+		feedbackCtx = resolveFeedbackContext(
+			ctx, feedbackContextResolveInput{
+				TargetType:        common.AnalysisTargetTypeTrack,
+				TargetKey:         model.BuildLLMCallLogTrackKey(artist, album, track),
+				TargetTitle:       artist + " - " + track,
+				Artist:            artist,
+				Album:             album,
+				Track:             track,
+				History:           history,
+				SourceSnapshots:   snapshots,
+				RequestedProvider: selection.RequestedProvider,
+				RequestedModel:    selection.RequestedModel,
+			}, llm,
+		)
 		if feedbackCtx != "" {
-			log.Info(ctx, "检测到历史差评反馈，将注入到流式分析上下文", zap.String("feedback", feedbackCtx))
+			log.Info(ctx, "检测到历史正负反馈，将注入到流式分析上下文", zap.String("feedback", feedbackCtx))
 		}
 	}
 
@@ -912,18 +1031,6 @@ func (s *serviceImpl) GetOrCreateInsightStream(
 		RequestedModel:    selection.RequestedModel,
 	}
 
-	llm, err := s.getLLMProvider(selection)
-	if err != nil {
-		log.Error(
-			ctx,
-			"获取流式分析模型失败",
-			zap.String("artist", artist),
-			zap.String("album", album),
-			zap.String("track", track),
-			zap.Error(err),
-		)
-		return nil, false, err
-	}
 	ch, err := llm.AnalyzeTrackStream(ctx, llmReq)
 	if err != nil {
 		log.Error(
@@ -1105,7 +1212,9 @@ func getInsightByID(ctx context.Context, id int64) (*model.TrackInsight, error) 
 		return nil, err
 	}
 	if insight != nil && insight.TrackID > 0 {
-		if ta, taErr := model.GetTrackAlbumByTrackID(ctx, insight.TrackID); taErr == nil && ta != nil && ta.AlbumID > 0 {
+		if ta, taErr := model.GetTrackAlbumByTrackID(
+			ctx, insight.TrackID,
+		); taErr == nil && ta != nil && ta.AlbumID > 0 {
 			insight.AlbumID = ta.AlbumID
 		}
 	}
@@ -1190,7 +1299,7 @@ func (s *serviceImpl) saveTrackLyrics(
 	synced := lyrics.IsSyncedLRC(lyricsText)
 
 	if overwriteExisting {
-		if existing, err := model.GetTrackLyricsByLookup(ctx, lookup); err == nil && existing != nil {
+		if existing, err := model.GetTrackLyricsExactByLookup(ctx, lookup); err == nil && existing != nil {
 			existing.LyricsOriginal = lyricsText
 			existing.LyricsSource = source
 			existing.LangCode = langCode
@@ -1820,6 +1929,11 @@ func sortAlbumInsightsByTotalScore(ctx context.Context, insights []*model.AlbumI
 }
 
 func sortTrackInsightsWithScoreMap(insights []*model.TrackInsight, scoreMap map[int64]int) {
+	for _, insight := range insights {
+		if insight != nil {
+			insight.TotalScore = scoreMap[insight.ID]
+		}
+	}
 	slices.SortStableFunc(
 		insights, func(a, b *model.TrackInsight) int {
 			leftScore := scoreMap[a.ID]
@@ -1839,6 +1953,11 @@ func sortTrackInsightsWithScoreMap(insights []*model.TrackInsight, scoreMap map[
 }
 
 func sortAlbumInsightsWithScoreMap(insights []*model.AlbumInsight, scoreMap map[int64]int) {
+	for _, insight := range insights {
+		if insight != nil {
+			insight.TotalScore = scoreMap[insight.ID]
+		}
+	}
 	slices.SortStableFunc(
 		insights, func(a, b *model.AlbumInsight) int {
 			leftScore := scoreMap[a.ID]
@@ -2012,45 +2131,12 @@ func buildAlbumNegativeFeedbackContext(feedbacks []*model.AlbumInsightFeedback) 
 }
 
 func buildNegativeFeedbackContext(history []*InsightFeedbackHistoryItem) string {
-	if len(history) == 0 {
+	effective := filterEffectiveFeedbackHistory(history)
+	if len(effective) == 0 {
 		return ""
 	}
-
-	reasonCounts := make(map[string]int)
-	sectionCounts := make(map[string]int)
-	commentLines := make([]string, 0, 3)
-	for _, item := range history {
-		if item == nil || item.Score >= 0 {
-			continue
-		}
-		for _, reason := range item.ReasonCodes {
-			if trimmed := strings.TrimSpace(reason); trimmed != "" {
-				reasonCounts[trimmed]++
-			}
-		}
-		if section := strings.TrimSpace(item.SectionKey); section != "" {
-			sectionCounts[section]++
-		}
-		if comment := truncatePromptText(item.Comment, 180); comment != "" && len(commentLines) < 3 {
-			commentLines = append(commentLines, comment)
-		}
-	}
-	if len(reasonCounts) == 0 && len(sectionCounts) == 0 && len(commentLines) == 0 {
-		return ""
-	}
-
-	lines := []string{"用户之前对分析提出过这些负反馈，请在本次结果中尽量避免重复这些问题："}
-	if topReasons := topCountKeys(reasonCounts, 4); len(topReasons) > 0 {
-		lines = append(lines, "高频问题标签："+strings.Join(topReasons, "、"))
-	}
-	if sections := topCountKeys(sectionCounts, 3); len(sections) > 0 {
-		lines = append(lines, "重点被指出的问题分区："+strings.Join(sections, "、"))
-	}
-	for index, comment := range commentLines {
-		lines = append(lines, fmt.Sprintf("最近负反馈 %d：%s", index+1, comment))
-	}
-
-	return strings.Join(lines, "\n")
+	reasonCounts, sectionCounts := collectFeedbackStats(effective)
+	return renderFeedbackBudgetedFallback(effective, reasonCounts, sectionCounts, false)
 }
 
 func topCountKeys(counts map[string]int, limit int) []string {

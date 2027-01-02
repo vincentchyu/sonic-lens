@@ -12,7 +12,7 @@ export function mountArtistPicker(slot, {
         <div class="artist-picker" style="position:relative;">
             <input class="input" type="hidden" name="${esc(name)}" value="${esc(initial)}">
             <input class="input" type="search" autocomplete="off" aria-label="搜索艺术家" placeholder="${esc(placeholder)}" value="${esc(initial)}" ${readOnly ? 'disabled' : ''}>
-            <div class="artist-picker-options" role="listbox" hidden style="position:absolute;z-index:30;top:calc(100% + 4px);left:0;right:0;max-height:260px;overflow:auto;background:var(--panel,#1b1e26);border:1px solid var(--border,#343844);border-radius:8px;box-shadow:0 10px 28px rgba(0,0,0,.35);"></div>
+            <div class="artist-picker-options" role="listbox" hidden style="position:absolute;z-index:30;top:calc(100% + 4px);left:0;right:0;max-height:260px;overflow:auto;background:var(--bg-surface);color:var(--text-main);border:1px solid var(--border);border-radius:8px;box-shadow:var(--shadow);"></div>
             <span class="form-hint" aria-live="polite"></span>
         </div>`;
     const hidden = slot.querySelector(`input[type="hidden"]`);
@@ -39,7 +39,7 @@ export function mountArtistPicker(slot, {
                 button.type = 'button';
                 button.setAttribute('role', 'option');
                 button.className = 'artist-picker-option';
-                button.style.cssText = 'display:flex;width:100%;justify-content:space-between;gap:12px;padding:9px 12px;text-align:left;background:transparent;border:0;border-bottom:1px solid var(--border,#343844);color:inherit;cursor:pointer;';
+                button.style.cssText = 'display:flex;width:100%;justify-content:space-between;gap:12px;padding:9px 12px;text-align:left;background:transparent;border:0;border-bottom:1px solid var(--border);color:var(--text-main);cursor:pointer;';
                 const label = document.createElement('span');
                 label.textContent = item.artist_name || '';
                 const meta = document.createElement('span');

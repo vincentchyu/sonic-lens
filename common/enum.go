@@ -209,6 +209,7 @@ const (
 	PendingAlbumGroupSortPriority   PendingAlbumGroupSort = "priority"
 	PendingAlbumGroupSortLatestPlay PendingAlbumGroupSort = "latest_play"
 	PendingAlbumGroupSortPlayCount  PendingAlbumGroupSort = "play_count"
+	PendingAlbumGroupSortTrackCount PendingAlbumGroupSort = "track_count"
 )
 
 // ParsePendingAlbumGroupSort 将外部排序参数归一化为合法排序枚举，未知值回退为 priority。
@@ -218,6 +219,8 @@ func ParsePendingAlbumGroupSort(value string) PendingAlbumGroupSort {
 		return PendingAlbumGroupSortLatestPlay
 	case PendingAlbumGroupSortPlayCount:
 		return PendingAlbumGroupSortPlayCount
+	case PendingAlbumGroupSortTrackCount:
+		return PendingAlbumGroupSortTrackCount
 	default:
 		return PendingAlbumGroupSortPriority
 	}

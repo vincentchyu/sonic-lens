@@ -1,8 +1,8 @@
-import { api } from '../core/api.js';
-import { esc, fmtTime, prettyJSON, outboxStatusMeta, filterChip } from '../core/format.js';
-import { renderDataTable } from '../components/data_table.js';
-import { openJSONDrawer } from '../components/edit_drawer.js';
-import { showToast } from '../components/toast.js';
+import {api} from '../core/api.js';
+import {esc, filterChip, fmtTime, outboxStatusMeta} from '../core/format.js';
+import {renderDataTable} from '../components/data_table.js';
+import {openJSONDrawer} from '../components/edit_drawer.js';
+import {showToast} from '../components/toast.js';
 
 export async function renderScrobbleOutbox(root, ctx) {
     const state = { status: ctx.params.status || '', provider: '', op_type: '', limit: 50, offset: 0, selected: new Set() };
@@ -75,7 +75,7 @@ export async function renderScrobbleOutbox(root, ctx) {
                 state.offset = 0; load();
             },
             onRowAction: (act, row) => {
-                if (act === 'view') openJSONDrawer({ title: `Outbox Payload #${row.id}`, data: prettyJSON(row.payload_json) });
+                if (act === 'view') openJSONDrawer({title: `Outbox Payload #${row.id}`, data: row.payload_json});
             },
             columns: [
                 { key: 'id', label: 'ID', cls: 'cell-mono' },

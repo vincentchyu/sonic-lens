@@ -465,7 +465,10 @@ func (b *BasePlayerChecker) handleStopEvent(ctx context.Context) {
 		if otherPaused := b.findOtherPausedSnapshot(); otherPaused != nil {
 			websocket.BroadcastMessage(stopCtx, otherPaused)
 			b.atomicPlaying.Store(false)
-			log.Info(ctx, string(b.source)+" 已停止，保留其他暂停中监听源状态", zap.String("paused_source", otherPaused.Source))
+			log.Info(
+				ctx, string(b.source)+" 已停止，保留其他暂停中监听源状态",
+				zap.String("paused_source", otherPaused.Source),
+			)
 		} else {
 			addTrackPlaybackEvent(
 				b.currentTrackSpan,
@@ -604,12 +607,17 @@ func (b *BasePlayerChecker) prepareLocalPlayingSnapshot(
 	metadata.CoverArtMime = coverArtMime
 	metadata.CoverArtObjectKey = coverArtObjectKey
 
+	displayAlbum, aliasAlbumID := resolveDisplayAlbumForPlayerInfo(playerInfo)
+	if albumID == 0 && aliasAlbumID > 0 {
+		albumID = aliasAlbumID
+	}
+
 	wsInfo := &websocket.WsInfo{
 		Type:   "now_playing",
 		Source: string(b.source),
 		Data: websocket.WsTrackData{
 			Title:             playerInfo.GetTitle(),
-			Album:             playerInfo.GetAlbum(),
+			Album:             displayAlbum,
 			AlbumID:           albumID,
 			AlbumSubtitle:     playerInfo.GetAlbumSubtitle(),
 			Artist:            playerInfo.GetArtist(),
@@ -674,45 +682,55 @@ func cloneWsInfo(src *websocket.WsInfo) *websocket.WsInfo {
 }
 
 func (b *BasePlayerChecker) ensureWorkersStarted() {
-	b.workerOnce.Do(func() {
-		if b.nowPlayingCh == nil {
-			b.nowPlayingCh = make(chan nowPlayingTask, 1)
-		}
-		if b.scrobbleCh == nil {
-			b.scrobbleCh = make(chan scrobbleTask, scrobbleQueueSize)
-		}
-		if b.workerStopCh == nil {
-			b.workerStopCh = make(chan struct{})
-		}
-		b.stateMu.Lock()
-		if b.healthChannels == nil {
-			b.healthChannels = newInitialHealthChannels()
-		}
-		b.stateMu.Unlock()
+	b.workerOnce.Do(
+		func() {
+			if b.nowPlayingCh == nil {
+				b.nowPlayingCh = make(chan nowPlayingTask, 1)
+			}
+			if b.scrobbleCh == nil {
+				b.scrobbleCh = make(chan scrobbleTask, scrobbleQueueSize)
+			}
+			if b.workerStopCh == nil {
+				b.workerStopCh = make(chan struct{})
+			}
+			b.stateMu.Lock()
+			if b.healthChannels == nil {
+				b.healthChannels = newInitialHealthChannels()
+			}
+			b.stateMu.Unlock()
 
-		b.workersWG.Add(2)
-		telemetry.GoOnlySafe(context.Background(), func(ctx context.Context) {
-			defer b.workersWG.Done()
-			b.runNowPlayingWorker(ctx)
-		})
-		telemetry.GoOnlySafe(context.Background(), func(ctx context.Context) {
-			defer b.workersWG.Done()
-			b.runScrobbleWorker(ctx)
-		})
-	})
+			b.workersWG.Add(2)
+			telemetry.GoOnlySafe(
+				context.Background(), func(ctx context.Context) {
+					defer b.workersWG.Done()
+					b.runNowPlayingWorker(ctx)
+				},
+			)
+			telemetry.GoOnlySafe(
+				context.Background(), func(ctx context.Context) {
+					defer b.workersWG.Done()
+					b.runScrobbleWorker(ctx)
+				},
+			)
+		},
+	)
 }
 
 func (b *BasePlayerChecker) stopWorkers() {
-	b.stopOnce.Do(func() {
-		if b.workerStopCh != nil {
-			close(b.workerStopCh)
-		}
-	})
+	b.stopOnce.Do(
+		func() {
+			if b.workerStopCh != nil {
+				close(b.workerStopCh)
+			}
+		},
+	)
 	done := make(chan struct{})
-	telemetry.GoOnlySafe(context.Background(), func(context.Context) {
-		b.workersWG.Wait()
-		close(done)
-	})
+	telemetry.GoOnlySafe(
+		context.Background(), func(context.Context) {
+			b.workersWG.Wait()
+			close(done)
+		},
+	)
 	timer := time.NewTimer(workerShutdownDrainTimeout)
 	defer timer.Stop()
 	select {
@@ -724,10 +742,12 @@ func (b *BasePlayerChecker) stopWorkers() {
 
 func (b *BasePlayerChecker) waitAsyncIdle(timeout time.Duration) bool {
 	done := make(chan struct{})
-	telemetry.GoOnlySafe(context.Background(), func(context.Context) {
-		b.asyncWG.Wait()
-		close(done)
-	})
+	telemetry.GoOnlySafe(
+		context.Background(), func(context.Context) {
+			b.asyncWG.Wait()
+			close(done)
+		},
+	)
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
@@ -840,117 +860,124 @@ func (b *BasePlayerChecker) dispatchArtworkResolve(
 	b.stateMu.Unlock()
 
 	b.asyncWG.Add(1)
-	telemetry.GoOnlySafe(context.WithoutCancel(trackCtx), func(asyncCtx context.Context) {
-		defer b.asyncWG.Done()
-		defer func() {
-			b.stateMu.Lock()
-			if b.artworkInFlightCount > 0 {
-				b.artworkInFlightCount--
-			}
-			b.stateMu.Unlock()
-		}()
-
-		resolveCtx := asyncCtx
-		var resolveSpan trace.Span
-		if trackChanged {
-			resolveCtx, resolveSpan = startPlayerTrackStageSpan(asyncCtx, b.source, "resolve_now_playing")
-		}
-
-		var coverArtURL, coverArtMime, coverArtObjectKey string
-		if !skipArtworkResolve {
-			coverArtURL, coverArtMime, coverArtObjectKey = resolveArtworkFn(b, resolveCtx, playerInfo)
-		}
-		var albumID int64
-		if !skipAlbumIDResolve {
-			albumID = b.resolveNowPlayingAlbumID(resolveCtx, playerInfo)
-		}
-
-		if resolveSpan != nil {
-			resolveSpan.SetAttributes(
-				attribute.Bool("track.changed", trackChanged),
-				attribute.Bool("track.cover_art_present", coverArtURL != ""),
-				attribute.Float64("track.position_sec", playerInfo.GetPosition()),
-			)
-			resolveSpan.End()
-		}
-
-		var patchedWS *websocket.WsInfo
-		b.stateMu.Lock()
-		// 仅当会话世代、活跃状态与曲目键仍一致时才回写，防止旧歌覆盖新歌或停播后误唤醒
-		if b.sessionSeq == sessionSeq && b.activePlaying && b.currentTrack == trackKey {
-			b.currentArtTrackKey = trackKey
-			wsUpdated := false
-			if albumID > 0 {
-				b.currentAlbumID = albumID
-				if b.latestWsInfo != nil && b.latestWsInfo.Data.AlbumID != albumID {
-					b.latestWsInfo.Data.AlbumID = albumID
-					wsUpdated = true
+	telemetry.GoOnlySafe(
+		context.WithoutCancel(trackCtx), func(asyncCtx context.Context) {
+			defer b.asyncWG.Done()
+			defer func() {
+				b.stateMu.Lock()
+				if b.artworkInFlightCount > 0 {
+					b.artworkInFlightCount--
 				}
+				b.stateMu.Unlock()
+			}()
+
+			resolveCtx := asyncCtx
+			var resolveSpan trace.Span
+			if trackChanged {
+				resolveCtx, resolveSpan = startPlayerTrackStageSpan(asyncCtx, b.source, "resolve_now_playing")
 			}
+
+			var coverArtURL, coverArtMime, coverArtObjectKey string
 			if !skipArtworkResolve {
-				if coverArtURL != "" {
-					b.currentArtResolved = true
-					b.currentArtURL = coverArtURL
-					b.currentArtMime = coverArtMime
-					b.currentArtObjectKey = coverArtObjectKey
-					if b.latestWsInfo != nil &&
-						(b.latestWsInfo.Data.CoverArtURL != coverArtURL || b.latestWsInfo.Data.CoverArtMime != coverArtMime) {
-						b.latestWsInfo.Data.CoverArtURL = coverArtURL
-						b.latestWsInfo.Data.CoverArtMime = coverArtMime
+				coverArtURL, coverArtMime, coverArtObjectKey = resolveArtworkFn(b, resolveCtx, playerInfo)
+			}
+			var albumID int64
+			if !skipAlbumIDResolve {
+				albumID = b.resolveNowPlayingAlbumID(resolveCtx, playerInfo)
+			}
+
+			if resolveSpan != nil {
+				resolveSpan.SetAttributes(
+					attribute.Bool("track.changed", trackChanged),
+					attribute.Bool("track.cover_art_present", coverArtURL != ""),
+					attribute.Float64("track.position_sec", playerInfo.GetPosition()),
+				)
+				resolveSpan.End()
+			}
+
+			var patchedWS *websocket.WsInfo
+			b.stateMu.Lock()
+			// 仅当会话世代、活跃状态与曲目键仍一致时才回写，防止旧歌覆盖新歌或停播后误唤醒
+			if b.sessionSeq == sessionSeq && b.activePlaying && b.currentTrack == trackKey {
+				b.currentArtTrackKey = trackKey
+				wsUpdated := false
+				if albumID > 0 {
+					b.currentAlbumID = albumID
+					if b.latestWsInfo != nil && b.latestWsInfo.Data.AlbumID != albumID {
+						b.latestWsInfo.Data.AlbumID = albumID
 						wsUpdated = true
 					}
+				}
+				if !skipArtworkResolve {
+					if coverArtURL != "" {
+						b.currentArtResolved = true
+						b.currentArtURL = coverArtURL
+						b.currentArtMime = coverArtMime
+						b.currentArtObjectKey = coverArtObjectKey
+						if b.latestWsInfo != nil &&
+							(b.latestWsInfo.Data.CoverArtURL != coverArtURL || b.latestWsInfo.Data.CoverArtMime != coverArtMime) {
+							b.latestWsInfo.Data.CoverArtURL = coverArtURL
+							b.latestWsInfo.Data.CoverArtMime = coverArtMime
+							wsUpdated = true
+						}
+					} else {
+						b.currentArtResolved = false
+						b.currentArtURL = ""
+						b.currentArtMime = ""
+						b.currentArtObjectKey = ""
+					}
+				}
+				if b.currentArtResolved && b.currentAlbumID > 0 {
+					b.artworkNextRetryAt = time.Time{}
 				} else {
-					b.currentArtResolved = false
-					b.currentArtURL = ""
-					b.currentArtMime = ""
-					b.currentArtObjectKey = ""
+					b.artworkNextRetryAt = time.Now().Add(artworkRetryCooldown)
+				}
+				if wsUpdated && b.latestWsInfo != nil {
+					patchedWS = cloneWsInfo(b.latestWsInfo)
 				}
 			}
-			if b.currentArtResolved && b.currentAlbumID > 0 {
-				b.artworkNextRetryAt = time.Time{}
-			} else {
-				b.artworkNextRetryAt = time.Now().Add(artworkRetryCooldown)
-			}
-			if wsUpdated && b.latestWsInfo != nil {
-				patchedWS = cloneWsInfo(b.latestWsInfo)
-			}
-		}
-		b.stateMu.Unlock()
+			b.stateMu.Unlock()
 
-		if !skipArtworkResolve {
-			if coverArtURL != "" {
-				b.recordAsyncSuccess(asyncChannelArtwork)
-			} else {
-				b.recordAsyncFailure(asyncChannelArtwork, "封面解析返回空")
+			if !skipArtworkResolve {
+				if coverArtURL != "" {
+					b.recordAsyncSuccess(asyncChannelArtwork)
+				} else {
+					b.recordAsyncFailure(asyncChannelArtwork, "封面解析返回空")
+				}
 			}
-		}
 
-		if coverArtURL != "" && coverArtObjectKey != "" {
-			ensureCtx, cancel := context.WithTimeout(asyncCtx, artworkCheckTimeout)
-			if ensureErr := ensureAlbumCoverFn(
-				ensureCtx,
-				artworklogic.EnsureAlbumCoverInput{
-					AlbumArtist:       playerInfo.GetAlbumArtist(),
-					Artist:            playerInfo.GetArtist(),
-					Album:             playerInfo.GetAlbum(),
-					AlbumSubtitle:     playerInfo.GetAlbumSubtitle(),
-					CoverArtURL:       coverArtURL,
-					CoverArtMime:      coverArtMime,
-					CoverArtObjectKey: coverArtObjectKey,
-				},
-			); ensureErr != nil {
-				log.Warn(asyncCtx, string(b.source)+" dispatchArtworkResolve ensure album cover err", zap.Error(ensureErr))
+			if coverArtURL != "" && coverArtObjectKey != "" {
+				displayAlbum, aliasAlbumID := resolveDisplayAlbumForPlayerInfo(playerInfo)
+				ensureCtx, cancel := context.WithTimeout(asyncCtx, artworkCheckTimeout)
+				if ensureErr := ensureAlbumCoverFn(
+					ensureCtx,
+					artworklogic.EnsureAlbumCoverInput{
+						AlbumID:           aliasAlbumID,
+						AlbumArtist:       playerInfo.GetAlbumArtist(),
+						Artist:            playerInfo.GetArtist(),
+						Album:             displayAlbum,
+						AlbumSubtitle:     playerInfo.GetAlbumSubtitle(),
+						CoverArtURL:       coverArtURL,
+						CoverArtMime:      coverArtMime,
+						CoverArtObjectKey: coverArtObjectKey,
+					},
+				); ensureErr != nil {
+					log.Warn(
+						asyncCtx, string(b.source)+" dispatchArtworkResolve ensure album cover err",
+						zap.Error(ensureErr),
+					)
+				}
+				cancel()
 			}
-			cancel()
-		}
 
-		if patchedWS != nil {
-			if b.currentPlayingCache != nil {
-				b.currentPlayingCache.Store(b.source, patchedWS)
+			if patchedWS != nil {
+				if b.currentPlayingCache != nil {
+					b.currentPlayingCache.Store(b.source, patchedWS)
+				}
+				websocket.BroadcastMessage(asyncCtx, patchedWS)
 			}
-			websocket.BroadcastMessage(asyncCtx, patchedWS)
-		}
-	})
+		},
+	)
 }
 
 func (b *BasePlayerChecker) resolveNowPlayingAlbumID(
@@ -961,10 +988,10 @@ func (b *BasePlayerChecker) resolveNowPlayingAlbumID(
 		return 0
 	}
 	artist := strings.TrimSpace(playerInfo.GetArtist())
-	album := strings.TrimSpace(playerInfo.GetAlbum())
+	displayAlbum, aliasAlbumID := resolveDisplayAlbumForPlayerInfo(playerInfo)
 	title := strings.TrimSpace(playerInfo.GetTitle())
-	if artist == "" || album == "" || title == "" {
-		return 0
+	if artist == "" || displayAlbum == "" || title == "" {
+		return aliasAlbumID
 	}
 
 	resolveCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -973,18 +1000,18 @@ func (b *BasePlayerChecker) resolveNowPlayingAlbumID(
 	trackObj, err := b.trackService.GetTrackByIdentityWithSubtitle(
 		resolveCtx,
 		artist,
-		album,
+		displayAlbum,
 		strings.TrimSpace(playerInfo.GetAlbumSubtitle()),
 		title,
 		int8(playerInfo.GetTrackNumber()),
 		playerInfo.GetDiscNumber(),
 	)
 	if err != nil || trackObj == nil || trackObj.ID <= 0 {
-		return 0
+		return aliasAlbumID
 	}
 	ta, err := b.trackService.GetTrackAlbumByTrackID(resolveCtx, trackObj.ID)
 	if err != nil || ta == nil || ta.AlbumID <= 0 {
-		return 0
+		return aliasAlbumID
 	}
 	return ta.AlbumID
 }
@@ -1015,99 +1042,105 @@ func (b *BasePlayerChecker) dispatchFavoriteProbe(
 	b.stateMu.Unlock()
 
 	b.asyncWG.Add(1)
-	telemetry.GoOnlySafe(context.WithoutCancel(trackCtx), func(asyncCtx context.Context) {
-		defer b.asyncWG.Done()
-		defer func() {
+	telemetry.GoOnlySafe(
+		context.WithoutCancel(trackCtx), func(asyncCtx context.Context) {
+			defer b.asyncWG.Done()
+			defer func() {
+				b.stateMu.Lock()
+				if b.favoriteInFlightCount > 0 {
+					b.favoriteInFlightCount--
+				}
+				b.stateMu.Unlock()
+			}()
+
+			probeCtx, cancel := context.WithTimeout(asyncCtx, favoriteProbeTimeout)
+			defer cancel()
+
+			input := snapshot.toPlaybackEventInput(b.source, startedAt)
+			if b.source == common.PlayerAppleMusic {
+				input.ControllerFavoriteKnown = true
+				input.ControllerFavorite = b.resolveControllerFavorite(
+					probeCtx, snapshot.trackKey, snapshot.trackChanged,
+				)
+			}
+
 			b.stateMu.Lock()
-			if b.favoriteInFlightCount > 0 {
-				b.favoriteInFlightCount--
+			isInitialProbeForSession := b.favoriteProbedSessionSeq != sessionSeq
+			b.stateMu.Unlock()
+
+			var favoriteResult track.TrackFavoriteProbeResult
+			if isInitialProbeForSession {
+				spanCtx, favoriteSpan := startPlayerTrackStageSpan(probeCtx, b.source, "sync_favorite_state")
+				favoriteResult = b.trackService.ProbeAndSyncTrackFavorite(spanCtx, input)
+				setFavoriteStateSpanAttributes(
+					favoriteSpan,
+					favoriteResult.FavoriteState,
+					favoriteResult.AppleMusic,
+					favoriteResult.LastFM,
+				)
+				favoriteSpan.End()
+			} else {
+				favoriteResult = b.trackService.ProbeAndSyncTrackFavorite(probeCtx, input)
+			}
+
+			var patchedWS *websocket.WsInfo
+			var stateChanged bool
+
+			b.stateMu.Lock()
+			if b.sessionSeq == sessionSeq && b.activePlaying && b.currentTrack == snapshot.trackKey {
+				if !isInitialProbeForSession && b.favoriteProjectionChangedLocked(
+					snapshot.trackKey, favoriteResult.TrackFavoriteProjection,
+				) {
+					stateChanged = true
+				}
+				b.favoriteProbedSessionSeq = sessionSeq
+				b.updateFavoriteProjectionLocked(snapshot.trackKey, favoriteResult.TrackFavoriteProjection)
+
+				if b.latestWsInfo != nil && wsFavoriteDiffers(b.latestWsInfo.Data, favoriteResult) {
+					b.latestWsInfo.Data.AppleMusic = favoriteResult.AppleMusic
+					b.latestWsInfo.Data.LastFM = favoriteResult.LastFM
+					b.latestWsInfo.Data.ListenBrainz = favoriteResult.ListenBrainz
+					b.latestWsInfo.Data.AppleMusicState = favoriteResult.AppleMusicState
+					b.latestWsInfo.Data.LastFMState = favoriteResult.LastFMState
+					b.latestWsInfo.Data.ListenBrainzState = favoriteResult.ListenBrainzState
+					b.latestWsInfo.Data.ProviderFavorites = favoriteResult.ProviderFavorites
+					b.latestWsInfo.Data.FavoriteState = favoriteResult.FavoriteState
+					if favoriteResult.Confidence > 0 {
+						b.latestWsInfo.Data.Confidence = favoriteResult.Confidence
+					}
+					patchedWS = cloneWsInfo(b.latestWsInfo)
+				}
 			}
 			b.stateMu.Unlock()
-		}()
 
-		probeCtx, cancel := context.WithTimeout(asyncCtx, favoriteProbeTimeout)
-		defer cancel()
-
-		input := snapshot.toPlaybackEventInput(b.source, startedAt)
-		if b.source == common.PlayerAppleMusic {
-			input.ControllerFavoriteKnown = true
-			input.ControllerFavorite = b.resolveControllerFavorite(probeCtx, snapshot.trackKey, snapshot.trackChanged)
-		}
-
-		b.stateMu.Lock()
-		isInitialProbeForSession := b.favoriteProbedSessionSeq != sessionSeq
-		b.stateMu.Unlock()
-
-		var favoriteResult track.TrackFavoriteProbeResult
-		if isInitialProbeForSession {
-			spanCtx, favoriteSpan := startPlayerTrackStageSpan(probeCtx, b.source, "sync_favorite_state")
-			favoriteResult = b.trackService.ProbeAndSyncTrackFavorite(spanCtx, input)
-			setFavoriteStateSpanAttributes(
-				favoriteSpan,
-				favoriteResult.FavoriteState,
-				favoriteResult.AppleMusic,
-				favoriteResult.LastFM,
-			)
-			favoriteSpan.End()
-		} else {
-			favoriteResult = b.trackService.ProbeAndSyncTrackFavorite(probeCtx, input)
-		}
-
-		var patchedWS *websocket.WsInfo
-		var stateChanged bool
-
-		b.stateMu.Lock()
-		if b.sessionSeq == sessionSeq && b.activePlaying && b.currentTrack == snapshot.trackKey {
-			if !isInitialProbeForSession && b.favoriteProjectionChangedLocked(snapshot.trackKey, favoriteResult.TrackFavoriteProjection) {
-				stateChanged = true
+			if stateChanged {
+				_, favoriteSpan := startPlayerTrackStageSpan(probeCtx, b.source, "sync_favorite_state")
+				setFavoriteStateSpanAttributes(
+					favoriteSpan,
+					favoriteResult.FavoriteState,
+					favoriteResult.AppleMusic,
+					favoriteResult.LastFM,
+				)
+				favoriteSpan.End()
+				addTrackPlaybackEvent(
+					trackSpan,
+					"favorite_state_changed",
+					attribute.String("track.favorite_state", string(favoriteResult.FavoriteState)),
+					attribute.Bool("track.favorite.apple_music", favoriteResult.AppleMusic),
+					attribute.Bool("track.favorite.lastfm", favoriteResult.LastFM),
+				)
 			}
-			b.favoriteProbedSessionSeq = sessionSeq
-			b.updateFavoriteProjectionLocked(snapshot.trackKey, favoriteResult.TrackFavoriteProjection)
 
-			if b.latestWsInfo != nil && wsFavoriteDiffers(b.latestWsInfo.Data, favoriteResult) {
-				b.latestWsInfo.Data.AppleMusic = favoriteResult.AppleMusic
-				b.latestWsInfo.Data.LastFM = favoriteResult.LastFM
-				b.latestWsInfo.Data.ListenBrainz = favoriteResult.ListenBrainz
-				b.latestWsInfo.Data.AppleMusicState = favoriteResult.AppleMusicState
-				b.latestWsInfo.Data.LastFMState = favoriteResult.LastFMState
-				b.latestWsInfo.Data.ListenBrainzState = favoriteResult.ListenBrainzState
-				b.latestWsInfo.Data.ProviderFavorites = favoriteResult.ProviderFavorites
-				b.latestWsInfo.Data.FavoriteState = favoriteResult.FavoriteState
-				if favoriteResult.Confidence > 0 {
-					b.latestWsInfo.Data.Confidence = favoriteResult.Confidence
+			b.recordAsyncSuccess(asyncChannelFavorite)
+
+			if patchedWS != nil {
+				if b.currentPlayingCache != nil {
+					b.currentPlayingCache.Store(b.source, patchedWS)
 				}
-				patchedWS = cloneWsInfo(b.latestWsInfo)
+				websocket.BroadcastMessage(asyncCtx, patchedWS)
 			}
-		}
-		b.stateMu.Unlock()
-
-		if stateChanged {
-			_, favoriteSpan := startPlayerTrackStageSpan(probeCtx, b.source, "sync_favorite_state")
-			setFavoriteStateSpanAttributes(
-				favoriteSpan,
-				favoriteResult.FavoriteState,
-				favoriteResult.AppleMusic,
-				favoriteResult.LastFM,
-			)
-			favoriteSpan.End()
-			addTrackPlaybackEvent(
-				trackSpan,
-				"favorite_state_changed",
-				attribute.String("track.favorite_state", string(favoriteResult.FavoriteState)),
-				attribute.Bool("track.favorite.apple_music", favoriteResult.AppleMusic),
-				attribute.Bool("track.favorite.lastfm", favoriteResult.LastFM),
-			)
-		}
-
-		b.recordAsyncSuccess(asyncChannelFavorite)
-
-		if patchedWS != nil {
-			if b.currentPlayingCache != nil {
-				b.currentPlayingCache.Store(b.source, patchedWS)
-			}
-			websocket.BroadcastMessage(asyncCtx, patchedWS)
-		}
-	})
+		},
+	)
 }
 
 func wsFavoriteDiffers(data websocket.WsTrackData, fav track.TrackFavoriteProbeResult) bool {
@@ -1177,9 +1210,11 @@ func (b *BasePlayerChecker) enqueueTrackScrobble(trackCtx context.Context, snaps
 			zap.Int("queue_cap", cap(b.scrobbleCh)),
 			zap.String("track", task.title),
 		)
-		telemetry.GoSafeDetached(trackCtx, "scrobbler.scrobble_overflow_fallback", func(fallbackCtx context.Context) {
-			b.executeScrobbleTask(fallbackCtx, task)
-		})
+		telemetry.GoSafeDetached(
+			trackCtx, "scrobbler.scrobble_overflow_fallback", func(fallbackCtx context.Context) {
+				b.executeScrobbleTask(fallbackCtx, task)
+			},
+		)
 	}
 }
 
@@ -1191,8 +1226,9 @@ func (b *BasePlayerChecker) resolveArtwork(
 	if !ok {
 		return "", "", ""
 	}
+	displayAlbum, _ := resolveDisplayAlbumForPlayerInfo(playerInfo)
 	albumSeed := artwork.BuildAlbumArtworkSeed(
-		playerInfo.GetAlbumArtist(), playerInfo.GetArtist(), playerInfo.GetAlbum(), playerInfo.GetAlbumSubtitle(),
+		playerInfo.GetAlbumArtist(), playerInfo.GetArtist(), displayAlbum, playerInfo.GetAlbumSubtitle(),
 	)
 
 	obj := objectstorage.Get()

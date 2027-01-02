@@ -349,4 +349,54 @@ final class InsightJobProgressSnapshotTests: XCTestCase {
         XCTAssertEqual(coordinator.activeJob?.id, zeroNumberJob.id)
         XCTAssertEqual(coordinator.activeJob?.phase, .running)
     }
+
+    @MainActor
+    func testClearTerminalJobIfMatching() {
+        let suiteName = "InsightJobProgressSnapshotTests.clear.\(UUID().uuidString)"
+        let testDefaults = UserDefaults(suiteName: suiteName)!
+        addTeardownBlock {
+            testDefaults.removePersistentDomain(forName: suiteName)
+        }
+        let coordinator = InsightAnalysisCoordinator(userDefaults: testDefaults)
+
+        // 1. 失败的专辑任务：不匹配时不清空，匹配时清空
+        let failedAlbumJob = InsightAnalysisJob(
+            id: "job-album-failed",
+            targetType: .album,
+            albumID: 1001,
+            artist: "腰",
+            album: "24'相见恨晚",
+            track: "",
+            provider: "omlx",
+            model: "Qwen4-35B",
+            phase: .failed,
+            errorMessage: "save failed"
+        )
+        coordinator.handleWebSocketJobUpdate(failedAlbumJob, using: nil)
+        coordinator.clearTerminalJobIfMatching(albumID: 2002)
+        XCTAssertEqual(coordinator.activeJob?.id, failedAlbumJob.id)
+
+        coordinator.clearTerminalJobIfMatching(albumID: 1001)
+        XCTAssertNil(coordinator.activeJob)
+
+        // 重新构造 coordinator 验证持久化也已清空
+        let reloadedCoordinator = InsightAnalysisCoordinator(userDefaults: testDefaults)
+        XCTAssertNil(reloadedCoordinator.activeJob)
+
+        // 2. 进行中的专辑任务：退出页面时保留
+        let runningAlbumJob = InsightAnalysisJob(
+            id: "job-album-running",
+            targetType: .album,
+            albumID: 1001,
+            artist: "腰",
+            album: "24'相见恨晚",
+            track: "",
+            provider: "omlx",
+            model: "Qwen4-35B",
+            phase: .running
+        )
+        coordinator.handleWebSocketJobUpdate(runningAlbumJob, using: nil)
+        coordinator.clearTerminalJobIfMatching(albumID: 1001)
+        XCTAssertEqual(coordinator.activeJob?.id, runningAlbumJob.id)
+    }
 }

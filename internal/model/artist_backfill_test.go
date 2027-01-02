@@ -130,6 +130,8 @@ func setupArtistBackfillTestDB(t *testing.T) (*gorm.DB, func()) {
 			artist TEXT NOT NULL,
 			album_artist TEXT DEFAULT '',
 			album TEXT NOT NULL,
+			album_subtitle TEXT DEFAULT '',
+			normalized_identity_key TEXT NOT NULL DEFAULT '',
 			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 		);
@@ -196,7 +198,7 @@ func TestBackfillArtistNameDryRunAndApply(t *testing.T) {
 		(30, 'Pink Floyd', 'Pink Floyd', 'The Wall', 'Time', 1, 1, 5);
 	`).Error)
 
-	// 播放流水 / 歌词（1 条无冲突 + 1 条冲突跳过）/ 资料（合并补 MBID 与头像）
+	// 播放流水 / 歌词（1 条无冲突 + 1 条冲突跳过）/ 待归因工单 / 资料（合并补 MBID 与头像）
 	require.NoError(t, db.Exec(`
 		INSERT INTO track_play_records (artist, album_artist, album, track, resolved_track_id, album_id) VALUES
 		('平克·弗洛伊德', '平克·弗洛伊德', 'Animals', 'Dogs', 10, 1);
@@ -204,6 +206,8 @@ func TestBackfillArtistNameDryRunAndApply(t *testing.T) {
 		(10, '平克·弗洛伊德', 'Animals', 'Dogs'),
 		(20, '平克·弗洛伊德', 'The Wall', 'Time'),
 		(30, 'Pink Floyd', 'The Wall', 'Time');
+		INSERT INTO pending_album_work_item (id, artist, album_artist, album, album_subtitle, normalized_identity_key) VALUES
+		(7, '平克·弗洛伊德', '平克·弗洛伊德', 'Meddle', '', '平克·弗洛伊德||meddle||');
 		INSERT INTO artist_profile (id, artist_name, normalized_artist_key, artist_mbid, avatar_url) VALUES
 		(1, '平克·弗洛伊德', '平克·弗洛伊德', '83d91898-7763-47d7-b03b-b92132375c47', 'https://example.com/pf.jpg'),
 		(2, 'Pink Floyd', 'pink floyd', '', '');
@@ -267,6 +271,13 @@ func TestBackfillArtistNameDryRunAndApply(t *testing.T) {
 	require.NoError(t, db.First(&dstProfile, 2).Error)
 	require.Equal(t, "83d91898-7763-47d7-b03b-b92132375c47", dstProfile.ArtistMBID)
 	require.Equal(t, "https://example.com/pf.jpg", dstProfile.AvatarURL)
+
+	// 验证待归因工单同步更新了 artist、album_artist 与 normalized_identity_key
+	var wi PendingAlbumWorkItem
+	require.NoError(t, db.First(&wi, 7).Error)
+	require.Equal(t, "Pink Floyd", wi.Artist)
+	require.Equal(t, "Pink Floyd", wi.AlbumArtist)
+	require.Equal(t, "pink floyd||meddle||", wi.NormalizedIdentityKey)
 }
 
 func TestBackfillArtistNameSameNormalizedKeyUpdatesProfileNameAndMBID(t *testing.T) {

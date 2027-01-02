@@ -64,23 +64,27 @@ func BackfillArtistName(ctx context.Context, req ArtistBackfillRequest) (*Artist
 		ArtistProfileAction: "none",
 	}
 
-	err := InTx(ctx, func(tx *gorm.DB) error {
-		if err := backfillAlbumsTx(tx, source, target, req.DryRun, report); err != nil {
-			return err
-		}
-		if err := backfillTracksTx(tx, source, target, req.DryRun, report); err != nil {
-			return err
-		}
-		if err := backfillRecordsAndContentTx(tx, source, target, req.DryRun, report); err != nil {
-			return err
-		}
-		if req.MergeProfile {
-			if err := backfillArtistProfileTx(tx, source, target, strings.TrimSpace(req.TargetArtistMBID), req.DryRun, report); err != nil {
+	err := InTx(
+		ctx, func(tx *gorm.DB) error {
+			if err := backfillAlbumsTx(tx, source, target, req.DryRun, report); err != nil {
 				return err
 			}
-		}
-		return nil
-	})
+			if err := backfillTracksTx(tx, source, target, req.DryRun, report); err != nil {
+				return err
+			}
+			if err := backfillRecordsAndContentTx(tx, source, target, req.DryRun, report); err != nil {
+				return err
+			}
+			if req.MergeProfile {
+				if err := backfillArtistProfileTx(
+					tx, source, target, strings.TrimSpace(req.TargetArtistMBID), req.DryRun, report,
+				); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -180,7 +184,9 @@ func backfillTracksTx(tx *gorm.DB, source, target string, dryRun bool, report *A
 
 func backfillRecordsAndContentTx(tx *gorm.DB, source, target string, dryRun bool, report *ArtistBackfillReport) error {
 	// 1. track_play_records
-	if err := tx.Model(&TrackPlayRecord{}).Where("artist = ?", source).Count(&report.PlayRecordsArtistUpdated).Error; err != nil {
+	if err := tx.Model(&TrackPlayRecord{}).Where(
+		"artist = ?", source,
+	).Count(&report.PlayRecordsArtistUpdated).Error; err != nil {
 		return err
 	}
 	if !dryRun && report.PlayRecordsArtistUpdated > 0 {
@@ -188,29 +194,41 @@ func backfillRecordsAndContentTx(tx *gorm.DB, source, target string, dryRun bool
 			return err
 		}
 	}
-	if err := tx.Model(&TrackPlayRecord{}).Where("album_artist = ?", source).Count(&report.PlayRecordsAlbumArtistUpdated).Error; err != nil {
+	if err := tx.Model(&TrackPlayRecord{}).Where(
+		"album_artist = ?", source,
+	).Count(&report.PlayRecordsAlbumArtistUpdated).Error; err != nil {
 		return err
 	}
 	if !dryRun && report.PlayRecordsAlbumArtistUpdated > 0 {
-		if err := tx.Model(&TrackPlayRecord{}).Where("album_artist = ?", source).Update("album_artist", target).Error; err != nil {
+		if err := tx.Model(&TrackPlayRecord{}).Where("album_artist = ?", source).Update(
+			"album_artist", target,
+		).Error; err != nil {
 			return err
 		}
 	}
 
 	// 2. track_favorite_event
-	if err := tx.Model(&TrackFavoriteEvent{}).Where("artist = ?", source).Count(&report.FavoriteEventsUpdated).Error; err != nil {
+	if err := tx.Model(&TrackFavoriteEvent{}).Where(
+		"artist = ?", source,
+	).Count(&report.FavoriteEventsUpdated).Error; err != nil {
 		return err
 	}
 	if !dryRun && report.FavoriteEventsUpdated > 0 {
-		if err := tx.Model(&TrackFavoriteEvent{}).Where("artist = ?", source).Update("artist", target).Error; err != nil {
+		if err := tx.Model(&TrackFavoriteEvent{}).Where("artist = ?", source).Update(
+			"artist", target,
+		).Error; err != nil {
 			return err
 		}
 	}
-	if err := tx.Model(&TrackFavoriteEvent{}).Where("album_artist = ?", source).Count(&report.FavoriteEventsAlbumArtist).Error; err != nil {
+	if err := tx.Model(&TrackFavoriteEvent{}).Where(
+		"album_artist = ?", source,
+	).Count(&report.FavoriteEventsAlbumArtist).Error; err != nil {
 		return err
 	}
 	if !dryRun && report.FavoriteEventsAlbumArtist > 0 {
-		if err := tx.Model(&TrackFavoriteEvent{}).Where("album_artist = ?", source).Update("album_artist", target).Error; err != nil {
+		if err := tx.Model(&TrackFavoriteEvent{}).Where("album_artist = ?", source).Update(
+			"album_artist", target,
+		).Error; err != nil {
 			return err
 		}
 	}
@@ -240,7 +258,9 @@ func backfillRecordsAndContentTx(tx *gorm.DB, source, target string, dryRun bool
 	}
 
 	// 4. track_insight & album_insight
-	if err := tx.Model(&TrackInsight{}).Where("artist = ?", source).Count(&report.TrackInsightsUpdated).Error; err != nil {
+	if err := tx.Model(&TrackInsight{}).Where(
+		"artist = ?", source,
+	).Count(&report.TrackInsightsUpdated).Error; err != nil {
 		return err
 	}
 	if !dryRun && report.TrackInsightsUpdated > 0 {
@@ -248,7 +268,9 @@ func backfillRecordsAndContentTx(tx *gorm.DB, source, target string, dryRun bool
 			return err
 		}
 	}
-	if err := tx.Model(&AlbumInsight{}).Where("artist = ?", source).Count(&report.AlbumInsightsUpdated).Error; err != nil {
+	if err := tx.Model(&AlbumInsight{}).Where(
+		"artist = ?", source,
+	).Count(&report.AlbumInsightsUpdated).Error; err != nil {
 		return err
 	}
 	if !dryRun && report.AlbumInsightsUpdated > 0 {
@@ -257,24 +279,40 @@ func backfillRecordsAndContentTx(tx *gorm.DB, source, target string, dryRun bool
 		}
 	}
 
-	// 5. pending_album_work_item
-	if err := tx.Model(&PendingAlbumWorkItem{}).
-		Where("artist = ? OR album_artist = ?", source, source).
-		Count(&report.PendingWorkItemsUpdated).Error; err != nil {
+	// 5. pending_album_work_item（同步重算 normalized_identity_key，避免纠偏后工单与聚合键脱节）
+	var workItems []PendingAlbumWorkItem
+	if err := tx.Where("artist = ? OR album_artist = ?", source, source).Find(&workItems).Error; err != nil {
 		return err
 	}
-	if !dryRun && report.PendingWorkItemsUpdated > 0 {
-		if err := tx.Model(&PendingAlbumWorkItem{}).Where("artist = ?", source).Update("artist", target).Error; err != nil {
-			return err
-		}
-		if err := tx.Model(&PendingAlbumWorkItem{}).Where("album_artist = ?", source).Update("album_artist", target).Error; err != nil {
-			return err
+	report.PendingWorkItemsUpdated = int64(len(workItems))
+	if !dryRun && len(workItems) > 0 {
+		for _, item := range workItems {
+			newArtist := item.Artist
+			if newArtist == source {
+				newArtist = target
+			}
+			newAlbumArtist := item.AlbumArtist
+			if newAlbumArtist == source {
+				newAlbumArtist = target
+			}
+			newKey := normalizePendingAlbumIdentity(newArtist, newAlbumArtist, item.Album, item.AlbumSubtitle)
+			if err := tx.Model(&PendingAlbumWorkItem{}).Where("id = ?", item.ID).Updates(
+				map[string]any{
+					"artist":                  newArtist,
+					"album_artist":            newAlbumArtist,
+					"normalized_identity_key": newKey,
+				},
+			).Error; err != nil {
+				return fmt.Errorf("更新待归因工单 #%d 艺术家与身份键失败: %w", item.ID, err)
+			}
 		}
 	}
 	return nil
 }
 
-func backfillArtistProfileTx(tx *gorm.DB, source, target, targetMBID string, dryRun bool, report *ArtistBackfillReport) error {
+func backfillArtistProfileTx(
+	tx *gorm.DB, source, target, targetMBID string, dryRun bool, report *ArtistBackfillReport,
+) error {
 	srcKey := NormalizeArtistProfileKey(source)
 	dstKey := NormalizeArtistProfileKey(target)
 	if srcKey == "" || dstKey == "" {
@@ -344,7 +382,9 @@ func backfillArtistProfileTx(tx *gorm.DB, source, target, targetMBID string, dry
 		if strings.TrimSpace(dstProfile.AvatarURL) == "" && strings.TrimSpace(srcProfile.AvatarURL) != "" {
 			updates["avatar_url"] = strings.TrimSpace(srcProfile.AvatarURL)
 			updates["avatar_mime"] = cmp.Or(strings.TrimSpace(srcProfile.AvatarMime), dstProfile.AvatarMime)
-			updates["avatar_object_key"] = cmp.Or(strings.TrimSpace(srcProfile.AvatarObjectKey), dstProfile.AvatarObjectKey)
+			updates["avatar_object_key"] = cmp.Or(
+				strings.TrimSpace(srcProfile.AvatarObjectKey), dstProfile.AvatarObjectKey,
+			)
 		}
 		if len(updates) > 0 {
 			updates["updated_at"] = tx.NowFunc()

@@ -69,6 +69,7 @@ type InsightJobStepCode string
 
 const (
 	InsightJobStepPrepareTrack     InsightJobStepCode = "prepare_track"
+	InsightJobStepDistillFeedback  InsightJobStepCode = "distill_feedback"
 	InsightJobStepTranslateLyrics  InsightJobStepCode = "step1_translation"
 	InsightJobStepAppreciateLyrics InsightJobStepCode = "step2_appreciation"
 	InsightJobStepDeepAnalysis     InsightJobStepCode = "step3_deep_analysis"

@@ -94,6 +94,7 @@ struct Track: Codable, Identifiable, Hashable {
     let id: Int64
     let artist: String
     let album: String
+    let albumID: Int64?
     let track: String
     let playCount: Int
     let trackNumber: Int?
@@ -110,6 +111,7 @@ struct Track: Codable, Identifiable, Hashable {
         case id
         case artist
         case album
+        case albumID = "album_id"
         case track
         case playCount = "play_count"
         case trackNumber = "track_number"
@@ -128,6 +130,7 @@ struct Track: Codable, Identifiable, Hashable {
         id = try container.decode(Int64.self, forKey: .id)
         artist = try container.decode(String.self, forKey: .artist)
         album = try container.decode(String.self, forKey: .album)
+        albumID = try container.decodeIfPresent(Int64.self, forKey: .albumID)
         track = try container.decode(String.self, forKey: .track)
         playCount = try container.decode(Int.self, forKey: .playCount)
         trackNumber = try container.decodeIfPresent(Int.self, forKey: .trackNumber)
@@ -145,6 +148,7 @@ struct Track: Codable, Identifiable, Hashable {
         id: Int64,
         artist: String,
         album: String,
+        albumID: Int64? = nil,
         track: String,
         playCount: Int,
         trackNumber: Int?,
@@ -160,6 +164,7 @@ struct Track: Codable, Identifiable, Hashable {
         self.id = id
         self.artist = artist
         self.album = album
+        self.albumID = albumID
         self.track = track
         self.playCount = playCount
         self.trackNumber = trackNumber
@@ -171,6 +176,30 @@ struct Track: Codable, Identifiable, Hashable {
         self.hasInsight = hasInsight
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+    }
+
+    /// 返回绑定到权威专辑上下文的曲目副本，避免携带脏 `track.album` 字符串跳转或渲染。
+    func withAlbumContext(albumID: Int64?, albumTitle: String?) -> Track {
+        let resolvedID = (albumID ?? 0) > 0 ? albumID : self.albumID
+        let trimmedTitle = albumTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let resolvedTitle = trimmedTitle.isEmpty ? self.album : trimmedTitle
+        return Track(
+            id: id,
+            artist: artist,
+            album: resolvedTitle,
+            albumID: resolvedID,
+            track: track,
+            playCount: playCount,
+            trackNumber: trackNumber,
+            discNumber: discNumber,
+            duration: duration,
+            genre: genre,
+            isAppleMusicFav: isAppleMusicFav,
+            isLastFmFav: isLastFmFav,
+            hasInsight: hasInsight,
+            createdAt: createdAt,
+            updatedAt: updatedAt
+        )
     }
 
     var isFavorited: Bool {
@@ -236,9 +265,11 @@ struct LibrarySyncResponse: Codable {
 
 struct TrackIdentityDetailResponse: Decodable {
     let albumID: Int64?
+    let album: String?
 
     enum CodingKeys: String, CodingKey {
         case albumID = "album_id"
+        case album
     }
 }
 

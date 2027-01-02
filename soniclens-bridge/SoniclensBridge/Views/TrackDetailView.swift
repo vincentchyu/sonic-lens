@@ -38,6 +38,21 @@ struct TrackDetailView: View {
         return 1
     }
 
+    private var effectiveAlbumID: Int64? {
+        viewModel.resolvedAlbumID ?? ((track.albumID ?? 0) > 0 ? track.albumID : nil)
+    }
+
+    private var effectiveAlbumTitle: String {
+        if let resolved = viewModel.resolvedAlbumTitle, !resolved.isEmpty {
+            return resolved
+        }
+        return track.album
+    }
+
+    private var effectiveTrack: Track {
+        track.withAlbumContext(albumID: effectiveAlbumID, albumTitle: effectiveAlbumTitle)
+    }
+
     private var compactTabSelection: Binding<TrackDetailTab> {
         Binding(
             get: { selectedTab == .lyrics ? .lyrics : .insights },
@@ -54,12 +69,12 @@ struct TrackDetailView: View {
                 if usesDualPane {
                     VStack(alignment: .leading, spacing: 22) {
                         TrackDetailHeader(
-                            track: track,
+                            track: effectiveTrack,
                             playCount: effectivePlayCount,
                             artworkURL: viewModel.resolvedArtworkURL,
                             isFavorite: isCurrentTrackFavorite,
                             layout: .regular,
-                            albumID: viewModel.resolvedAlbumID,
+                            albumID: effectiveAlbumID,
                             onToggleFavorite: toggleFavorite
                         )
 
@@ -105,12 +120,12 @@ struct TrackDetailView: View {
                         accessibilityID: { UIAccessibilityID.editorialTab("trackDetail", $0.rawValue) }
                     ) {
                         TrackDetailHeader(
-                            track: track,
+                            track: effectiveTrack,
                             playCount: effectivePlayCount,
                             artworkURL: viewModel.resolvedArtworkURL,
                             isFavorite: isCurrentTrackFavorite,
                             layout: isPhoneLayout ? .phone : .regular,
-                            albumID: viewModel.resolvedAlbumID,
+                            albumID: effectiveAlbumID,
                             onToggleFavorite: toggleFavorite
                         )
                     } content: {
@@ -154,7 +169,9 @@ struct TrackDetailView: View {
                 album: track.album,
                 track: track.track,
                 trackNumber: track.trackNumber,
-                discNumber: track.discNumber
+                discNumber: track.discNumber,
+                trackID: track.id > 0 ? track.id : nil,
+                albumID: track.albumID
             )
             await insightCoordinator.reconcileActiveJobForTrackIfNeeded(using: server, track: track)
             await viewModel.syncInsightJob(
@@ -174,6 +191,9 @@ struct TrackDetailView: View {
                 track: track,
                 coordinator: insightCoordinator
             )
+        }
+        .onDisappear {
+            insightCoordinator.clearTerminalJobIfMatching(track: track)
         }
         .onChange(of: viewModel.selectedAIPlatform) { _, newValue in
             guard viewModel.isModelPickerPresented, let server = store.currentServer, !newValue.isEmpty else { return }
@@ -351,7 +371,7 @@ struct TrackDetailView: View {
 
     private var trackArchiveFootnote: some View {
         var items: [(String, String)] = [
-            ("专辑", track.album),
+            ("专辑", effectiveAlbumTitle),
             ("累计聆听", "\(effectivePlayCount) 次")
         ]
         if let duration = track.duration {
@@ -389,7 +409,7 @@ struct TrackDetailView: View {
                         if pair.0 == "专辑" {
                             ClickableAlbumValueView(
                                 album: pair.1,
-                                albumID: viewModel.resolvedAlbumID,
+                                albumID: effectiveAlbumID,
                                 font: SonicTypography.listPrimary(compact: isPhoneLayout)
                             )
                         } else {

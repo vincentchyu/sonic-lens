@@ -47,6 +47,8 @@ var (
 	ErrAlbumHasNoPlayRecords = errors.New("该专辑没有可用的播放流水")
 	// ErrNeoDBTokenNotConfigured 表示 NeoDB 个人标记接口缺少 API Token。
 	ErrNeoDBTokenNotConfigured = errors.New("NeoDB API Token 未配置，请先在服务配置中设置")
+	// ErrInvalidReviewInput 表示发布的 NeoDB 长评参数不合法。
+	ErrInvalidReviewInput = errors.New("长评标题、正文不能为空，可见性仅支持 0/1/2")
 	// ErrAlbumLocked 表示专辑处于已锁定状态（sync_status=4），NeoDB 元数据维护操作被冻结。
 	// 「标记已听」属于播放事实记录，不受锁定限制。
 	ErrAlbumLocked = errors.New("专辑已锁定 (sync_status=4)，NeoDB 绑定维护已冻结，请先解锁后再操作")
@@ -56,10 +58,14 @@ var (
 type RemoteClient interface {
 	Search(ctx context.Context, params neodbsdk.SearchParams) (*neodbsdk.PagedResponse[neodbsdk.Item], error)
 	GetAlbum(ctx context.Context, uuid string) (*neodbsdk.Album, error)
-	ListItemPosts(ctx context.Context, uuid string, params neodbsdk.ListPostsParams) (*neodbsdk.PagedResponse[neodbsdk.Post], error)
+	ListItemPosts(
+		ctx context.Context, uuid string, params neodbsdk.ListPostsParams,
+	) (*neodbsdk.PagedResponse[neodbsdk.Post], error)
 	GetMyMark(ctx context.Context, itemUUID string) (*neodbsdk.ShelfRecord, error)
 	GetMyMarksByItems(ctx context.Context, itemUUIDs []string) ([]neodbsdk.ShelfRecord, error)
 	MarkItem(ctx context.Context, itemUUID string, input neodbsdk.MarkInput) (*neodbsdk.ActionResult, error)
+	GetMyReviewByItem(ctx context.Context, itemUUID string) (*neodbsdk.Review, error)
+	UpsertReview(ctx context.Context, itemUUID string, input neodbsdk.ReviewInput) (*neodbsdk.ActionResult, error)
 }
 
 // AlbumNeoDBView 为对外展示与上下文消费提供的结构化专辑 NeoDB 视图。
@@ -79,8 +85,13 @@ type AlbumNeoDBView struct {
 	Tags               []string   `json:"tags"`
 	ExternalResources  []string   `json:"external_resources"`
 	TrackList          string     `json:"track_list"`
+	CoverImageURL      string     `json:"cover_image_url,omitempty"`
+	CoverBackfilled    bool       `json:"cover_backfilled,omitempty"`
 	FetchedAt          time.Time  `json:"fetched_at"`
 	ListenedMarkedAt   *time.Time `json:"listened_marked_at,omitempty"`
+	ReviewURL          string     `json:"review_url,omitempty"`
+	ReviewTitle        string     `json:"review_title,omitempty"`
+	ReviewSyncedAt     *time.Time `json:"review_synced_at,omitempty"`
 }
 
 // MarkAlbumListenedPreview 描述根据本地播放流水推算的 NeoDB 已听标记内容。
@@ -147,11 +158,40 @@ type Service interface {
 	SearchCandidates(ctx context.Context, albumID int64, customQuery string) ([]CandidateView, error)
 	BindAlbum(ctx context.Context, albumID int64, uuidOrURL string, confirmed bool) (*AlbumNeoDBView, error)
 	RefreshAlbum(ctx context.Context, albumID int64) (*AlbumNeoDBView, error)
+	BackfillAlbumCover(ctx context.Context, albumID int64) (*AlbumNeoDBView, error)
 	UnbindAlbum(ctx context.Context, albumID int64) error
 	BuildContextPreview(ctx context.Context, albumID int64, commentLimit, reviewLimit int) (*ContextPreview, error)
-	BuildContextPreviewWithAutoMatch(ctx context.Context, albumID int64, commentLimit, reviewLimit int, autoMatch bool) (*ContextPreview, error)
+	BuildContextPreviewWithAutoMatch(
+		ctx context.Context, albumID int64, commentLimit, reviewLimit int, autoMatch bool,
+	) (*ContextPreview, error)
 	PreviewMarkAlbumListened(ctx context.Context, albumID int64) (*MarkAlbumListenedPreview, error)
 	MarkAlbumListened(ctx context.Context, albumID int64) (*MarkAlbumListenedPreview, error)
+	GetAlbumReview(ctx context.Context, albumID int64) (*AlbumReviewView, error)
+	GetAlbumReviewWithOptions(ctx context.Context, albumID int64, forceRemote bool) (*AlbumReviewView, error)
+	PublishAlbumReview(ctx context.Context, albumID int64, input PublishAlbumReviewInput) (*AlbumReviewView, error)
+}
+
+// AlbumReviewView 描述当前用户在已绑定 NeoDB 专辑下的长评状态与内容快照。
+type AlbumReviewView struct {
+	AlbumID     int64      `json:"album_id"`
+	NeoDBUUID   string     `json:"neodb_uuid"`
+	NeoDBURL    string     `json:"neodb_url"`
+	AlbumTitle  string     `json:"album_title"`
+	Exists      bool       `json:"exists"`
+	ReviewUUID  string     `json:"review_uuid,omitempty"`
+	ReviewURL   string     `json:"review_url,omitempty"`
+	Title       string     `json:"title,omitempty"`
+	Content     string     `json:"content,omitempty"`
+	Visibility  int        `json:"visibility"`
+	CreatedTime *time.Time `json:"created_time,omitzero"`
+}
+
+// PublishAlbumReviewInput 定义创建或覆盖更新 NeoDB 专辑长评的输入参数。
+type PublishAlbumReviewInput struct {
+	Title           string `json:"title"`
+	Content         string `json:"content"`
+	Visibility      int    `json:"visibility"`
+	PostToFediverse bool   `json:"post_to_fediverse"`
 }
 
 // postsCacheStore 抽象 NeoDB 评论缓存读写，便于生产接 Redis、单测注入内存缓存。
@@ -271,13 +311,18 @@ func (s *serviceImpl) searchCandidatesForAlbum(
 	var lastErr error
 	succeeded := false
 	for _, q := range queries {
-		resp, searchErr := s.remote.Search(ctx, neodbsdk.SearchParams{
-			Query:    q,
-			Category: neodbsdk.CategoryMusic,
-		})
+		resp, searchErr := s.remote.Search(
+			ctx, neodbsdk.SearchParams{
+				Query:    q,
+				Category: neodbsdk.CategoryMusic,
+			},
+		)
 		if searchErr != nil {
 			lastErr = searchErr
-			log.Warn(ctx, "NeoDB 搜索候选失败", zap.Int64("album_id", album.ID), zap.String("query", q), zap.Error(searchErr))
+			log.Warn(
+				ctx, "NeoDB 搜索候选失败", zap.Int64("album_id", album.ID), zap.String("query", q),
+				zap.Error(searchErr),
+			)
 			continue
 		}
 		succeeded = true
@@ -298,28 +343,32 @@ func (s *serviceImpl) searchCandidatesForAlbum(
 	for _, item := range seen {
 		candidates = append(candidates, scoreCandidate(album, item))
 	}
-	slices.SortFunc(candidates, func(a, b CandidateView) int {
-		if c := cmp.Compare(b.Score, a.Score); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(b.RatingCount, a.RatingCount); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.UUID, b.UUID)
-	})
+	slices.SortFunc(
+		candidates, func(a, b CandidateView) int {
+			if c := cmp.Compare(b.Score, a.Score); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(b.RatingCount, a.RatingCount); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.UUID, b.UUID)
+		},
+	)
 	// 附加当前用户的个人标记状态：已标记「已完成/已听」的候选置顶，便于批量维护时优先处理。
 	// 未配置 Token 或查询失败时静默降级，候选维持评分顺序。
 	s.annotateCandidateMarks(ctx, candidates)
-	slices.SortStableFunc(candidates, func(a, b CandidateView) int {
-		if a.MarkedListened != b.MarkedListened {
-			// 已标记「已完成」的候选排在前面：a 已标记则 a 靠前（返回 -1）。
-			if a.MarkedListened {
-				return -1
+	slices.SortStableFunc(
+		candidates, func(a, b CandidateView) int {
+			if a.MarkedListened != b.MarkedListened {
+				// 已标记「已完成」的候选排在前面：a 已标记则 a 靠前（返回 -1）。
+				if a.MarkedListened {
+					return -1
+				}
+				return 1
 			}
-			return 1
-		}
-		return 0
-	})
+			return 0
+		},
+	)
 	return candidates, nil
 }
 
@@ -341,8 +390,10 @@ func (s *serviceImpl) annotateCandidateMarks(ctx context.Context, candidates []C
 	records, err := s.remote.GetMyMarksByItems(ctx, uuids)
 	if err != nil {
 		// 静默降级：无法识别个人标记时不影响候选检索，仅丢失置顶与徽标提示。
-		log.Debug(ctx, "NeoDB 候选个人标记查询失败，已降级为不置顶",
-			zap.Int("count", len(uuids)), zap.Error(err))
+		log.Debug(
+			ctx, "NeoDB 候选个人标记查询失败，已降级为不置顶",
+			zap.Int("count", len(uuids)), zap.Error(err),
+		)
 		return
 	}
 	byUUID := make(map[string]neodbsdk.ShelfRecord, len(records))
@@ -395,13 +446,20 @@ func (s *serviceImpl) BindAlbum(
 		return nil, ErrInvalidNeoDBTarget
 	}
 
-	if existing, err := model.GetAlbumNeoDBByAlbumID(ctx, albumID); err == nil && existing != nil && existing.NeoDBUUID != "" {
+	if existing, err := model.GetAlbumNeoDBByAlbumID(
+		ctx, albumID,
+	); err == nil && existing != nil && existing.NeoDBUUID != "" {
 		s.invalidatePostsCache(ctx, existing.NeoDBUUID)
 	}
 	s.invalidatePostsCache(ctx, uuid)
 	s.invalidateNoMatchCache(ctx, albumID)
 	_, view, err := s.fetchAndUpsertAlbum(ctx, albumID, uuid, confirmed)
-	return view, err
+	if err != nil {
+		return nil, err
+	}
+	// 仅在专辑缺失封面时尽力转存 NeoDB 封面，失败绝不阻塞绑定成功。
+	view.CoverBackfilled = s.tryBackfillAlbumCoverFromNeoDB(ctx, album, view.CoverImageURL)
+	return view, nil
 }
 
 // RefreshAlbum 刷新已绑定专辑的 NeoDB 元数据快照，保持既有确认标记。
@@ -450,7 +508,9 @@ func (s *serviceImpl) UnbindAlbum(ctx context.Context, albumID int64) error {
 	if album.SyncStatus == 4 {
 		return ErrAlbumLocked
 	}
-	if existing, err := model.GetAlbumNeoDBByAlbumID(ctx, albumID); err == nil && existing != nil && existing.NeoDBUUID != "" {
+	if existing, err := model.GetAlbumNeoDBByAlbumID(
+		ctx, albumID,
+	); err == nil && existing != nil && existing.NeoDBUUID != "" {
 		s.invalidatePostsCache(ctx, existing.NeoDBUUID)
 	}
 	s.invalidateNoMatchCache(ctx, albumID)
@@ -508,9 +568,14 @@ func (s *serviceImpl) BuildContextPreviewWithAutoMatch(
 	filteredComments := 0
 	if commentLimit > 0 {
 		var cErr error
-		comments, filteredComments, cErr = s.fetchFilteredPosts(ctx, record.NeoDBUUID, neodbsdk.PostTypeComment, commentLimit)
+		comments, filteredComments, cErr = s.fetchFilteredPosts(
+			ctx, record.NeoDBUUID, neodbsdk.PostTypeComment, commentLimit,
+		)
 		if cErr != nil {
-			log.Warn(ctx, "拉取 NeoDB 专辑短评失败", zap.Int64("album_id", albumID), zap.String("uuid", record.NeoDBUUID), zap.Error(cErr))
+			log.Warn(
+				ctx, "拉取 NeoDB 专辑短评失败", zap.Int64("album_id", albumID), zap.String("uuid", record.NeoDBUUID),
+				zap.Error(cErr),
+			)
 		}
 	}
 
@@ -518,9 +583,14 @@ func (s *serviceImpl) BuildContextPreviewWithAutoMatch(
 	filteredReviews := 0
 	if reviewLimit > 0 {
 		var rErr error
-		reviews, filteredReviews, rErr = s.fetchFilteredPosts(ctx, record.NeoDBUUID, neodbsdk.PostTypeReview, reviewLimit)
+		reviews, filteredReviews, rErr = s.fetchFilteredPosts(
+			ctx, record.NeoDBUUID, neodbsdk.PostTypeReview, reviewLimit,
+		)
 		if rErr != nil {
-			log.Warn(ctx, "拉取 NeoDB 专辑长评失败", zap.Int64("album_id", albumID), zap.String("uuid", record.NeoDBUUID), zap.Error(rErr))
+			log.Warn(
+				ctx, "拉取 NeoDB 专辑长评失败", zap.Int64("album_id", albumID), zap.String("uuid", record.NeoDBUUID),
+				zap.Error(rErr),
+			)
 		}
 	}
 
@@ -563,7 +633,10 @@ func (s *serviceImpl) tryAutoBindAlbum(ctx context.Context, albumID int64) (*mod
 	top := candidates[0]
 	record, _, bindErr := s.fetchAndUpsertAlbum(ctx, albumID, top.UUID, false)
 	if bindErr != nil {
-		log.Warn(ctx, "高置信自动绑定 NeoDB 专辑失败", zap.Int64("album_id", albumID), zap.String("uuid", top.UUID), zap.Error(bindErr))
+		log.Warn(
+			ctx, "高置信自动绑定 NeoDB 专辑失败", zap.Int64("album_id", albumID), zap.String("uuid", top.UUID),
+			zap.Error(bindErr),
+		)
 		return nil, false
 	}
 	return record, true
@@ -586,7 +659,9 @@ func isHighConfidenceCandidate(album *model.Album, candidates []CandidateView) b
 	if slices.Contains(top.MatchReasons, "疑似致敬/翻唱衍生条目") {
 		return false
 	}
-	hasQualitySignal := top.RatingCount >= 3 || (top.RatingCount >= 1 && slices.Contains(top.MatchReasons, "含详细中文介绍"))
+	hasQualitySignal := top.RatingCount >= 3 || (top.RatingCount >= 1 && slices.Contains(
+		top.MatchReasons, "含详细中文介绍",
+	))
 	if !hasQualitySignal {
 		return false
 	}
@@ -634,10 +709,12 @@ func (s *serviceImpl) fetchFilteredPosts(
 		}
 	}
 
-	resp, err := s.remote.ListItemPosts(ctx, uuid, neodbsdk.ListPostsParams{
-		Type: postType,
-		Page: 1,
-	})
+	resp, err := s.remote.ListItemPosts(
+		ctx, uuid, neodbsdk.ListPostsParams{
+			Type: postType,
+			Page: 1,
+		},
+	)
 	if err != nil {
 		return []PostContextItem{}, 0, err
 	}
@@ -663,38 +740,44 @@ func (s *serviceImpl) fetchFilteredPosts(
 
 		rating, hasRating := post.ExtractRating()
 		author := cmp.Or(strings.TrimSpace(post.Account.DisplayName), strings.TrimSpace(post.Account.Username))
-		items = append(items, PostContextItem{
-			PostID:          post.ID,
-			Kind:            kind,
-			Author:          author,
-			AuthorAcct:      post.Account.Acct,
-			Content:         content,
-			Rating:          rating,
-			HasRating:       hasRating,
-			FavouritesCount: post.FavouritesCount,
-			ReblogsCount:    post.ReblogsCount,
-			RepliesCount:    post.RepliesCount,
-			CreatedAt:       post.CreatedAt,
-		})
+		items = append(
+			items, PostContextItem{
+				PostID:          post.ID,
+				Kind:            kind,
+				Author:          author,
+				AuthorAcct:      post.Account.Acct,
+				Content:         content,
+				Rating:          rating,
+				HasRating:       hasRating,
+				FavouritesCount: post.FavouritesCount,
+				ReblogsCount:    post.ReblogsCount,
+				RepliesCount:    post.RepliesCount,
+				CreatedAt:       post.CreatedAt,
+			},
+		)
 	}
 
-	slices.SortFunc(items, func(a, b PostContextItem) int {
-		aScore := a.FavouritesCount + a.ReblogsCount*2
-		bScore := b.FavouritesCount + b.ReblogsCount*2
-		if c := cmp.Compare(bScore, aScore); c != 0 {
-			return c
-		}
-		if c := cmp.Compare(len([]rune(b.Content)), len([]rune(a.Content))); c != 0 {
-			return c
-		}
-		return b.CreatedAt.Compare(a.CreatedAt)
-	})
+	slices.SortFunc(
+		items, func(a, b PostContextItem) int {
+			aScore := a.FavouritesCount + a.ReblogsCount*2
+			bScore := b.FavouritesCount + b.ReblogsCount*2
+			if c := cmp.Compare(bScore, aScore); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(len([]rune(b.Content)), len([]rune(a.Content))); c != 0 {
+				return c
+			}
+			return b.CreatedAt.Compare(a.CreatedAt)
+		},
+	)
 
 	if s.postsCache != nil {
-		if serialized, serErr := json.Marshal(cachedPostsPayload{
-			Items:             items,
-			FilteredSelfCount: filteredCount,
-		}); serErr == nil {
+		if serialized, serErr := json.Marshal(
+			cachedPostsPayload{
+				Items:             items,
+				FilteredSelfCount: filteredCount,
+			},
+		); serErr == nil {
 			s.postsCache.Set(ctx, cacheKey, string(serialized), postsCacheTTL)
 		}
 	}
@@ -966,8 +1049,12 @@ func toAlbumNeoDBView(record *model.AlbumNeoDB) *AlbumNeoDBView {
 		Tags:               nonNilSlice(tags),
 		ExternalResources:  nonNilSlice(extURLs),
 		TrackList:          record.TrackList,
+		CoverImageURL:      extractCoverImageURLFromRawJSON(record.RawJSON),
 		FetchedAt:          record.FetchedAt,
 		ListenedMarkedAt:   record.ListenedMarkedAt,
+		ReviewURL:          record.ReviewURL,
+		ReviewTitle:        record.ReviewTitle,
+		ReviewSyncedAt:     record.ReviewSyncedAt,
 	}
 }
 
@@ -1053,7 +1140,8 @@ func (s *serviceImpl) PreviewMarkAlbumListened(ctx context.Context, albumID int6
 	}
 
 	preview := &MarkAlbumListenedPreview{
-		AlbumID: albumID, NeoDBUUID: record.NeoDBUUID, AlbumTitle: cmp.Or(strings.TrimSpace(record.Title), record.NeoDBUUID),
+		AlbumID: albumID, NeoDBUUID: record.NeoDBUUID,
+		AlbumTitle: cmp.Or(strings.TrimSpace(record.Title), record.NeoDBUUID),
 	}
 	if record.ListenedMarkedAt != nil {
 		preview.ExistingShelfType = string(neodbsdk.ShelfComplete)
@@ -1107,9 +1195,11 @@ func (s *serviceImpl) MarkAlbumListened(ctx context.Context, albumID int64) (*Ma
 		return preview, nil
 	}
 	createdTime := preview.AveragePlayTime.UTC().Format(time.RFC3339)
-	if _, err := s.remote.MarkItem(ctx, preview.NeoDBUUID, neodbsdk.MarkInput{
-		ShelfType: neodbsdk.ShelfComplete, Visibility: 0, CreatedTime: new(createdTime), PostToFediverse: false,
-	}); err != nil {
+	if _, err := s.remote.MarkItem(
+		ctx, preview.NeoDBUUID, neodbsdk.MarkInput{
+			ShelfType: neodbsdk.ShelfComplete, Visibility: 0, CreatedTime: new(createdTime), PostToFediverse: false,
+		},
+	); err != nil {
 		if errors.Is(err, neodbsdk.ErrTokenRequired) {
 			return nil, ErrNeoDBTokenNotConfigured
 		}
@@ -1123,4 +1213,167 @@ func (s *serviceImpl) MarkAlbumListened(ctx context.Context, albumID int64) (*Ma
 	preview.AlreadyMarked = true
 	preview.ListenedMarkedAt = &markedAt
 	return preview, nil
+}
+
+// GetAlbumReview 默认采用本地快照优先策略（有本地长评时毫秒级返回，不访问远端）；
+// 本地无快照时才请求远端并在查到后回写本地。
+func (s *serviceImpl) GetAlbumReview(ctx context.Context, albumID int64) (*AlbumReviewView, error) {
+	return s.GetAlbumReviewWithOptions(ctx, albumID, false)
+}
+
+// GetAlbumReviewWithOptions 支持通过 forceRemote=true 强制从远端拉取最新长评并更新本地快照。
+func (s *serviceImpl) GetAlbumReviewWithOptions(ctx context.Context, albumID int64, forceRemote bool) (
+	*AlbumReviewView, error,
+) {
+	record, err := s.requireBoundAlbumNeoDB(ctx, albumID)
+	if err != nil {
+		return nil, err
+	}
+
+	view := newBaseAlbumReviewView(record)
+	hasLocal := record.ReviewSyncedAt != nil || strings.TrimSpace(record.ReviewTitle) != "" || strings.TrimSpace(record.ReviewContent) != ""
+	if hasLocal && !forceRemote {
+		applyLocalReview(view, record)
+		return view, nil
+	}
+
+	review, err := s.remote.GetMyReviewByItem(ctx, record.NeoDBUUID)
+	if errors.Is(err, neodbsdk.ErrTokenRequired) {
+		if hasLocal {
+			applyLocalReview(view, record)
+			return view, nil
+		}
+		return nil, ErrNeoDBTokenNotConfigured
+	}
+	if err != nil {
+		if neodbsdk.IsNotFound(err) {
+			return view, nil
+		}
+		if hasLocal {
+			log.Warn(ctx, "远端拉取 NeoDB 长评失败，降级使用本地快照", zap.Int64("album_id", albumID), zap.Error(err))
+			applyLocalReview(view, record)
+			return view, nil
+		}
+		return nil, err
+	}
+	if review == nil {
+		return view, nil
+	}
+	applyRemoteReview(view, review)
+	s.persistAlbumReviewSnapshot(ctx, albumID, view)
+	return view, nil
+}
+
+// PublishAlbumReview 创建或覆盖更新当前用户在已绑定 NeoDB 专辑下的长评，并持久化本地快照与失效评论缓存。
+func (s *serviceImpl) PublishAlbumReview(
+	ctx context.Context,
+	albumID int64,
+	input PublishAlbumReviewInput,
+) (*AlbumReviewView, error) {
+	title := strings.TrimSpace(input.Title)
+	content := strings.TrimSpace(input.Content)
+	if title == "" || content == "" || !slices.Contains([]int{0, 1, 2}, input.Visibility) {
+		return nil, ErrInvalidReviewInput
+	}
+
+	record, err := s.requireBoundAlbumNeoDB(ctx, albumID)
+	if err != nil {
+		return nil, err
+	}
+
+	if _, err := s.remote.UpsertReview(
+		ctx, record.NeoDBUUID, neodbsdk.ReviewInput{
+			Visibility:      input.Visibility,
+			Title:           title,
+			Content:         content,
+			Body:            new(content),
+			PostToFediverse: input.PostToFediverse,
+		},
+	); err != nil {
+		if errors.Is(err, neodbsdk.ErrTokenRequired) {
+			return nil, ErrNeoDBTokenNotConfigured
+		}
+		return nil, fmt.Errorf("发布 NeoDB 专辑长评失败: %w", err)
+	}
+
+	s.invalidatePostsCache(ctx, record.NeoDBUUID)
+
+	view := newBaseAlbumReviewView(record)
+	view.Exists = true
+	view.Title = title
+	view.Content = content
+	view.Visibility = input.Visibility
+	// 尝试回查一次远端长评以取得权威的 review_url 与 review_uuid；失败时不影响发布成功响应。
+	if latest, fetchErr := s.remote.GetMyReviewByItem(ctx, record.NeoDBUUID); fetchErr == nil && latest != nil {
+		applyRemoteReview(view, latest)
+	}
+	s.persistAlbumReviewSnapshot(ctx, albumID, view)
+	return view, nil
+}
+
+func (s *serviceImpl) persistAlbumReviewSnapshot(ctx context.Context, albumID int64, view *AlbumReviewView) {
+	if view == nil || !view.Exists {
+		return
+	}
+	syncedAt := time.Now().UTC()
+	if view.CreatedTime != nil && !view.CreatedTime.IsZero() {
+		syncedAt = view.CreatedTime.UTC()
+	}
+	if err := model.SaveAlbumNeoDBReview(
+		ctx, albumID, view.ReviewUUID, view.ReviewURL, view.Title, view.Content, view.Visibility, syncedAt,
+	); err != nil {
+		log.Warn(ctx, "保存 NeoDB 长评本地快照失败", zap.Int64("album_id", albumID), zap.Error(err))
+	}
+}
+
+func applyLocalReview(view *AlbumReviewView, record *model.AlbumNeoDB) {
+	view.Exists = true
+	view.ReviewUUID = strings.TrimSpace(record.ReviewUUID)
+	view.ReviewURL = strings.TrimSpace(record.ReviewURL)
+	view.Title = strings.TrimSpace(record.ReviewTitle)
+	view.Content = record.ReviewContent
+	view.Visibility = record.ReviewVisibility
+	view.CreatedTime = record.ReviewSyncedAt
+}
+
+func (s *serviceImpl) requireBoundAlbumNeoDB(ctx context.Context, albumID int64) (*model.AlbumNeoDB, error) {
+	if albumID <= 0 {
+		return nil, ErrInvalidAlbumID
+	}
+	record, err := model.GetAlbumNeoDBByAlbumID(ctx, albumID)
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrAlbumNotBound
+		}
+		return nil, err
+	}
+	if strings.TrimSpace(record.NeoDBUUID) == "" {
+		return nil, ErrAlbumNotBound
+	}
+	return record, nil
+}
+
+func newBaseAlbumReviewView(record *model.AlbumNeoDB) *AlbumReviewView {
+	return &AlbumReviewView{
+		AlbumID:    record.AlbumID,
+		NeoDBUUID:  record.NeoDBUUID,
+		NeoDBURL:   resolveNeoDBWebURL(record.NeoDBURL, record.NeoDBUUID),
+		AlbumTitle: cmp.Or(strings.TrimSpace(record.Title), record.NeoDBUUID),
+		Exists:     false,
+	}
+}
+
+func applyRemoteReview(view *AlbumReviewView, review *neodbsdk.Review) {
+	view.Exists = true
+	view.ReviewUUID = strings.TrimSpace(review.UUID)
+	if rawURL := strings.TrimSpace(review.URL); rawURL != "" {
+		view.ReviewURL = resolveNeoDBWebURL(rawURL, "")
+	}
+	view.Title = strings.TrimSpace(review.Title)
+	view.Content = cmp.Or(strings.TrimSpace(review.Content), strings.TrimSpace(review.Body))
+	view.Visibility = review.Visibility
+	if !review.CreatedTime.IsZero() {
+		created := review.CreatedTime.UTC()
+		view.CreatedTime = &created
+	}
 }

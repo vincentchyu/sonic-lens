@@ -88,6 +88,19 @@ func TestCapitalizeWords(t *testing.T) {
 }
 
 func TestNormalizeAlbumArtistAndCompilation(t *testing.T) {
+	RegisterArtistAliasResolver(
+		func(normalizedKey string, isAlbumArtist bool) (string, bool) {
+			switch normalizedKey {
+			case "万能青年旅店":
+				return "万能青年旅店", true
+			case "艾芙琳·布荷许":
+				return "Évelyne Brochu", true
+			}
+			return "", false
+		},
+	)
+	t.Cleanup(func() { RegisterArtistAliasResolver(nil) })
+
 	assert.True(t, IsCompilationAlbumArtist("群星"))
 	assert.True(t, IsCompilationAlbumArtist("Various Artists"))
 	assert.True(t, IsCompilationAlbumArtist("  v.a. "))
@@ -103,6 +116,21 @@ func TestNormalizeAlbumArtistAndCompilation(t *testing.T) {
 }
 
 func TestNormalizeArtist(t *testing.T) {
+	RegisterArtistAliasResolver(
+		func(normalizedKey string, isAlbumArtist bool) (string, bool) {
+			switch normalizedKey {
+			case "艾芙琳·布荷许":
+				return "Évelyne Brochu", true
+			case "重塑雕像的权利":
+				return "Re-TROS", true
+			case "omnipotent youth society":
+				return "万能青年旅店", true
+			}
+			return "", false
+		},
+	)
+	t.Cleanup(func() { RegisterArtistAliasResolver(nil) })
+
 	tests := []struct {
 		name     string
 		input    string
@@ -118,9 +146,11 @@ func TestNormalizeArtist(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.expected, NormalizeArtist(tt.input))
-		})
+		t.Run(
+			tt.name, func(t *testing.T) {
+				assert.Equal(t, tt.expected, NormalizeArtist(tt.input))
+			},
+		)
 	}
 }
 
@@ -144,11 +174,23 @@ func TestTrackCustomFit(t *testing.T) {
 		// 仅保留非规则拼写特例
 		{name: "蚂蚁 蚂蚁对齐库内", input: "蚂蚁 蚂蚁", expected: "蚂蚁蚂蚁"},
 		{name: "蚂蚁蚂蚁保持原样", input: "蚂蚁蚂蚁", expected: "蚂蚁蚂蚁"},
-		{name: "Leave It A Capella", input: "Leave It (A Capella Version)", expected: `Leave It ("a cappella" version)`},
+		{
+			name: "Leave It A Capella", input: "Leave It (A Capella Version)",
+			expected: `Leave It ("a cappella" version)`,
+		},
 		// 已交由 NormalizeForIdentity 消化的跨源差异不再改写展示名
-		{name: "The Wall Pt. 1 原样保留", input: "Another Brick In the Wall, Pt. 1", expected: "Another Brick In the Wall, Pt. 1"},
-		{name: "Late Home Tonight Pt. I 原样保留", input: "Late Home Tonight, Pt. I", expected: "Late Home Tonight, Pt. I"},
-		{name: "Shine On I-V 原样保留", input: "Shine On You Crazy Diamond, Parts I–V", expected: "Shine On You Crazy Diamond, Parts I–V"},
+		{
+			name: "The Wall Pt. 1 原样保留", input: "Another Brick In the Wall, Pt. 1",
+			expected: "Another Brick In the Wall, Pt. 1",
+		},
+		{
+			name: "Late Home Tonight Pt. I 原样保留", input: "Late Home Tonight, Pt. I",
+			expected: "Late Home Tonight, Pt. I",
+		},
+		{
+			name: "Shine On I-V 原样保留", input: "Shine On You Crazy Diamond, Parts I–V",
+			expected: "Shine On You Crazy Diamond, Parts I–V",
+		},
 		{name: "Leave It Single Remix 原样保留", input: "Leave It (Single Remix)", expected: "Leave It (Single Remix)"},
 		// 原生就是 Pt. 的曲目保持原样
 		{name: "BALTHVS Pt. 1", input: "Sun Colored Eyes, Pt. 1", expected: "Sun Colored Eyes, Pt. 1"},
@@ -158,9 +200,11 @@ func TestTrackCustomFit(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.expected, TrackCustomFit(tt.input))
-		})
+		t.Run(
+			tt.name, func(t *testing.T) {
+				assert.Equal(t, tt.expected, TrackCustomFit(tt.input))
+			},
+		)
 	}
 }
 
@@ -233,12 +277,16 @@ func TestNormalizeForIdentity(t *testing.T) {
 	}
 
 	for _, tc := range equalPairs {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, NormalizeForIdentity(tc.a), NormalizeForIdentity(tc.b))
-		})
+		t.Run(
+			tc.name, func(t *testing.T) {
+				assert.Equal(t, NormalizeForIdentity(tc.a), NormalizeForIdentity(tc.b))
+			},
+		)
 	}
 
 	// 防误伤校验
 	assert.Equal(t, "i want you", NormalizeForIdentity("I Want You"))
-	assert.NotEqual(t, NormalizeForIdentity("Late Home Tonight, Part I"), NormalizeForIdentity("Late Home Tonight, Part II"))
+	assert.NotEqual(
+		t, NormalizeForIdentity("Late Home Tonight, Part I"), NormalizeForIdentity("Late Home Tonight, Part II"),
+	)
 }

@@ -117,63 +117,10 @@ func (c *ArtistAliasCache) RefreshFromDB(ctx context.Context) error {
 	return nil
 }
 
-// buildBuiltInArtistAliasSeeds 将 common 中的内置静态映射表合并去重为初始 DB 种子。
-func buildBuiltInArtistAliasSeeds() []model.ArtistAlias {
-	artistMap, albumArtistMap := common.ExportBuiltInArtistSeeds()
-	seeds := make([]model.ArtistAlias, 0, len(artistMap)+len(albumArtistMap))
-	seen := make(map[string]struct{}, len(artistMap)+len(albumArtistMap))
-
-	for alias, canonical := range artistMap {
-		key := model.NormalizeArtistAliasKey(alias)
-		if key == "" {
-			continue
-		}
-		if _, dup := seen[key]; dup {
-			continue
-		}
-		scope := model.ArtistAliasScopeArtist
-		if albumCanonical, ok := albumArtistMap[alias]; ok && strings.TrimSpace(albumCanonical) == strings.TrimSpace(canonical) {
-			scope = model.ArtistAliasScopeBoth
-		}
-		seen[key] = struct{}{}
-		seeds = append(seeds, model.ArtistAlias{
-			AliasName:          alias,
-			NormalizedAliasKey: key,
-			CanonicalName:      canonical,
-			Scope:              scope,
-			Source:             model.ArtistAliasSourceSeed,
-			Status:             model.ArtistAliasStatusConfirmed,
-		})
-	}
-
-	for alias, canonical := range albumArtistMap {
-		key := model.NormalizeArtistAliasKey(alias)
-		if key == "" {
-			continue
-		}
-		if _, dup := seen[key]; dup {
-			continue
-		}
-		seen[key] = struct{}{}
-		seeds = append(seeds, model.ArtistAlias{
-			AliasName:          alias,
-			NormalizedAliasKey: key,
-			CanonicalName:      canonical,
-			Scope:              model.ArtistAliasScopeAlbumArtist,
-			Source:             model.ArtistAliasSourceSeed,
-			Status:             model.ArtistAliasStatusConfirmed,
-		})
-	}
-	return seeds
-}
-
-// InitializeArtistAliasCache 幂等写入内置种子、加载缓存快照并启动低频兜底刷新协程。
+// InitializeArtistAliasCache 加载 DB artist_alias 缓存快照并启动低频兜底刷新协程。
 func InitializeArtistAliasCache(ctx context.Context) context.CancelFunc {
-	if err := model.SeedArtistAliasesIfAbsent(ctx, buildBuiltInArtistAliasSeeds()); err != nil {
-		log.Warn(ctx, "初始化艺术家别名内置种子失败，将继续尝试加载现有规则", zap.Error(err))
-	}
 	if err := globalArtistAliasCache.RefreshFromDB(ctx); err != nil {
-		log.Warn(ctx, "首次加载艺术家别名缓存失败，将暂时回退内置静态映射表", zap.Error(err))
+		log.Warn(ctx, "首次加载艺术家别名缓存失败，将在下次定时刷新重试", zap.Error(err))
 	}
 
 	refreshCtx, cancel := context.WithCancel(ctx)

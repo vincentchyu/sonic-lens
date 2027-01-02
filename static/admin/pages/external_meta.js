@@ -1,11 +1,11 @@
-import { api } from '../core/api.js';
-import { artistLinkHTML } from '../core/artist_nav.js';
-import { esc, fmtTime, prettyJSON } from '../core/format.js';
-import { renderDataTable } from '../components/data_table.js';
-import { openEditDrawer, openJSONDrawer } from '../components/edit_drawer.js';
-import { confirmAction } from '../components/confirm_modal.js';
-import { openUnlinkModal } from '../components/unlink_modal.js';
-import { showToast } from '../components/toast.js';
+import {api} from '../core/api.js';
+import {artistLinkHTML} from '../core/artist_nav.js';
+import {esc, fmtTime} from '../core/format.js';
+import {renderDataTable} from '../components/data_table.js';
+import {openEditDrawer, openJSONDrawer} from '../components/edit_drawer.js';
+import {confirmAction} from '../components/confirm_modal.js';
+import {openUnlinkModal} from '../components/unlink_modal.js';
+import {showToast} from '../components/toast.js';
 
 export async function renderExternalMeta(root, ctx) {
     const state = { tab: ctx.params.tab || 'album_neodb', keyword: ctx.params.keyword || '', limit: 50, offset: 0 };
@@ -114,7 +114,7 @@ export async function renderExternalMeta(root, ctx) {
                 onRowAction: async (act, row) => {
                     if (act === 'view') {
                         const full = await api.get(`/api/admin/release-mbs/${row.id}`);
-                        openJSONDrawer({ title: `MB 发行缓存 #${row.id} (${row.mbid})`, data: prettyJSON(full.json_data) });
+                        openJSONDrawer({title: `MB 发行缓存 #${row.id} (${row.mbid})`, data: full.json_data});
                     } else if (act === 'refresh') {
                         await api.post(`/api/admin/release-mbs/${row.id}/refresh`);
                         showToast('已刷新缓存', 'ok');

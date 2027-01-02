@@ -233,7 +233,18 @@ export async function renderPlayRecords(root, ctx) {
                         : `<strong class="entity-ellipsis">${esc(displayTrack)}</strong>`;
                     return `<span class="entity-wrap" title="${esc(displayTrack)}">${trackTitleHTML}${rawHint}</span><div class="form-hint cell-truncate" title="${esc(displayArtist)}">${artistLinkHTML(displayArtist, 0, { cls: 'form-hint' })}</div>`;
                 }},
-                { key: 'album', label: '专辑 / 版本', cls: 'cell-sub', render: (r) => `<span class="entity-wrap" title="${esc(r.album)}"><span class="entity-ellipsis">${esc(r.album)}</span></span>${r.album_subtitle ? ` <span class="chip" title="${esc(r.album_subtitle)}">${esc(r.album_subtitle)}</span>` : ''}` },
+                {
+                    key: 'album', label: '专辑 / 版本', cls: 'cell-sub', render: (r) => {
+                        const displayAlbum = r.resolved_album || r.album;
+                        const rawAlbumHint = r.resolved_album && r.resolved_album !== r.album
+                            ? ` <span class="form-hint" title="播放器原始上报专辑名：${esc(r.album)}">原报: ${esc(r.album)}</span>`
+                            : '';
+                        const albumTitleHTML = r.album_id > 0
+                            ? `<a class="entity-link entity-ellipsis" href="#/albums/${r.album_id}">${esc(displayAlbum)}</a>`
+                            : `<span class="entity-ellipsis">${esc(displayAlbum)}</span>`;
+                        return `<span class="entity-wrap" title="${esc(displayAlbum)}">${albumTitleHTML}${rawAlbumHint}</span>${r.album_subtitle ? ` <span class="chip" title="${esc(r.album_subtitle)}">${esc(r.album_subtitle)}</span>` : ''}`;
+                    }
+                },
                 { key: 'album_id', label: 'album_id', sortable: true, cls: 'cell-nowrap', render: (r) => r.album_id > 0 ? `<a class="fk-link" href="#/albums/${r.album_id}">#${r.album_id}</a>` : filterChip('未归因', 'warn', 'unattributed', '1', 'album_id=0：尚未匹配/绑定专辑实体（属于身份识别阶段，与“未入库”不同；点击筛选未归因）') },
                 { key: 'resolved_track_id', label: 'track_id', sortable: true, cls: 'cell-nowrap', render: (r) => r.resolved_track_id > 0 ? `<a class="fk-link" href="#/tracks/${r.resolved_track_id}">#${r.resolved_track_id}</a>` : filterChip('0 · 未归因', 'warn', 'unattributed', '1', 'resolved_track_id=0：尚未匹配/绑定曲目实体（属于身份识别阶段，与“未入库”不同；点击筛选未归因）') },
                 { key: 'genre', label: '流派', cls: 'cell-nowrap', render: (r) => r.genre ? filterChip(r.genre, '', 'genre', r.genre) : '-' },
@@ -369,6 +380,49 @@ export async function renderPlayRecords(root, ctx) {
             },
         });
     };
+
+    const tableHost = root.querySelector('#prTableHost');
+    let wsRefreshTimer = null;
+    const isRouteActive = () =>
+        Boolean(tableHost) &&
+        document.body.contains(tableHost) &&
+        window.location.hash.startsWith('#/play-records');
+    const cleanupWS = () => {
+        if (wsRefreshTimer) {
+            clearTimeout(wsRefreshTimer);
+            wsRefreshTimer = null;
+        }
+        window.removeEventListener('sl:recent-plays-updated', onRecentPlaysWS);
+        window.removeEventListener('hashchange', onHashChange);
+    };
+    const onHashChange = () => {
+        if (!window.location.hash.startsWith('#/play-records')) {
+            cleanupWS();
+        }
+    };
+    const onRecentPlaysWS = () => {
+        if (!isRouteActive()) {
+            cleanupWS();
+            return;
+        }
+        if (wsRefreshTimer) clearTimeout(wsRefreshTimer);
+        wsRefreshTimer = setTimeout(() => {
+            wsRefreshTimer = null;
+            if (!isRouteActive()) {
+                cleanupWS();
+                return;
+            }
+            const drawerOpen = Boolean(document.getElementById('drawerRoot')?.children.length);
+            const modalOpen = Boolean(document.getElementById('modalRoot')?.children.length);
+            if (state.selected.size > 0 || drawerOpen || modalOpen) {
+                return;
+            }
+            load();
+            ctx.refreshBadges?.();
+        }, 300);
+    };
+    window.addEventListener('sl:recent-plays-updated', onRecentPlaysWS);
+    window.addEventListener('hashchange', onHashChange);
 
     ctx.setPageRefresh(load);
     await load();

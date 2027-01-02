@@ -174,7 +174,14 @@ export async function renderAlbums(root, ctx) {
             },
             columns: [
                 { key: 'id', label: 'ID', sortable: true, cls: 'cell-mono cell-nowrap', width: '60px' },
-                { key: 'name', label: '专辑 / 艺人', sortable: true, cls: 'cell-main', render: (r) => `<a class="entity-link" href="#/albums/${r.id}" title="${esc(r.name)}">${esc(r.name)}</a>${r.name_subtitle ? ` <span class="chip" title="${esc(r.name_subtitle)}">${esc(r.name_subtitle)}</span>` : ''}<div class="form-hint cell-truncate" title="${esc(r.artist)}">${artistLinkHTML(r.artist, 0, { cls: 'form-hint' })}</div>` },
+                {
+                    key: 'name', label: '专辑 / 艺人', sortable: true, cls: 'cell-main', render: (r) => {
+                        const insightDot = r.has_insight
+                            ? `<span class="insight-dot" title="已有 ${Number(r.insight_count || 1)} 个可用专辑音眸版本" aria-label="已有专辑音眸"></span>`
+                            : '';
+                        return `<div class="entity-title-row"><a class="entity-link" href="#/albums/${r.id}" title="${esc(r.name)}">${esc(r.name)}</a>${insightDot}</div>${r.name_subtitle ? `<span class="chip" title="${esc(r.name_subtitle)}">${esc(r.name_subtitle)}</span>` : ''}<div class="form-hint cell-truncate" title="${esc(r.artist)}">${artistLinkHTML(r.artist, 0, {cls: 'form-hint'})}</div>`;
+                    }
+                },
                 { key: 'release_date', label: '发行日', sortable: true, cls: 'cell-nowrap', width: '96px' },
                 { key: 'release_type', label: '格式', cls: 'cell-nowrap', render: (r) => {
                     const m = releaseTypeMeta(r.release_type);

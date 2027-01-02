@@ -15,7 +15,9 @@ import (
 )
 
 type stubNeoDBService struct {
-	previewFn func(ctx context.Context, albumID int64, commentLimit, reviewLimit int) (*neodblogic.ContextPreview, error)
+	previewFn func(ctx context.Context, albumID int64, commentLimit, reviewLimit int) (
+		*neodblogic.ContextPreview, error,
+	)
 }
 
 func (s *stubNeoDBService) GetAlbumNeoDB(context.Context, int64) (*neodblogic.AlbumNeoDBView, error) {
@@ -34,11 +36,17 @@ func (s *stubNeoDBService) RefreshAlbum(context.Context, int64) (*neodblogic.Alb
 	return nil, nil
 }
 
+func (s *stubNeoDBService) BackfillAlbumCover(context.Context, int64) (*neodblogic.AlbumNeoDBView, error) {
+	return nil, nil
+}
+
 func (s *stubNeoDBService) UnbindAlbum(context.Context, int64) error {
 	return nil
 }
 
-func (s *stubNeoDBService) PreviewMarkAlbumListened(context.Context, int64) (*neodblogic.MarkAlbumListenedPreview, error) {
+func (s *stubNeoDBService) PreviewMarkAlbumListened(context.Context, int64) (
+	*neodblogic.MarkAlbumListenedPreview, error,
+) {
 	return nil, nil
 }
 
@@ -46,11 +54,31 @@ func (s *stubNeoDBService) MarkAlbumListened(context.Context, int64) (*neodblogi
 	return nil, nil
 }
 
-func (s *stubNeoDBService) BuildContextPreview(ctx context.Context, albumID int64, commentLimit, reviewLimit int) (*neodblogic.ContextPreview, error) {
+func (s *stubNeoDBService) GetAlbumReview(context.Context, int64) (*neodblogic.AlbumReviewView, error) {
+	return nil, nil
+}
+
+func (s *stubNeoDBService) GetAlbumReviewWithOptions(context.Context, int64, bool) (
+	*neodblogic.AlbumReviewView, error,
+) {
+	return nil, nil
+}
+
+func (s *stubNeoDBService) PublishAlbumReview(
+	context.Context, int64, neodblogic.PublishAlbumReviewInput,
+) (*neodblogic.AlbumReviewView, error) {
+	return nil, nil
+}
+
+func (s *stubNeoDBService) BuildContextPreview(
+	ctx context.Context, albumID int64, commentLimit, reviewLimit int,
+) (*neodblogic.ContextPreview, error) {
 	return s.previewFn(ctx, albumID, commentLimit, reviewLimit)
 }
 
-func (s *stubNeoDBService) BuildContextPreviewWithAutoMatch(ctx context.Context, albumID int64, commentLimit, reviewLimit int, _ bool) (*neodblogic.ContextPreview, error) {
+func (s *stubNeoDBService) BuildContextPreviewWithAutoMatch(
+	ctx context.Context, albumID int64, commentLimit, reviewLimit int, _ bool,
+) (*neodblogic.ContextPreview, error) {
 	return s.previewFn(ctx, albumID, commentLimit, reviewLimit)
 }
 
@@ -88,72 +116,86 @@ func TestResolveAlbumExternalContext(t *testing.T) {
 	}
 
 	svc := &stubNeoDBService{
-		previewFn: func(ctx context.Context, albumID int64, commentLimit, reviewLimit int) (*neodblogic.ContextPreview, error) {
+		previewFn: func(ctx context.Context, albumID int64, commentLimit, reviewLimit int) (
+			*neodblogic.ContextPreview, error,
+		) {
 			return samplePreview, nil
 		},
 	}
 
-	t.Run("disabled_mode", func(t *testing.T) {
-		ctxData, audit := resolveAlbumExternalContext(t.Context(), svc, 7, &AlbumExternalContextOptions{Mode: "disabled"})
-		require.Nil(t, ctxData)
-		require.Nil(t, audit)
-	})
+	t.Run(
+		"disabled_mode", func(t *testing.T) {
+			ctxData, audit := resolveAlbumExternalContext(
+				t.Context(), svc, 7, &AlbumExternalContextOptions{Mode: "disabled"},
+			)
+			require.Nil(t, ctxData)
+			require.Nil(t, audit)
+		},
+	)
 
-	t.Run("auto_mode_with_truncation", func(t *testing.T) {
-		ctxData, audit := resolveAlbumExternalContext(t.Context(), svc, 7, nil)
-		require.NotNil(t, ctxData)
-		require.NotNil(t, audit)
-		require.Equal(t, "neodb", ctxData.Source)
-		require.Equal(t, "7VVMknuzuiYJnk9bunjO4A", ctxData.SourceUUID)
-		require.LessOrEqual(t, len([]rune(ctxData.Description)), maxNeoDBDescriptionRunes+1)
-		require.Len(t, ctxData.Comments, 3)
-		require.LessOrEqual(t, len([]rune(ctxData.Comments[2].Content)), maxNeoDBCommentRunes+1)
-		require.Len(t, ctxData.Reviews, 1)
-		require.LessOrEqual(t, len([]rune(ctxData.Reviews[0].Content)), maxNeoDBReviewRunes+1)
-		require.Equal(t, 1, audit["filtered_self_count"])
-		require.Equal(t, "auto", audit["mode"])
-	})
+	t.Run(
+		"auto_mode_with_truncation", func(t *testing.T) {
+			ctxData, audit := resolveAlbumExternalContext(t.Context(), svc, 7, nil)
+			require.NotNil(t, ctxData)
+			require.NotNil(t, audit)
+			require.Equal(t, "neodb", ctxData.Source)
+			require.Equal(t, "7VVMknuzuiYJnk9bunjO4A", ctxData.SourceUUID)
+			require.LessOrEqual(t, len([]rune(ctxData.Description)), maxNeoDBDescriptionRunes+1)
+			require.Len(t, ctxData.Comments, 3)
+			require.LessOrEqual(t, len([]rune(ctxData.Comments[2].Content)), maxNeoDBCommentRunes+1)
+			require.Len(t, ctxData.Reviews, 1)
+			require.LessOrEqual(t, len([]rune(ctxData.Reviews[0].Content)), maxNeoDBReviewRunes+1)
+			require.Equal(t, 1, audit["filtered_self_count"])
+			require.Equal(t, "auto", audit["mode"])
+		},
+	)
 
-	t.Run("custom_mode_exact_selection", func(t *testing.T) {
-		incDesc := false
-		incMeta := true
-		ctxData, audit := resolveAlbumExternalContext(t.Context(), svc, 7, &AlbumExternalContextOptions{
-			Mode:               "custom",
-			IncludeDescription: &incDesc,
-			IncludeMeta:        &incMeta,
-			SelectedCommentIDs: []string{"c2"},
-			SelectedReviewIDs:  []string{"r2"},
-		})
-		require.NotNil(t, ctxData)
-		require.Empty(t, ctxData.Description)
-		require.Equal(t, "兵马司唱片 Maybe Mars", ctxData.Company)
-		require.Len(t, ctxData.Comments, 1)
-		require.Equal(t, "短评二", ctxData.Comments[0].Content)
-		require.Len(t, ctxData.Reviews, 1)
-		require.Equal(t, "第二篇长评", ctxData.Reviews[0].Content)
-		require.Equal(t, false, audit["included_description"])
-		require.Equal(t, true, audit["included_meta"])
-	})
+	t.Run(
+		"custom_mode_exact_selection", func(t *testing.T) {
+			incDesc := false
+			incMeta := true
+			ctxData, audit := resolveAlbumExternalContext(
+				t.Context(), svc, 7, &AlbumExternalContextOptions{
+					Mode:               "custom",
+					IncludeDescription: &incDesc,
+					IncludeMeta:        &incMeta,
+					SelectedCommentIDs: []string{"c2"},
+					SelectedReviewIDs:  []string{"r2"},
+				},
+			)
+			require.NotNil(t, ctxData)
+			require.Empty(t, ctxData.Description)
+			require.Equal(t, "兵马司唱片 Maybe Mars", ctxData.Company)
+			require.Len(t, ctxData.Comments, 1)
+			require.Equal(t, "短评二", ctxData.Comments[0].Content)
+			require.Len(t, ctxData.Reviews, 1)
+			require.Equal(t, "第二篇长评", ctxData.Reviews[0].Content)
+			require.Equal(t, false, audit["included_description"])
+			require.Equal(t, true, audit["included_meta"])
+		},
+	)
 
-	t.Run("silent_fallback_on_error_or_unbound", func(t *testing.T) {
-		errSvc := &stubNeoDBService{
-			previewFn: func(context.Context, int64, int, int) (*neodblogic.ContextPreview, error) {
-				return nil, errors.New("network timeout")
-			},
-		}
-		ctxData, audit := resolveAlbumExternalContext(t.Context(), errSvc, 7, nil)
-		require.Nil(t, ctxData)
-		require.Nil(t, audit)
+	t.Run(
+		"silent_fallback_on_error_or_unbound", func(t *testing.T) {
+			errSvc := &stubNeoDBService{
+				previewFn: func(context.Context, int64, int, int) (*neodblogic.ContextPreview, error) {
+					return nil, errors.New("network timeout")
+				},
+			}
+			ctxData, audit := resolveAlbumExternalContext(t.Context(), errSvc, 7, nil)
+			require.Nil(t, ctxData)
+			require.Nil(t, audit)
 
-		unboundSvc := &stubNeoDBService{
-			previewFn: func(context.Context, int64, int, int) (*neodblogic.ContextPreview, error) {
-				return &neodblogic.ContextPreview{AlbumID: 7, Bound: false}, nil
-			},
-		}
-		ctxData, audit = resolveAlbumExternalContext(t.Context(), unboundSvc, 7, nil)
-		require.Nil(t, ctxData)
-		require.Nil(t, audit)
-	})
+			unboundSvc := &stubNeoDBService{
+				previewFn: func(context.Context, int64, int, int) (*neodblogic.ContextPreview, error) {
+					return &neodblogic.ContextPreview{AlbumID: 7, Bound: false}, nil
+				},
+			}
+			ctxData, audit = resolveAlbumExternalContext(t.Context(), unboundSvc, 7, nil)
+			require.Nil(t, ctxData)
+			require.Nil(t, audit)
+		},
+	)
 }
 
 func TestExternalContextOptionsSerialization(t *testing.T) {
@@ -161,13 +203,15 @@ func TestExternalContextOptionsSerialization(t *testing.T) {
 
 	incDesc := true
 	incMeta := false
-	raw := marshalAlbumExternalContextOptions(&AlbumExternalContextOptions{
-		Mode:               "custom",
-		NeoDBUUID:          "7VVMknuzuiYJnk9bunjO4A",
-		IncludeDescription: &incDesc,
-		IncludeMeta:        &incMeta,
-		SelectedCommentIDs: []string{"c1"},
-	})
+	raw := marshalAlbumExternalContextOptions(
+		&AlbumExternalContextOptions{
+			Mode:               "custom",
+			NeoDBUUID:          "7VVMknuzuiYJnk9bunjO4A",
+			IncludeDescription: &incDesc,
+			IncludeMeta:        &incMeta,
+			SelectedCommentIDs: []string{"c1"},
+		},
+	)
 	require.NotEmpty(t, raw)
 
 	restored := unmarshalAlbumExternalContextOptions(raw)
@@ -237,6 +281,12 @@ func TestResolveTrackAlbumContext(t *testing.T) {
 			raw_json TEXT,
 			fetched_at DATETIME,
 			listened_marked_at DATETIME,
+			review_uuid TEXT DEFAULT '',
+			review_url TEXT DEFAULT '',
+			review_title TEXT DEFAULT '',
+			review_content TEXT,
+			review_visibility INTEGER DEFAULT 0,
+			review_synced_at DATETIME,
 			created_at DATETIME,
 			updated_at DATETIME
 		)`,
@@ -250,34 +300,50 @@ func TestResolveTrackAlbumContext(t *testing.T) {
 	)
 	testutil.SetupTestGlobalMySQL(t, db)
 
-	require.NoError(t, db.Create(&model.Album{
-		ID:          273,
-		Artist:      "Re-TROS",
-		Name:        "Cut Off!",
-		ReleaseDate: "2005-11-25",
-	}).Error)
-	require.NoError(t, db.Create(&model.Album{
-		ID:          274,
-		Artist:      "Re-TROS",
-		Name:        "Unbound Album",
-		ReleaseDate: "2017-01-01",
-	}).Error)
-	require.NoError(t, db.Create(&model.TrackAlbum{
-		TrackID:     901,
-		AlbumID:     273,
-		TrackNumber: 1,
-		DiscNumber:  1,
-		Track:       "Die in 1977",
-	}).Error)
-	require.NoError(t, db.Create(&model.AlbumNeoDB{
-		AlbumID:     273,
-		NeoDBUUID:   "5mPJQuIs9SO8eTMoerVX9q",
-		Title:       "CUT OFF！",
-		Company:     "摩登天空",
-		ReleaseDate: "2005-01-01",
-		TagsJSON:    `["t1","t2","t3","t4","t5","t6","t7","t8","t9","t10"]`,
-		Description: strings.Repeat("重", 700),
-	}).Error)
+	require.NoError(
+		t, db.Create(
+			&model.Album{
+				ID:          273,
+				Artist:      "Re-TROS",
+				Name:        "Cut Off!",
+				ReleaseDate: "2005-11-25",
+			},
+		).Error,
+	)
+	require.NoError(
+		t, db.Create(
+			&model.Album{
+				ID:          274,
+				Artist:      "Re-TROS",
+				Name:        "Unbound Album",
+				ReleaseDate: "2017-01-01",
+			},
+		).Error,
+	)
+	require.NoError(
+		t, db.Create(
+			&model.TrackAlbum{
+				TrackID:     901,
+				AlbumID:     273,
+				TrackNumber: 1,
+				DiscNumber:  1,
+				Track:       "Die in 1977",
+			},
+		).Error,
+	)
+	require.NoError(
+		t, db.Create(
+			&model.AlbumNeoDB{
+				AlbumID:     273,
+				NeoDBUUID:   "5mPJQuIs9SO8eTMoerVX9q",
+				Title:       "CUT OFF！",
+				Company:     "摩登天空",
+				ReleaseDate: "2005-01-01",
+				TagsJSON:    `["t1","t2","t3","t4","t5","t6","t7","t8","t9","t10"]`,
+				Description: strings.Repeat("重", 700),
+			},
+		).Error,
+	)
 
 	ctx := t.Context()
 

@@ -27,6 +27,7 @@ type insightStepTemplate struct {
 var (
 	trackMultiStepTemplates = []insightStepTemplate{
 		{Code: common.InsightJobStepPrepareTrack, Label: "准备曲目与歌词"},
+		{Code: common.InsightJobStepDistillFeedback, Label: "提纯历史评价反馈"},
 		{Code: common.InsightJobStepTranslateLyrics, Label: "歌词翻译与整理"},
 		{Code: common.InsightJobStepAppreciateLyrics, Label: "分段赏析解读"},
 		{Code: common.InsightJobStepDeepAnalysis, Label: "深度综合与元数据"},
@@ -35,12 +36,14 @@ var (
 
 	trackSingleStepTemplates = []insightStepTemplate{
 		{Code: common.InsightJobStepPrepareTrack, Label: "准备曲目与歌词"},
+		{Code: common.InsightJobStepDistillFeedback, Label: "提纯历史评价反馈"},
 		{Code: common.InsightJobStepSingleStepTrack, Label: "AI 曲目深度解析"},
 		{Code: common.InsightJobStepPersistResult, Label: "保存解析结果"},
 	}
 
 	albumStepTemplates = []insightStepTemplate{
 		{Code: common.InsightJobStepAggregateAlbum, Label: "聚合曲目音眸上下文"},
+		{Code: common.InsightJobStepDistillFeedback, Label: "提纯历史评价反馈"},
 		{Code: common.InsightJobStepAlbumSynthesis, Label: "AI 整专脉络与美学综合"},
 		{Code: common.InsightJobStepPersistResult, Label: "保存解析结果"},
 	}
@@ -285,6 +288,14 @@ func (t *insightJobProgressTracker) FinalizeFields(runErr error, now time.Time) 
 			},
 		)
 		if failedIdx < 0 {
+			for i := len(t.job.Steps) - 1; i >= 0; i-- {
+				if t.job.Steps[i].Status == common.InsightJobStepStatusFailed {
+					failedIdx = i
+					break
+				}
+			}
+		}
+		if failedIdx < 0 {
 			failedIdx = slices.IndexFunc(
 				t.job.Steps, func(s common.InsightJobStep) bool {
 					return s.Status == common.InsightJobStepStatusPending
@@ -293,14 +304,21 @@ func (t *insightJobProgressTracker) FinalizeFields(runErr error, now time.Time) 
 		}
 		if failedIdx >= 0 {
 			step := &t.job.Steps[failedIdx]
+			alreadyFailed := step.Status == common.InsightJobStepStatusFailed
 			step.Status = common.InsightJobStepStatusFailed
 			if step.StartedAt == "" {
 				step.StartedAt = nowText
 			}
-			step.FinishedAt = nowText
-			step.Note = truncateProgressNote(runErr.Error(), 120)
-			if startedAt, err := time.Parse(time.RFC3339Nano, step.StartedAt); err == nil {
-				step.DurationMs = max(int64(0), now.Sub(startedAt).Milliseconds())
+			if !alreadyFailed || step.FinishedAt == "" {
+				step.FinishedAt = nowText
+			}
+			if !alreadyFailed || strings.TrimSpace(step.Note) == "" {
+				step.Note = truncateProgressNote(runErr.Error(), 120)
+			}
+			if (!alreadyFailed || step.DurationMs == 0) && step.StartedAt != "" {
+				if startedAt, err := time.Parse(time.RFC3339Nano, step.StartedAt); err == nil {
+					step.DurationMs = max(int64(0), now.Sub(startedAt).Milliseconds())
+				}
 			}
 			t.job.CurrentStepCode = step.Code
 			t.job.CurrentStep = fmt.Sprintf("%s失败", step.Label)

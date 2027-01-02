@@ -1,7 +1,7 @@
 import {api} from '../core/api.js';
 import {navigate} from '../core/router.js';
 import {artistLinkHTML} from '../core/artist_nav.js';
-import {esc, fmtTime, mediaURL, pendingWorkStatusMeta, prettyJSON} from '../core/format.js';
+import {esc, fmtDuration, fmtTime, mediaURL, pendingWorkStatusMeta, prettyJSON} from '../core/format.js';
 import {openMBReleaseVisualDrawer} from '../components/mb_release_drawer.js';
 import {mountMBPreviewEditor} from '../components/mb_preview_editor.js';
 import {mountMBCandidatePicker} from '../components/mb_candidate_picker.js';
@@ -24,6 +24,23 @@ export async function renderPendingAlbumDetail(root, ctx) {
         coverArtURL: '',
         staleDismissed: false,
         tabPickers: [],
+        pickerState: {groupReleases: null},
+        trackNumberSort: 'asc',
+    };
+
+    const restoreDraftPreview = (wi) => {
+        const raw = wi?.staging_draft_json;
+        if (!raw) return null;
+        try {
+            const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+            if (parsed.album_preview || parsed.suggested_input || parsed.track_diffs || parsed.tracks) {
+                return parsed;
+            }
+            return null;
+        } catch {
+            return null;
+        }
     };
 
     const extractDraftCoverURL = (wi) => {
@@ -84,12 +101,102 @@ export async function renderPendingAlbumDetail(root, ctx) {
         state.tabPickers = [];
     };
 
+    const rgStorageKey = `soniclens:admin:pad_rg:${workItemId}`;
+    const readSavedGroup = () => {
+        try {
+            const raw = sessionStorage.getItem(rgStorageKey);
+            if (!raw) return null;
+            const parsed = JSON.parse(raw);
+            return parsed?.mbid ? {mbid: String(parsed.mbid), title: String(parsed.title || '')} : null;
+        } catch {
+            return null;
+        }
+    };
+    const saveActiveGroup = (mbid, title = '') => {
+        try {
+            if (mbid) {
+                sessionStorage.setItem(rgStorageKey, JSON.stringify({mbid, title}));
+            } else {
+                sessionStorage.removeItem(rgStorageKey);
+            }
+        } catch { /* noop */
+        }
+    };
+
+    const restoreGroupCandidates = async (wi) => {
+        if (Array.isArray(state.pickerState.groupReleases)) return;
+        let saved = readSavedGroup();
+        let fallbackRelease = null;
+
+        if (!saved?.mbid && wi?.selected_mbid) {
+            try {
+                const cached = await api.post('/api/admin/release-mbs/lookup', {
+                    release_mb_id: Number(wi.selected_release_mb_id || 0),
+                    mbid: wi.selected_mbid,
+                    cache_only: true,
+                });
+                if (cached && cached.json_data) {
+                    fallbackRelease = cached;
+                    try {
+                        const parsed = JSON.parse(cached.json_data);
+                        const rgID = parsed?.['release-group']?.id || '';
+                        const rgTitle = parsed?.['release-group']?.title || '';
+                        if (rgID) saved = {mbid: String(rgID), title: String(rgTitle)};
+                    } catch { /* noop */
+                    }
+                }
+            } catch { /* noop */
+            }
+        }
+
+        if (saved?.mbid) {
+            try {
+                const res = await api.get(`/api/admin/musicbrainz/release-groups/${encodeURIComponent(saved.mbid)}/releases`);
+                const items = Array.isArray(res?.items) ? res.items : [];
+                if (items.length > 0) {
+                    state.pickerState.activeGroupMBID = saved.mbid;
+                    state.pickerState.activeGroupTitle = saved.title;
+                    state.pickerState.groupReleases = items;
+                    state.pickerState.groupFromCache = Boolean(res?.from_cache);
+                    saveActiveGroup(saved.mbid, saved.title);
+                    return;
+                }
+            } catch { /* noop */
+            }
+        }
+
+        // 若无作品组但 Redis 缓存命中了已绑定发行版详情，且当前无候选列表，则直接回填该发行版。
+        if (fallbackRelease && state.candidates.length === 0) {
+            state.candidates = [fallbackRelease];
+            state.candidatesCached = Boolean(fallbackRelease.from_cache);
+            return;
+        }
+
+        // 兜底：只要工单已绑定 selected_mbid，即使 Redis 与 sessionStorage 均未命中，
+        // 也在列表中保留该已绑定条目，方便直接点「预审」或「详情」拉取，不再出现“上面有选中、下面说暂无候选”。
+        if (wi?.selected_mbid && !state.candidates.some((c) => c?.mbid === wi.selected_mbid)) {
+            state.candidates = [
+                {
+                    id: Number(wi.selected_release_mb_id || 0),
+                    mbid: wi.selected_mbid,
+                    name: wi.album || wi.selected_mbid,
+                    status: 'Official',
+                    json_data: JSON.stringify({id: wi.selected_mbid, title: wi.album || ''}),
+                },
+                ...state.candidates,
+            ];
+        }
+    };
+
     const load = async () => {
         cleanupTabPickers();
         const detail = await api.get(`/api/pending-albums/work-items/${workItemId}`);
         state.detail = detail;
         const wi = detail.work_item || detail;
         const isTerminal = wi.status === 'completed' || wi.resolved_album_id > 0;
+        // 重新打开工单时从已持久化的 staging_draft_json 自动恢复预审快照，
+        // 避免「保存草稿」后再次进入「预审差异与落库」显示为空。
+        state.preview = !isTerminal ? restoreDraftPreview(wi) : null;
         if (!isTerminal) {
             try {
                 const cachedRes = await api.get(`/api/pending-albums/work-items/${workItemId}/musicbrainz/candidates`, { cache_only: 1 });
@@ -105,6 +212,7 @@ export async function renderPendingAlbumDetail(root, ctx) {
             } catch {
                 // 缓存静默读取失败不阻塞工单打开
             }
+            await restoreGroupCandidates(wi);
         }
         ctx.setBreadcrumb([
             { label: '待归因专辑工作台', href: '#/pending-albums' },
@@ -239,29 +347,53 @@ export async function renderPendingAlbumDetail(root, ctx) {
         const plays = d.play_records || [];
         const favs = d.favorite_events || [];
 
+        const sortContextTracks = (list) => {
+            if (!state.trackNumberSort) return list;
+            const dir = state.trackNumberSort === 'desc' ? -1 : 1;
+            return [...list].sort((a, b) => {
+                const da = Number(a.disc_number || 0);
+                const db = Number(b.disc_number || 0);
+                const ta = Number(a.track_number || 0);
+                const tb = Number(b.track_number || 0);
+                const hasA = ta > 0;
+                const hasB = tb > 0;
+                if (hasA !== hasB) return hasA ? -1 : 1;
+                if (hasA && hasB) {
+                    if (da !== db) return (da - db) * dir;
+                    if (ta !== tb) return (ta - tb) * dir;
+                }
+                return String(a.track || '').localeCompare(String(b.track || ''));
+            });
+        };
+        const renderTrackRowsHTML = (list) => (list.length === 0
+            ? '<tr><td colspan="7" class="empty-state">暂无上下文曲目</td></tr>'
+            : list.map((t) => `
+                                <tr>
+                                    <td><strong>${esc(t.track)}</strong></td>
+                                    <td class="cell-mono">${t.disc_number || '-'}</td>
+                                    <td class="cell-mono">${t.track_number || '-'}</td>
+                                    <td class="cell-mono">${fmtDuration(t.duration)}</td>
+                                    <td class="cell-mono">${t.play_record_count || 0}</td>
+                                    <td class="cell-mono">${t.favorite_count || 0}</td>
+                                    <td>${(t.sources || []).map((s) => `<span class="chip">${esc(s)}</span>`).join(' ')}</td>
+                                </tr>
+                            `).join(''));
+        const getSortArrow = () => (state.trackNumberSort === 'asc' ? ' ↑' : (state.trackNumberSort === 'desc' ? ' ↓' : ' ⇅'));
+
         body.innerHTML = `
             <div class="split-grid">
                 <div>
                     <section class="panel">
                         <div class="panel-header"><h3 class="panel-title">上下文曲目摘要 (${tracks.length})</h3></div>
-                        <div class="table-wrap"><table class="data-table"><thead><tr><th>曲目</th><th>碟号</th><th>曲目号</th><th>播放</th><th>点赞</th><th>来源</th></tr></thead><tbody>
-                            ${tracks.length === 0 ? '<tr><td colspan="6" class="empty-state">暂无上下文曲目</td></tr>' : tracks.map((t) => `
-                                <tr>
-                                    <td><strong>${esc(t.track)}</strong></td>
-                                    <td class="cell-mono">${t.disc_number || '-'}</td>
-                                    <td class="cell-mono">${t.track_number || '-'}</td>
-                                    <td class="cell-mono">${t.play_record_count || 0}</td>
-                                    <td class="cell-mono">${t.favorite_count || 0}</td>
-                                    <td>${(t.sources || []).map((s) => `<span class="chip">${esc(s)}</span>`).join(' ')}</td>
-                                </tr>
-                            `).join('')}
+                        <div class="table-wrap"><table class="data-table"><thead><tr><th>曲目</th><th>碟号</th><th id="padSortTrackNoTh" style="cursor:pointer;user-select:none;white-space:nowrap;" title="点击切换按碟号+曲目号升序/降序">曲目号<span id="padSortTrackNoArrow">${getSortArrow()}</span></th><th>时长</th><th>播放</th><th>点赞</th><th>来源</th></tr></thead><tbody id="padContextTracksTbody">
+                            ${renderTrackRowsHTML(sortContextTracks(tracks))}
                         </tbody></table></div>
                     </section>
                     <section class="panel">
                         <div class="panel-header"><h3 class="panel-title">关联播放流水 (${plays.length})</h3></div>
-                        <div class="table-wrap"><table class="data-table"><thead><tr><th>ID</th><th>播放时间</th><th>曲目</th><th>来源</th></tr></thead><tbody>
-                            ${plays.length === 0 ? '<tr><td colspan="4" class="empty-state">暂无流水</td></tr>' : plays.map((r) => `
-                                <tr><td class="cell-mono"><a class="fk-link" href="#/play-records?id=${r.id}">#${r.id}</a></td><td class="cell-time">${fmtTime(r.play_time)}</td><td>${esc(r.track)}</td><td>${esc(r.source)}</td></tr>
+                        <div class="table-wrap"><table class="data-table"><thead><tr><th>ID</th><th>播放时间</th><th>曲目</th><th>时长</th><th>来源</th></tr></thead><tbody>
+                            ${plays.length === 0 ? '<tr><td colspan="5" class="empty-state">暂无流水</td></tr>' : plays.map((r) => `
+                                <tr><td class="cell-mono"><a class="fk-link" href="#/play-records?id=${r.id}">#${r.id}</a></td><td class="cell-time">${fmtTime(r.play_time)}</td><td>${esc(r.track)}</td><td class="cell-mono">${fmtDuration(r.duration)}</td><td>${esc(r.source)}</td></tr>
                             `).join('')}
                         </tbody></table></div>
                     </section>
@@ -296,6 +428,17 @@ export async function renderPendingAlbumDetail(root, ctx) {
                 </div>
             </div>
         `;
+
+        const sortTrackNoTh = body.querySelector('#padSortTrackNoTh');
+        if (sortTrackNoTh) {
+            sortTrackNoTh.onclick = () => {
+                state.trackNumberSort = state.trackNumberSort === 'asc' ? 'desc' : 'asc';
+                const tbody = body.querySelector('#padContextTracksTbody');
+                const arrow = body.querySelector('#padSortTrackNoArrow');
+                if (tbody) tbody.innerHTML = renderTrackRowsHTML(sortContextTracks(tracks));
+                if (arrow) arrow.textContent = getSortArrow();
+            };
+        }
 
         if (wi.status === 'completed' || wi.resolved_album_id > 0) return;
 
@@ -351,6 +494,8 @@ export async function renderPendingAlbumDetail(root, ctx) {
             expectedTrackCount: tracks.length,
             showLinkButton: true,
             showManualLink: true,
+            persistedState: state.pickerState,
+            onGroupChange: (rgMBID, rgTitle) => saveActiveGroup(rgMBID, rgTitle),
             onManualLink: async (mbid, btn) => {
                 await withButtonBusy(btn, '绑定中...', async () => {
                     await api.post(`/api/pending-albums/work-items/${workItemId}/musicbrainz/link`, { release_mb_id: 0, mbid });
@@ -380,12 +525,26 @@ export async function renderPendingAlbumDetail(root, ctx) {
                 openMBReleaseVisualDrawer(cand, {
                     titleFallback: `MB 候选详情 (${row.mbid})`,
                     isBound: wi.selected_mbid === row.mbid,
-                    onFetchDetail: async (cur) => {
+                    onLoadCached: async (cur) => {
+                        const cached = await api.post('/api/admin/release-mbs/lookup', {
+                            release_mb_id: Number(cur?.id || row.id || 0),
+                            mbid: cur?.mbid || row.mbid,
+                            cache_only: true,
+                        });
+                        if (cached && cached.json_data) {
+                            cand.json_data = cached.json_data;
+                            if (cached.name) cand.name = cached.name;
+                            return cached;
+                        }
+                        return null;
+                    },
+                    onFetchDetail: async (cur, forceRefresh = false) => {
                         const updated = await api.post('/api/admin/release-mbs/lookup', {
                             release_mb_id: Number(cur?.id || row.id || 0),
                             mbid: cur?.mbid || row.mbid,
+                            force_refresh: forceRefresh,
                         });
-                        if (updated && typeof updated === 'object') {
+                        if (updated && typeof updated === 'object' && updated.json_data) {
                             cand.json_data = updated.json_data;
                             if (updated.name) cand.name = updated.name;
                         }
@@ -432,6 +591,10 @@ export async function renderPendingAlbumDetail(root, ctx) {
             onSaveDraft: async (_payload, updatedPreview) => {
                 await api.post(`/api/pending-albums/work-items/${workItemId}/musicbrainz/draft`, updatedPreview);
                 state.preview = updatedPreview;
+                if (state.detail?.work_item) {
+                    state.detail.work_item.staging_draft_json = JSON.stringify(updatedPreview);
+                    state.detail.work_item.status = 'staged';
+                }
                 showToast('草稿已保存', 'ok');
             },
             onApply: async (payload) => {

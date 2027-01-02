@@ -471,8 +471,18 @@ func (p *DoubaoProvider) analyzeTrackSingleStep(
 	return result, nil
 }
 
-// AnalyzeAlbum 调用豆包 API，对专辑聚合上下文进行深度解析。
+// AnalyzeAlbum 调用豆包 API，对专辑聚合上下文进行深度解析（含统一退避重试与结果校验）。
 func (p *DoubaoProvider) AnalyzeAlbum(
+	ctx context.Context, req AlbumAnalysisRequest,
+) (*AlbumAnalysisResult, error) {
+	return executeAlbumAnalysisWithRetry(
+		ctx, p.ProviderName, func(attemptCtx context.Context) (*AlbumAnalysisResult, error) {
+			return p.analyzeAlbumOnce(attemptCtx, req)
+		},
+	)
+}
+
+func (p *DoubaoProvider) analyzeAlbumOnce(
 	ctx context.Context, req AlbumAnalysisRequest,
 ) (*AlbumAnalysisResult, error) {
 	startTime := time.Now()
@@ -536,9 +546,149 @@ func (p *DoubaoProvider) AnalyzeAlbum(
 		p.SaveAlbumCallLog(ctx, req, requestJSON, respJSON, err, startTime, "sync")
 		return nil, err
 	}
+	if err := result.Validate(); err != nil {
+		log.Warn(ctx, "校验豆包专辑分析响应未通过", zap.Error(err), zap.String("raw", raw))
+		p.SaveAlbumCallLog(ctx, req, requestJSON, respJSON, err, startTime, "sync")
+		return nil, err
+	}
 
 	p.SaveAlbumCallLog(ctx, req, requestJSON, respJSON, nil, startTime, "sync")
 	result.LLMProvider = "doubao:" + p.model
+	return result, nil
+}
+
+// DistillFeedback 调豆包 API 将长文/多轮用户评价提纯为自包含修订指令。
+func (p *DoubaoProvider) DistillFeedback(
+	ctx context.Context, req FeedbackDistillRequest,
+) (*FeedbackDistillResult, error) {
+	startTime := time.Now()
+	dReq := model.CreateChatCompletionRequest{
+		Model: p.model,
+		Messages: []*model.ChatCompletionMessage{
+			{
+				Role: model.ChatMessageRoleSystem,
+				Content: &model.ChatCompletionMessageContent{
+					StringValue: volcengine.String(buildFeedbackDistillSystemPromptWithSchema(req)),
+				},
+			},
+			{
+				Role: model.ChatMessageRoleUser,
+				Content: &model.ChatCompletionMessageContent{
+					StringValue: volcengine.String(buildFeedbackDistillUserPrompt(req)),
+				},
+			},
+		},
+		Temperature:       &p.temperature,
+		TopP:              &p.topP,
+		MaxTokens:         volcengine.Int(2048),
+		RepetitionPenalty: &p.repetitionPenalty,
+		ResponseFormat: &model.ResponseFormat{
+			Type: model.ResponseFormatJsonObject,
+		},
+	}
+
+	reqJSON, _ := json.Marshal(dReq)
+	requestJSON := string(reqJSON)
+
+	resp, err := p.client.CreateChatCompletion(ctx, dReq)
+	var respJSON string
+	if err == nil {
+		rb, _ := json.Marshal(resp)
+		respJSON = string(rb)
+	}
+	if err != nil {
+		log.Warn(ctx, "调用豆包反馈提纯失败", zap.Error(err))
+		p.SaveFeedbackDistillCallLog(ctx, req, requestJSON, respJSON, err, startTime)
+		return nil, err
+	}
+	if len(resp.Choices) == 0 || resp.Choices[0].Message.Content == nil || resp.Choices[0].Message.Content.StringValue == nil {
+		err = errors.New("豆包反馈提纯返回内容为空")
+		p.SaveFeedbackDistillCallLog(ctx, req, requestJSON, respJSON, err, startTime)
+		return nil, err
+	}
+
+	result, raw, err := ParseFeedbackDistillResult(*resp.Choices[0].Message.Content.StringValue)
+	if err != nil {
+		log.Warn(ctx, "解析豆包反馈提纯响应失败", zap.Error(err), zap.String("raw", raw))
+		p.SaveFeedbackDistillCallLog(ctx, req, requestJSON, respJSON, err, startTime)
+		return nil, err
+	}
+	if err := result.Validate(); err != nil {
+		log.Warn(ctx, "校验豆包反馈提纯响应未通过", zap.Error(err), zap.String("raw", raw))
+		p.SaveFeedbackDistillCallLog(ctx, req, requestJSON, respJSON, err, startTime)
+		return nil, err
+	}
+
+	p.SaveFeedbackDistillCallLog(ctx, req, requestJSON, respJSON, nil, startTime)
+	return result, nil
+}
+
+// FactCheck 调豆包 API 对曲目或专辑音眸执行客观事实核查，返回局部 Diff 报告。
+func (p *DoubaoProvider) FactCheck(ctx context.Context, req FactCheckRequest) (*FactCheckResult, error) {
+	startTime := time.Now()
+	temp := float32(0.2)
+	dReq := model.CreateChatCompletionRequest{
+		Model: p.model,
+		Messages: []*model.ChatCompletionMessage{
+			{
+				Role: model.ChatMessageRoleSystem,
+				Content: &model.ChatCompletionMessageContent{
+					StringValue: volcengine.String(buildFactCheckSystemPromptWithSchema(req)),
+				},
+			},
+			{
+				Role: model.ChatMessageRoleUser,
+				Content: &model.ChatCompletionMessageContent{
+					StringValue: volcengine.String(buildFactCheckUserPrompt(req)),
+				},
+			},
+		},
+		Thinking: &model.Thinking{
+			Type: model.ThinkingTypeDisabled,
+		},
+		Temperature:       &temp,
+		TopP:              &p.topP,
+		MaxTokens:         volcengine.Int(4096),
+		RepetitionPenalty: &p.repetitionPenalty,
+		ResponseFormat: &model.ResponseFormat{
+			Type: model.ResponseFormatJsonObject,
+		},
+	}
+
+	reqJSON, _ := json.Marshal(dReq)
+	requestJSON := string(reqJSON)
+
+	resp, err := p.client.CreateChatCompletion(ctx, dReq)
+	var respJSON string
+	if err == nil {
+		rb, _ := json.Marshal(resp)
+		respJSON = string(rb)
+	}
+	if err != nil {
+		log.Warn(ctx, "调用豆包事实核查失败", zap.Error(err))
+		p.SaveFactCheckCallLog(ctx, req, requestJSON, respJSON, err, startTime)
+		return nil, err
+	}
+	if len(resp.Choices) == 0 || resp.Choices[0].Message.Content == nil || resp.Choices[0].Message.Content.StringValue == nil {
+		err = errors.New("豆包事实核查返回内容为空")
+		p.SaveFactCheckCallLog(ctx, req, requestJSON, respJSON, err, startTime)
+		return nil, err
+	}
+
+	result, raw, err := ParseFactCheckResult(*resp.Choices[0].Message.Content.StringValue)
+	if err != nil {
+		log.Warn(ctx, "解析豆包事实核查响应失败", zap.Error(err), zap.String("raw", raw))
+		p.SaveFactCheckCallLog(ctx, req, requestJSON, respJSON, err, startTime)
+		return nil, err
+	}
+	if err := result.Validate(); err != nil {
+		log.Warn(ctx, "校验豆包事实核查响应未通过", zap.Error(err), zap.String("raw", raw))
+		p.SaveFactCheckCallLog(ctx, req, requestJSON, respJSON, err, startTime)
+		return nil, err
+	}
+
+	result.CheckerProvider = "doubao:" + p.model
+	p.SaveFactCheckCallLog(ctx, req, requestJSON, respJSON, nil, startTime)
 	return result, nil
 }
 

@@ -44,6 +44,7 @@ export async function renderPendingAlbums(root, ctx) {
                 <option value="priority" ${state.sort === 'priority' ? 'selected' : ''}>按点赞优先</option>
                 <option value="latest_play" ${state.sort === 'latest_play' ? 'selected' : ''}>按最近播放</option>
                 <option value="play_count" ${state.sort === 'play_count' ? 'selected' : ''}>按播放次数</option>
+                <option value="track_count" ${state.sort === 'track_count' ? 'selected' : ''}>按覆盖曲目数</option>
             </select>
             <button class="btn btn-primary" id="paSearchBtn">查询</button>
             <button class="btn" id="paResetBtn">重置</button>
@@ -92,7 +93,12 @@ export async function renderPendingAlbums(root, ctx) {
                         <div class="form-hint">${artistLinkHTML(r.album_artist || r.artist, 0, { cls: 'form-hint' })}${(r.track_names || []).length ? ` · 含曲目: ${esc(r.track_names.slice(0, 3).join(' / '))}` : ''}</div>
                     ` },
                     { key: 'sources', label: '来源', render: (r) => (r.sources || []).map((s) => `<span class="chip info">${esc(s)}</span>`).join(' ') || '-' },
-                    { key: 'metrics', label: '播放 / 点赞', cls: 'cell-mono', render: (r) => `${r.play_record_count || 0} 播 · <span style="color:var(--accent);">${r.favorite_event_count || 0} 赞</span>` },
+                    {
+                        key: 'metrics',
+                        label: '曲目 / 播放 / 点赞',
+                        cls: 'cell-mono',
+                        render: (r) => `${(r.track_names || []).length} 首 · ${r.play_record_count || 0} 播 · <span style="color:var(--accent);">${r.favorite_event_count || 0} 赞</span>`
+                    },
                     { key: 'latest', label: '最近活跃', render: (r) => fmtTime(r.latest_activity_time || r.latest_play_time) },
                     { key: 'status', label: '工单态', render: (r) => {
                         if (r.open_work_item_id > 0) {

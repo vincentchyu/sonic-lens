@@ -115,17 +115,17 @@ type TrackAnalysisResult struct {
 // UnmarshalJSON 兼容大模型偶发将 metadata 对象或数组误放入 analysis_by_section 内，或提前闭合 analysis_by_section 导致分节字段逸出到顶层的场景。
 func (r *TrackAnalysisResult) UnmarshalJSON(data []byte) error {
 	type trackAnalysisResultAlias struct {
-		LyricsTranslation  string                     `json:"lyrics_translation"`
-		AnalysisSummary    string                     `json:"analysis_summary"`
-		AnalysisBySection  map[string]json.RawMessage `json:"analysis_by_section"`
-		LiteraryAnalysis   string                     `json:"literary_analysis"`
-		MusicalAnalysis    string                     `json:"musical_analysis"`
-		CulturalContext    string                     `json:"cultural_context"`
-		TranslationNotes   string                     `json:"translation_notes"`
-		BackgroundInfo     string                     `json:"background_info"`
-		EraContext         string                     `json:"era_context"`
-		Metadata           map[string]any             `json:"metadata"`
-		LLMProvider        string                     `json:"llm_provider"`
+		LyricsTranslation string                     `json:"lyrics_translation"`
+		AnalysisSummary   string                     `json:"analysis_summary"`
+		AnalysisBySection map[string]json.RawMessage `json:"analysis_by_section"`
+		LiteraryAnalysis  string                     `json:"literary_analysis"`
+		MusicalAnalysis   string                     `json:"musical_analysis"`
+		CulturalContext   string                     `json:"cultural_context"`
+		TranslationNotes  string                     `json:"translation_notes"`
+		BackgroundInfo    string                     `json:"background_info"`
+		EraContext        string                     `json:"era_context"`
+		Metadata          map[string]any             `json:"metadata"`
+		LLMProvider       string                     `json:"llm_provider"`
 	}
 
 	var aux trackAnalysisResultAlias
@@ -227,6 +227,82 @@ type AlbumAnalysisResult struct {
 	EraContext        string            `json:"era_context"`
 	Metadata          map[string]any    `json:"metadata"`
 	LLMProvider       string            `json:"llm_provider"`
+}
+
+// UnmarshalJSON 兼容大模型偶发将 metadata 误放入 analysis_by_section 内，或提前闭合对象导致专辑分节字段逸出到顶层的场景。
+func (r *AlbumAnalysisResult) UnmarshalJSON(data []byte) error {
+	type albumAnalysisResultAlias struct {
+		AnalysisSummary         string                     `json:"analysis_summary"`
+		AnalysisBySection       map[string]json.RawMessage `json:"analysis_by_section"`
+		AlbumPositioning        string                     `json:"album_positioning"`
+		ThemeAndNarrative       string                     `json:"theme_and_narrative"`
+		LiteraryAnalysis        string                     `json:"literary_analysis"`
+		MusicalAnalysis         string                     `json:"musical_analysis"`
+		AuthorMotivation        string                     `json:"author_motivation"`
+		PhilosophicalReflection string                     `json:"philosophical_reflection"`
+		KeyTracks               string                     `json:"key_tracks"`
+		ListeningGuide          string                     `json:"listening_guide"`
+		BackgroundInfo          string                     `json:"background_info"`
+		EraContext              string                     `json:"era_context"`
+		Metadata                map[string]any             `json:"metadata"`
+		LLMProvider             string                     `json:"llm_provider"`
+	}
+
+	var aux albumAnalysisResultAlias
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+
+	r.AnalysisSummary = aux.AnalysisSummary
+	r.BackgroundInfo = aux.BackgroundInfo
+	r.EraContext = aux.EraContext
+	r.Metadata = aux.Metadata
+	r.LLMProvider = aux.LLMProvider
+
+	sections, liftedMeta := normalizeAnalysisSectionRawMap(aux.AnalysisBySection)
+	for key, topVal := range map[string]string{
+		"album_positioning":        aux.AlbumPositioning,
+		"theme_and_narrative":      aux.ThemeAndNarrative,
+		"literary_analysis":        aux.LiteraryAnalysis,
+		"musical_analysis":         aux.MusicalAnalysis,
+		"author_motivation":        aux.AuthorMotivation,
+		"philosophical_reflection": aux.PhilosophicalReflection,
+		"key_tracks":               aux.KeyTracks,
+		"listening_guide":          aux.ListeningGuide,
+	} {
+		if strings.TrimSpace(sections[key]) == "" && strings.TrimSpace(topVal) != "" {
+			sections[key] = topVal
+		}
+	}
+	if strings.TrimSpace(r.BackgroundInfo) == "" && strings.TrimSpace(sections["background_info"]) != "" {
+		r.BackgroundInfo = sections["background_info"]
+		delete(sections, "background_info")
+	}
+	if strings.TrimSpace(r.EraContext) == "" && strings.TrimSpace(sections["era_context"]) != "" {
+		r.EraContext = sections["era_context"]
+		delete(sections, "era_context")
+	}
+	r.AnalysisBySection = sections
+	if len(r.Metadata) == 0 && len(liftedMeta) > 0 {
+		r.Metadata = liftedMeta
+	}
+	return nil
+}
+
+// Validate 确保专辑深度解析包含有效总结或分节内容，拦截空结果与纯占位符输出。
+func (r *AlbumAnalysisResult) Validate() error {
+	if r == nil {
+		return errors.New("专辑分析结果为空")
+	}
+	if !isPlaceholderInsightText(r.AnalysisSummary) {
+		return nil
+	}
+	for _, value := range r.AnalysisBySection {
+		if !isPlaceholderInsightText(value) {
+			return nil
+		}
+	}
+	return errors.New("专辑分析结果为空或仅包含占位符")
 }
 
 // LLMProvider 抽象大模型提供方
@@ -406,6 +482,80 @@ func executeStepWithRetry(
 	}
 
 	return lastErr
+}
+
+// albumAnalysisRetrySleep 可在单元测试中替换，避免等待真实退避时间。
+var albumAnalysisRetrySleep = sleepWithContext
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+// executeAlbumAnalysisWithRetry 统一收口专辑分析的退避重试、结果有效性校验与重试进度上报，
+// 避免各 Provider 各自重复实现或因单次网络瞬断（如 unexpected EOF）导致整任务直接失败。
+func executeAlbumAnalysisWithRetry(
+	ctx context.Context,
+	providerName string,
+	attemptFn func(context.Context) (*AlbumAnalysisResult, error),
+) (*AlbumAnalysisResult, error) {
+	const maxRetries = 2
+	var lastErr error
+
+	for attempt := range maxRetries + 1 {
+		if attempt > 0 {
+			if ctx.Err() != nil {
+				if lastErr != nil {
+					return nil, lastErr
+				}
+				return nil, ctx.Err()
+			}
+			common.ReportInsightJobProgress(
+				ctx, common.InsightJobProgressEvent{
+					StepCode: common.InsightJobStepAlbumSynthesis,
+					Status:   common.InsightJobStepStatusRunning,
+					Attempt:  attempt,
+					Note:     fmt.Sprintf("第 %d 次重试中", attempt),
+				},
+			)
+			if err := albumAnalysisRetrySleep(ctx, time.Duration(attempt)*500*time.Millisecond); err != nil {
+				return nil, err
+			}
+			log.Warn(
+				ctx, "AI 专辑分析请求失败，触发自动重试",
+				zap.String("provider", providerName),
+				zap.Int("attempt", attempt),
+				zap.Error(lastErr),
+			)
+		}
+
+		res, err := attemptFn(ctx)
+		if err != nil {
+			lastErr = err
+			if errors.Is(err, context.Canceled) {
+				return nil, err
+			}
+			continue
+		}
+		if res == nil {
+			lastErr = errors.New("专辑分析结果为空")
+			continue
+		}
+		if err := res.Validate(); err != nil {
+			lastErr = err
+			continue
+		}
+		return res, nil
+	}
+
+	return nil, lastErr
 }
 
 // multiStepAnalyzeTrack 执行多步曲目分析调用流程，包含容错重试、优雅降级与纯音乐检测跳过

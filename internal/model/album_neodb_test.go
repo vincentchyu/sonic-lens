@@ -38,6 +38,12 @@ func setupAlbumNeoDBTestDB(t *testing.T, name string) *gorm.DB {
 				raw_json TEXT,
 				fetched_at DATETIME,
 				listened_marked_at DATETIME,
+				review_uuid TEXT DEFAULT '',
+				review_url TEXT DEFAULT '',
+				review_title TEXT DEFAULT '',
+				review_content TEXT,
+				review_visibility INTEGER DEFAULT 0,
+				review_synced_at DATETIME,
 				created_at DATETIME,
 				updated_at DATETIME
 			)

@@ -27,18 +27,22 @@ struct PhoneNowPlayingView: View {
     @State private var animate = false
     @State private var favoriteNoticeDismissTask: Task<Void, Never>?
     @State private var displayNowPlaying: NowPlaying
+    @State private var resolvedArtistName: String?
 
     let nowPlaying: NowPlaying
     let onClose: () -> Void
+    var onOpenArtist: ((String) -> Void)? = nil
     var onOpenAlbum: ((Int64) -> Void)? = nil
 
     init(
         nowPlaying: NowPlaying,
         onClose: @escaping () -> Void,
+        onOpenArtist: ((String) -> Void)? = nil,
         onOpenAlbum: ((Int64) -> Void)? = nil
     ) {
         self.nowPlaying = nowPlaying
         self.onClose = onClose
+        self.onOpenArtist = onOpenArtist
         self.onOpenAlbum = onOpenAlbum
         _displayNowPlaying = State(initialValue: nowPlaying)
     }
@@ -79,6 +83,9 @@ struct PhoneNowPlayingView: View {
             }
             await refreshNowPlaying(forcePaletteRefresh: true)
         }
+        .task(id: artistLookupKey) {
+            await resolveArtistAvailability()
+        }
         .onChange(of: trackIdentity) { _, _ in
             Task { await refreshNowPlaying(forcePaletteRefresh: true) }
             withAnimation(.interactiveSpring(response: 0.34, dampingFraction: 0.86)) {
@@ -101,6 +108,23 @@ struct PhoneNowPlayingView: View {
 
     private var trackIdentity: String {
         "\(displayNowPlaying.artist)::\(displayNowPlaying.album ?? "")::\(displayNowPlaying.track)"
+    }
+
+    private var artistLookupKey: String {
+        "\(store.currentServer?.id.uuidString ?? "none")::\(displayNowPlaying.artist)"
+    }
+
+    @MainActor
+    private func resolveArtistAvailability() async {
+        resolvedArtistName = nil
+        guard let server = store.currentServer else { return }
+        let targetArtist = displayNowPlaying.artist
+        let detail = await ArtistDetailResolver.fetchExistingDetail(
+            artistName: targetArtist,
+            server: server
+        )
+        guard !Task.isCancelled else { return }
+        resolvedArtistName = detail?.artistName
     }
 
     private var favoriteStatus: NowPlayingFavoriteStatus {
@@ -309,6 +333,11 @@ struct PhoneNowPlayingView: View {
                 albumLinkColor: SonicTheme.primary,
                 lineLimit: 2,
                 centered: true,
+                artistEnabled: resolvedArtistName != nil,
+                onOpenArtist: { _ in
+                    guard let targetName = resolvedArtistName else { return }
+                    onOpenArtist?(targetName)
+                },
                 onOpenAlbum: onOpenAlbum
             )
 

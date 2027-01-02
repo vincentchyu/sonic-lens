@@ -52,14 +52,18 @@ type AvatarSourceError struct {
 	Reason string                    `json:"reason"`
 }
 
-// AvatarPreview 表示多源预览结果：按配置顺序汇总各源候选与错误、原始溯源快照。
+// AvatarPreview 表示多源预览结果：优先从数据库已保存的 avatar_source_meta 还原，支持强制刷新实时汇总各源候选与错误。
 type AvatarPreview struct {
-	ArtistName   string                      `json:"artist_name"`
-	MBID         string                      `json:"mbid"`
-	Providers    []common.ArtistAvatarSource `json:"providers"`
-	Candidates   []AvatarCandidate           `json:"candidates"`
-	SourceErrors []AvatarSourceError         `json:"source_errors,omitempty"`
-	RawJSON      string                      `json:"raw_json,omitempty"`
+	ArtistName     string                      `json:"artist_name"`
+	MBID           string                      `json:"mbid"`
+	Providers      []common.ArtistAvatarSource `json:"providers"`
+	Candidates     []AvatarCandidate           `json:"candidates"`
+	SourceErrors   []AvatarSourceError         `json:"source_errors,omitempty"`
+	RawJSON        string                      `json:"raw_json,omitempty"`
+	FromCache      bool                        `json:"from_cache,omitempty"`
+	SavedSource    common.ArtistAvatarSource   `json:"saved_source,omitempty"`
+	SavedChosenURL string                      `json:"saved_chosen_url,omitempty"`
+	SavedAt        string                      `json:"saved_at,omitempty"`
 }
 
 // AvatarFetchRequest 描述单次头像保存/补齐请求。
@@ -172,19 +176,7 @@ func (p *fanarttvAvatarProvider) Search(ctx context.Context, query AvatarQuery) 
 	if len(res.ArtistThumb) == 0 {
 		return nil, fanarttv.ErrNotFound
 	}
-	candidates := make([]AvatarCandidate, 0, len(res.ArtistThumb))
-	for _, item := range res.ArtistThumb {
-		candidates = append(candidates, AvatarCandidate{
-			Source:           common.ArtistAvatarSourceFanartTV,
-			SourceArtistName: res.Name,
-			SourceArtistID:   item.ID,
-			Size:             "artistthumb",
-			Likes:            item.LikesCount(),
-			URL:              item.URL,
-			ExactMatch:       true,
-			MBIDSource:       "profile",
-		})
-	}
+	candidates := fanarttvCandidatesFromResponse(res)
 	rawJSON := ""
 	if encoded, err := json.Marshal(res); err == nil {
 		rawJSON = string(encoded)
@@ -196,6 +188,28 @@ func (p *fanarttvAvatarProvider) Search(ctx context.Context, query AvatarQuery) 
 		Candidates: candidates,
 		RawJSON:    rawJSON,
 	}, nil
+}
+
+func fanarttvCandidatesFromResponse(res *fanarttv.ArtistImagesResult) []AvatarCandidate {
+	if res == nil || len(res.ArtistThumb) == 0 {
+		return nil
+	}
+	candidates := make([]AvatarCandidate, 0, len(res.ArtistThumb))
+	for _, item := range res.ArtistThumb {
+		candidates = append(
+			candidates, AvatarCandidate{
+				Source:           common.ArtistAvatarSourceFanartTV,
+				SourceArtistName: res.Name,
+				SourceArtistID:   item.ID,
+				Size:             "artistthumb",
+				Likes:            item.LikesCount(),
+				URL:              item.URL,
+				ExactMatch:       true,
+				MBIDSource:       "profile",
+			},
+		)
+	}
+	return candidates
 }
 
 type deezerAvatarProvider struct {
@@ -224,23 +238,7 @@ func (p *deezerAvatarProvider) Search(ctx context.Context, query AvatarQuery) (*
 	if err != nil {
 		return nil, err
 	}
-	targetKey := model.NormalizeArtistProfileKey(query.ArtistName)
-	candidates := make([]AvatarCandidate, 0, len(res.Data))
-	for _, item := range res.Data {
-		bestURL, size := item.BestPictureURL()
-		if bestURL == "" {
-			continue
-		}
-		candidates = append(candidates, AvatarCandidate{
-			Source:           common.ArtistAvatarSourceDeezer,
-			SourceArtistName: item.Name,
-			SourceArtistID:   strconv.FormatInt(item.ID, 10),
-			Size:             size,
-			Fans:             item.NbFan,
-			URL:              bestURL,
-			ExactMatch:       targetKey != "" && model.NormalizeArtistProfileKey(item.Name) == targetKey,
-		})
-	}
+	candidates := deezerCandidatesFromResponse(query.ArtistName, res)
 	if len(candidates) == 0 {
 		return nil, fmt.Errorf("deezer 未找到「%s」的可用头像", query.ArtistName)
 	}
@@ -253,6 +251,32 @@ func (p *deezerAvatarProvider) Search(ctx context.Context, query AvatarQuery) (*
 		Candidates: candidates,
 		RawJSON:    rawJSON,
 	}, nil
+}
+
+func deezerCandidatesFromResponse(artistName string, res *deezer.SearchArtistsResult) []AvatarCandidate {
+	if res == nil || len(res.Data) == 0 {
+		return nil
+	}
+	targetKey := model.NormalizeArtistProfileKey(artistName)
+	candidates := make([]AvatarCandidate, 0, len(res.Data))
+	for _, item := range res.Data {
+		bestURL, size := item.BestPictureURL()
+		if bestURL == "" {
+			continue
+		}
+		candidates = append(
+			candidates, AvatarCandidate{
+				Source:           common.ArtistAvatarSourceDeezer,
+				SourceArtistName: item.Name,
+				SourceArtistID:   strconv.FormatInt(item.ID, 10),
+				Size:             size,
+				Fans:             item.NbFan,
+				URL:              bestURL,
+				ExactMatch:       targetKey != "" && model.NormalizeArtistProfileKey(item.Name) == targetKey,
+			},
+		)
+	}
+	return candidates
 }
 
 // lastfmAvatarProvider 保留 Last.fm 头像实现（供后续开通 Pro 账号时通过配置直接启用）。
@@ -286,14 +310,16 @@ func (p *lastfmAvatarProvider) Search(ctx context.Context, query AvatarQuery) (*
 	}
 	candidates := make([]AvatarCandidate, 0, len(images))
 	for _, img := range images {
-		candidates = append(candidates, AvatarCandidate{
-			Source:           common.ArtistAvatarSourceLastfm,
-			SourceArtistName: query.ArtistName,
-			Size:             img.Size,
-			URL:              strings.TrimSpace(img.URL),
-			ExactMatch:       mbidSource == "profile",
-			MBIDSource:       mbidSource,
-		})
+		candidates = append(
+			candidates, AvatarCandidate{
+				Source:           common.ArtistAvatarSourceLastfm,
+				SourceArtistName: query.ArtistName,
+				Size:             img.Size,
+				URL:              strings.TrimSpace(img.URL),
+				ExactMatch:       mbidSource == "profile",
+				MBIDSource:       mbidSource,
+			},
+		)
 	}
 	rawJSON := ""
 	if rawResult != nil {
@@ -331,6 +357,135 @@ func buildAvatarSourceMeta(source common.ArtistAvatarSource, mbid, chosenURL, ra
 		return rawPayload
 	}
 	return string(encoded)
+}
+
+type savedAvatarSourceMeta struct {
+	Source    common.ArtistAvatarSource `json:"source"`
+	ChosenURL string                    `json:"chosen_url"`
+	MBID      string                    `json:"mbid"`
+	Raw       json.RawMessage           `json:"raw"`
+}
+
+// buildPreviewFromSavedMeta 从 artist_profile.avatar_source_meta 还原候选预览，
+// 让后台再次打开头像管理时优先读取本地存档而非重复调用外部搜索接口。
+func buildPreviewFromSavedMeta(artistName string, profile *model.ArtistProfile) (*AvatarPreview, bool) {
+	if profile == nil {
+		return nil, false
+	}
+	rawMeta := strings.TrimSpace(profile.AvatarSourceMeta)
+	if rawMeta == "" {
+		return nil, false
+	}
+	var meta savedAvatarSourceMeta
+	if err := json.Unmarshal([]byte(rawMeta), &meta); err != nil {
+		return nil, false
+	}
+	if len(meta.Raw) == 0 || string(meta.Raw) == "null" {
+		return nil, false
+	}
+
+	preview := &AvatarPreview{
+		ArtistName:     artistName,
+		MBID:           strings.TrimSpace(profile.ArtistMBID),
+		Providers:      make([]common.ArtistAvatarSource, 0),
+		Candidates:     make([]AvatarCandidate, 0),
+		RawJSON:        strings.TrimSpace(string(meta.Raw)),
+		FromCache:      true,
+		SavedSource:    meta.Source,
+		SavedChosenURL: strings.TrimSpace(meta.ChosenURL),
+	}
+	if preview.MBID == "" {
+		preview.MBID = strings.TrimSpace(meta.MBID)
+	}
+	if !profile.UpdatedAt.IsZero() {
+		preview.SavedAt = profile.UpdatedAt.Format("2006-01-02 15:04:05")
+	}
+
+	// 兼容两种存档格式：多源 preview 拼接的 {"fanarttv":...,"deezer":...} 与单源直存对象。
+	var bySource map[string]json.RawMessage
+	if err := json.Unmarshal(meta.Raw, &bySource); err == nil {
+		knownOrder := []common.ArtistAvatarSource{
+			common.ArtistAvatarSourceFanartTV,
+			common.ArtistAvatarSourceDeezer,
+			common.ArtistAvatarSourceLastfm,
+		}
+		matchedMulti := false
+		for _, src := range knownOrder {
+			part, ok := bySource[string(src)]
+			if !ok || len(part) == 0 || string(part) == "null" {
+				continue
+			}
+			matchedMulti = true
+			preview.Providers = append(preview.Providers, src)
+			preview.Candidates = append(preview.Candidates, parseCandidatesFromRaw(src, artistName, part)...)
+		}
+		if matchedMulti && len(preview.Candidates) > 0 {
+			return preview, true
+		}
+	}
+
+	if meta.Source != "" {
+		cands := parseCandidatesFromRaw(meta.Source, artistName, meta.Raw)
+		if len(cands) > 0 {
+			preview.Providers = append(preview.Providers, meta.Source)
+			preview.Candidates = cands
+			return preview, true
+		}
+	}
+
+	return nil, false
+}
+
+func parseCandidatesFromRaw(
+	source common.ArtistAvatarSource, artistName string, raw json.RawMessage,
+) []AvatarCandidate {
+	switch source {
+	case common.ArtistAvatarSourceFanartTV:
+		var res fanarttv.ArtistImagesResult
+		if err := json.Unmarshal(raw, &res); err != nil {
+			return nil
+		}
+		return fanarttvCandidatesFromResponse(&res)
+	case common.ArtistAvatarSourceDeezer:
+		var res deezer.SearchArtistsResult
+		if err := json.Unmarshal(raw, &res); err != nil {
+			return nil
+		}
+		return deezerCandidatesFromResponse(artistName, &res)
+	case common.ArtistAvatarSourceLastfm:
+		var res struct {
+			Image []struct {
+				Size string `json:"size"`
+				Text string `json:"#text"`
+				URL  string `json:"url"`
+			} `json:"image"`
+		}
+		if err := json.Unmarshal(raw, &res); err != nil {
+			return nil
+		}
+		cands := make([]AvatarCandidate, 0, len(res.Image))
+		for _, img := range res.Image {
+			u := strings.TrimSpace(img.URL)
+			if u == "" {
+				u = strings.TrimSpace(img.Text)
+			}
+			if u == "" {
+				continue
+			}
+			cands = append(
+				cands, AvatarCandidate{
+					Source:           common.ArtistAvatarSourceLastfm,
+					SourceArtistName: artistName,
+					Size:             strings.TrimSpace(img.Size),
+					URL:              u,
+					ExactMatch:       true,
+				},
+			)
+		}
+		return cands
+	default:
+		return nil
+	}
 }
 
 // Ensure compile-time check for unused imports when refactoring service.go.

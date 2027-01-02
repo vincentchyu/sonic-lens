@@ -42,6 +42,7 @@ struct PhoneAppLayoutView: View {
     @State private var showNowPlaying = false
     @State private var routedTrack: TrackDetailRoute?
     @State private var routedAlbum: AlbumDetailRoute?
+    @State private var routedArtistName: String?
     @StateObject private var libraryViewModel = LibraryViewModel()
     @AppStorage("soniclens.performanceMode") private var performanceModeEnabled = false
     @State private var didApplyUIVerificationLaunchConfig = false
@@ -103,6 +104,10 @@ struct PhoneAppLayoutView: View {
                         nowPlaying: nowPlaying,
                         onClose: {
                             showNowPlaying = false
+                        },
+                        onOpenArtist: { artistName in
+                            showNowPlaying = false
+                            routedArtistName = artistName
                         },
                         onOpenAlbum: { albumID in
                             showNowPlaying = false
@@ -196,12 +201,26 @@ struct PhoneAppLayoutView: View {
                 .background(AppBackground())
                 .navigationTitle(destination.title)
                 .navigationBarTitleDisplayMode(.inline)
+                .navigationDestination(item: routedArtistBinding(for: destination)) { artistName in
+                    ArtistDetailView(artistName: artistName)
+                }
         }
         .tabItem {
             Label(destination.title, systemImage: destination.systemImage)
                 .accessibilityIdentifier(UIAccessibilityID.sidebarTab(destination.rawValue))
         }
         .tag(destination)
+    }
+
+    private func routedArtistBinding(for destination: PhoneTabDestination) -> Binding<String?> {
+        Binding(
+            get: { selection == destination ? routedArtistName : nil },
+            set: { newValue in
+                if selection == destination || newValue == nil {
+                    routedArtistName = newValue
+                }
+            }
+        )
     }
 
     private func openNowPlaying() {

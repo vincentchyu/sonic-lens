@@ -6,7 +6,7 @@ import (
 	"regexp"
 	"testing"
 
-	sqlmock "github.com/DATA-DOG/go-sqlmock"
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -48,14 +48,16 @@ func TestGetTrackInsightByIDPropagatesNotFound(t *testing.T) {
 
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT * FROM `track_insight` WHERE `track_insight`.`id` = ? ORDER BY `track_insight`.`id` LIMIT ?")).
 		WithArgs(int64(18), 1).
-		WillReturnRows(sqlmock.NewRows(
-			[]string{
-				"id", "track_id", "artist", "album", "track", "lyrics_translation", "analysis_summary",
-				"analysis_by_section", "background_info", "era_context", "llm_provider", "lang_source",
-				"lang_target", "metadata", "like_count", "dislike_count", "created_at", "updated_at",
-				"last_used_at", "is_disabled",
-			},
-		))
+		WillReturnRows(
+			sqlmock.NewRows(
+				[]string{
+					"id", "track_id", "artist", "album", "track", "lyrics_translation", "analysis_summary",
+					"analysis_by_section", "background_info", "era_context", "llm_provider", "lang_source",
+					"lang_target", "metadata", "like_count", "dislike_count", "created_at", "updated_at",
+					"last_used_at", "is_disabled",
+				},
+			),
+		)
 
 	_, err := GetTrackInsightByID(ctx, 18)
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
@@ -69,7 +71,8 @@ func newTrackInsightMemoryDB(t *testing.T, name string) *gorm.DB {
 	require.NoError(t, err)
 
 	require.NoError(
-		t, db.Exec(`
+		t, db.Exec(
+			`
 			CREATE TABLE track_insight (
 				id INTEGER PRIMARY KEY AUTOINCREMENT,
 				track_id INTEGER NOT NULL DEFAULT 0,
@@ -92,10 +95,12 @@ func newTrackInsightMemoryDB(t *testing.T, name string) *gorm.DB {
 				last_used_at DATETIME,
 				is_disabled INTEGER NOT NULL DEFAULT 0
 			)
-		`).Error,
+		`,
+		).Error,
 	)
 	require.NoError(
-		t, db.Exec(`
+		t, db.Exec(
+			`
 			CREATE TABLE library_change_log (
 				id INTEGER PRIMARY KEY AUTOINCREMENT,
 				entity_type TEXT NOT NULL,
@@ -103,10 +108,12 @@ func newTrackInsightMemoryDB(t *testing.T, name string) *gorm.DB {
 				operation TEXT NOT NULL,
 				created_at DATETIME
 			)
-		`).Error,
+		`,
+		).Error,
 	)
 	require.NoError(
-		t, db.Exec(`
+		t, db.Exec(
+			`
 			CREATE TABLE llm_call_logs (
 				id INTEGER PRIMARY KEY AUTOINCREMENT,
 				request_id TEXT,
@@ -115,7 +122,8 @@ func newTrackInsightMemoryDB(t *testing.T, name string) *gorm.DB {
 				target_key TEXT,
 				track_info TEXT
 			)
-		`).Error,
+		`,
+		).Error,
 	)
 
 	prevConfig := *config.ConfigObj
@@ -140,31 +148,37 @@ func TestPopulateTracksHasInsight(t *testing.T) {
 	ctx := t.Context()
 
 	require.NoError(
-		t, db.Create(&TrackInsight{
-			TrackID:    11,
-			Artist:     "Pink Floyd",
-			Album:      "Wish You Were Here",
-			Track:      "Welcome to the Machine",
-			IsDisabled: false,
-		}).Error,
+		t, db.Create(
+			&TrackInsight{
+				TrackID:    11,
+				Artist:     "Pink Floyd",
+				Album:      "Wish You Were Here",
+				Track:      "Welcome to the Machine",
+				IsDisabled: false,
+			},
+		).Error,
 	)
 	require.NoError(
-		t, db.Create(&TrackInsight{
-			TrackID:    0,
-			Artist:     "Pink Floyd",
-			Album:      "Wish You Were Here",
-			Track:      "Wish You Were Here",
-			IsDisabled: false,
-		}).Error,
+		t, db.Create(
+			&TrackInsight{
+				TrackID:    0,
+				Artist:     "Pink Floyd",
+				Album:      "Wish You Were Here",
+				Track:      "Wish You Were Here",
+				IsDisabled: false,
+			},
+		).Error,
 	)
 	require.NoError(
-		t, db.Create(&TrackInsight{
-			TrackID:    13,
-			Artist:     "Pink Floyd",
-			Album:      "Wish You Were Here",
-			Track:      "Have a Cigar",
-			IsDisabled: true,
-		}).Error,
+		t, db.Create(
+			&TrackInsight{
+				TrackID:    13,
+				Artist:     "Pink Floyd",
+				Album:      "Wish You Were Here",
+				Track:      "Have a Cigar",
+				IsDisabled: true,
+			},
+		).Error,
 	)
 
 	tracks := []*Track{
@@ -183,6 +197,17 @@ func TestPopulateTracksHasInsight(t *testing.T) {
 
 func TestTrackInsightLifecycleRecordsLibraryChanges(t *testing.T) {
 	db := newTrackInsightMemoryDB(t, t.Name())
+	require.NoError(
+		t, db.Exec(
+			`CREATE TABLE IF NOT EXISTS track (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		artist TEXT NOT NULL DEFAULT '',
+		duration INTEGER DEFAULT 0,
+		music_brainz_id TEXT DEFAULT '',
+		merged_into_track_id INTEGER NOT NULL DEFAULT 0
+	)`,
+		).Error,
+	)
 	ctx := t.Context()
 
 	insight := &TrackInsight{

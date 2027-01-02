@@ -13,15 +13,16 @@ import (
 	coreredis "github.com/vincentchyu/sonic-lens/core/redis"
 	"github.com/vincentchyu/sonic-lens/core/telemetry"
 	"github.com/vincentchyu/sonic-lens/internal/logic/admin"
+	"github.com/vincentchyu/sonic-lens/internal/logic/insight"
 )
 
 // registerAdminRoutes 注册管理后台全部 /api/admin/* 路由。
-func registerAdminRoutes(r gin.IRoutes, adminService *admin.Service) {
+func registerAdminRoutes(r gin.IRoutes, adminService *admin.Service, insightService insight.Service) {
 	registerAdminOverviewRoutes(r, adminService)
 	registerAdminCatalogRoutes(r, adminService)
 	registerAdminPlaybackRoutes(r, adminService)
 	registerAdminMetadataRoutes(r, adminService)
-	registerAdminContentRoutes(r, adminService)
+	registerAdminContentRoutes(r, adminService, insightService)
 	registerAdminGovernanceRoutes(r, adminService)
 }
 

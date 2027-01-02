@@ -8,6 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
+	"github.com/vincentchyu/sonic-lens/internal/cache"
 	"github.com/vincentchyu/sonic-lens/internal/logic/admin"
 	"github.com/vincentchyu/sonic-lens/internal/logic/artistprofile"
 	"github.com/vincentchyu/sonic-lens/internal/model"
@@ -107,6 +108,7 @@ func registerAdminCatalogRoutes(r gin.IRoutes, adminService *admin.Service) {
 				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 				return
 			}
+			_ = cache.GetAlbumAliasCache().RefreshFromDB(c.Request.Context())
 			c.JSON(http.StatusOK, updated)
 		},
 	)
@@ -123,29 +125,48 @@ func registerAdminCatalogRoutes(r gin.IRoutes, adminService *admin.Service) {
 				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 				return
 			}
+			if !req.DryRun {
+				_ = cache.GetAlbumAliasCache().RefreshFromDB(c.Request.Context())
+			}
 			c.JSON(http.StatusOK, report)
 		},
 	)
 
 	// 2. track 管理（Tier 1：严禁物理 DELETE）
+	parseTrackFilter := func(c *gin.Context) (model.AdminTrackFilter, int, int) {
+		limit, offset := parseAdminPagination(c)
+		albumID, _ := strconv.ParseInt(c.Query("album_id"), 10, 64)
+		return model.AdminTrackFilter{
+			Keyword:      c.Query("keyword"),
+			Source:       c.Query("source"),
+			Genre:        c.Query("genre"),
+			OrphanOnly:   c.Query("orphan") == "1" || c.Query("orphan") == "true",
+			MissingGenre: c.Query("missing_genre") == "1" || c.Query("missing_genre") == "true",
+			FavoriteOnly: c.Query("favorite") == "1" || c.Query("favorite") == "true",
+			AlbumID:      albumID,
+			SortBy:       c.Query("sort_by"),
+			SortOrder:    c.Query("sort_order"),
+			Limit:        limit,
+			Offset:       offset,
+		}, limit, offset
+	}
+
 	r.GET(
 		"/api/admin/tracks", func(c *gin.Context) {
-			limit, offset := parseAdminPagination(c)
-			albumID, _ := strconv.ParseInt(c.Query("album_id"), 10, 64)
-			filter := model.AdminTrackFilter{
-				Keyword:      c.Query("keyword"),
-				Source:       c.Query("source"),
-				Genre:        c.Query("genre"),
-				OrphanOnly:   c.Query("orphan") == "1" || c.Query("orphan") == "true",
-				MissingGenre: c.Query("missing_genre") == "1" || c.Query("missing_genre") == "true",
-				FavoriteOnly: c.Query("favorite") == "1" || c.Query("favorite") == "true",
-				AlbumID:      albumID,
-				SortBy:       c.Query("sort_by"),
-				SortOrder:    c.Query("sort_order"),
-				Limit:        limit,
-				Offset:       offset,
-			}
+			filter, limit, offset := parseTrackFilter(c)
 			items, total, err := adminService.ListTracks(c.Request.Context(), filter)
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			respondAdminList(c, items, total, limit, offset)
+		},
+	)
+
+	r.GET(
+		"/api/admin/tracks/grouped-by-album", func(c *gin.Context) {
+			filter, limit, offset := parseTrackFilter(c)
+			items, total, err := adminService.ListTrackAlbumGroups(c.Request.Context(), filter)
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 				return
@@ -488,13 +509,16 @@ func registerAdminCatalogRoutes(r gin.IRoutes, adminService *admin.Service) {
 	r.POST(
 		"/api/admin/artist-profiles/avatar/preview", func(c *gin.Context) {
 			var req struct {
-				ArtistName string `json:"artist_name"`
+				ArtistName   string `json:"artist_name"`
+				ForceRefresh bool   `json:"force_refresh"`
 			}
 			if err := c.ShouldBindJSON(&req); err != nil {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数格式错误"})
 				return
 			}
-			preview, err := adminService.ArtistProfileService().PreviewAvatars(c.Request.Context(), req.ArtistName)
+			preview, err := adminService.ArtistProfileService().PreviewAvatarsWithOptions(
+				c.Request.Context(), req.ArtistName, req.ForceRefresh,
+			)
 			if err != nil {
 				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 				return
@@ -538,7 +562,9 @@ func registerAdminCatalogRoutes(r gin.IRoutes, adminService *admin.Service) {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "artist_names 不能为空"})
 				return
 			}
-			results, err := adminService.ArtistProfileService().BatchFetchAvatars(c.Request.Context(), req.ArtistNames, req.AllowDeezerExactAuto)
+			results, err := adminService.ArtistProfileService().BatchFetchAvatars(
+				c.Request.Context(), req.ArtistNames, req.AllowDeezerExactAuto,
+			)
 			if err != nil {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 				return
@@ -548,13 +574,43 @@ func registerAdminCatalogRoutes(r gin.IRoutes, adminService *admin.Service) {
 		},
 	)
 
+	// 6.2 艺术家简介拉取（MusicBrainz url-rels -> Wikidata -> Wikipedia zh/en，兜底 TheAudioDB）
+	r.POST(
+		"/api/admin/artist-profiles/:id/bio/fetch", func(c *gin.Context) {
+			id, ok := parseAdminIDParam(c, "id")
+			if !ok {
+				return
+			}
+			var req artistprofile.BioFetchRequest
+			if c.Request.ContentLength > 0 {
+				if err := c.ShouldBindJSON(&req); err != nil {
+					c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数格式错误"})
+					return
+				}
+			}
+			result, err := adminService.ArtistProfileService().FetchBio(c.Request.Context(), id, req)
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			if result.Saved {
+				adminService.InvalidateArtistAvatarCaches(c.Request.Context())
+			}
+			c.JSON(http.StatusOK, result)
+		},
+	)
+
 	r.GET(
 		"/api/admin/artist-profiles/:id/mb-aliases", func(c *gin.Context) {
 			id, ok := parseAdminIDParam(c, "id")
 			if !ok {
 				return
 			}
-			resp, err := adminService.FetchArtistMBAliases(c.Request.Context(), id, c.Query("mbid"))
+			forceRaw := c.Query("force_refresh")
+			forceRefresh := forceRaw == "1" || forceRaw == "true"
+			resp, err := adminService.FetchArtistMBAliasesWithOptions(
+				c.Request.Context(), id, c.Query("mbid"), forceRefresh,
+			)
 			if err != nil {
 				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 				return
@@ -674,6 +730,103 @@ func registerAdminCatalogRoutes(r gin.IRoutes, adminService *admin.Service) {
 				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 				return
 			}
+			c.JSON(http.StatusOK, gin.H{"status": "ok"})
+		},
+	)
+
+	// 8. album_alias 专辑别名管理（用于弹性消化 Apple Music 等本地化专辑译名；严禁物理 DELETE，仅支持软启停）
+	r.GET(
+		"/api/admin/albums/:id/aliases", func(c *gin.Context) {
+			albumID, ok := parseAdminIDParam(c, "id")
+			if !ok {
+				return
+			}
+			items, err := model.ListAlbumAliasesByAlbumID(c.Request.Context(), albumID)
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"items": items})
+		},
+	)
+
+	r.POST(
+		"/api/admin/albums/:id/aliases", func(c *gin.Context) {
+			albumID, ok := parseAdminIDParam(c, "id")
+			if !ok {
+				return
+			}
+			var req struct {
+				AliasTitle string `json:"alias_title"`
+				Status     string `json:"status"`
+			}
+			if err := c.ShouldBindJSON(&req); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数格式错误"})
+				return
+			}
+			album, err := model.GetAlbum(c.Request.Context(), albumID)
+			if err != nil || album == nil || album.ID <= 0 {
+				c.JSON(http.StatusNotFound, gin.H{"error": "专辑不存在"})
+				return
+			}
+			alias := &model.AlbumAlias{
+				AlbumID:        album.ID,
+				AliasTitle:     req.AliasTitle,
+				CanonicalTitle: album.Name,
+				Source:         model.AlbumAliasSourceManual,
+				Status:         req.Status,
+			}
+			if err := model.UpsertAlbumAlias(c.Request.Context(), alias, album.Artist); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			_ = cache.GetAlbumAliasCache().RefreshFromDB(c.Request.Context())
+			if alias.Status == model.AlbumAliasStatusConfirmed {
+				_, _ = model.ReplayUnappliedPlayRecordsForAlbum(c.Request.Context(), album.ID)
+				_, _ = model.ApplyPendingFavoriteEventsForAlbum(c.Request.Context(), album.ID)
+			}
+			c.JSON(http.StatusCreated, alias)
+		},
+	)
+
+	r.PUT(
+		"/api/admin/album-aliases/:id/status", func(c *gin.Context) {
+			id, ok := parseAdminIDParam(c, "id")
+			if !ok {
+				return
+			}
+			var req struct {
+				Status string `json:"status"`
+			}
+			if err := c.ShouldBindJSON(&req); err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "请求参数格式错误"})
+				return
+			}
+			updated, err := model.SetAlbumAliasStatus(c.Request.Context(), id, req.Status)
+			if err != nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+				return
+			}
+			_ = cache.GetAlbumAliasCache().RefreshFromDB(c.Request.Context())
+			if updated.Status == model.AlbumAliasStatusConfirmed {
+				_, _ = model.ReplayUnappliedPlayRecordsForAlbum(c.Request.Context(), updated.AlbumID)
+				_, _ = model.ApplyPendingFavoriteEventsForAlbum(c.Request.Context(), updated.AlbumID)
+			}
+			c.JSON(http.StatusOK, updated)
+		},
+	)
+
+	r.DELETE(
+		"/api/admin/album-aliases/:id", func(c *gin.Context) {
+			id, ok := parseAdminIDParam(c, "id")
+			if !ok {
+				return
+			}
+			if err := model.DeleteAlbumAlias(c.Request.Context(), id); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			_ = cache.GetAlbumAliasCache().RefreshFromDB(c.Request.Context())
 			c.JSON(http.StatusOK, gin.H{"status": "ok"})
 		},
 	)

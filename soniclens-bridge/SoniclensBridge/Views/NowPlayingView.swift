@@ -74,18 +74,22 @@ struct NowPlayingView: View {
     @State private var playbackControlNotice: String?
     @State private var playbackControlNoticeTask: Task<Void, Never>?
     @State private var displayNowPlaying: NowPlaying
+    @State private var resolvedArtistName: String?
 
     let nowPlaying: NowPlaying
     let onClose: () -> Void
+    var onOpenArtist: ((String) -> Void)? = nil
     var onOpenAlbum: ((Int64) -> Void)? = nil
 
     init(
         nowPlaying: NowPlaying,
         onClose: @escaping () -> Void,
+        onOpenArtist: ((String) -> Void)? = nil,
         onOpenAlbum: ((Int64) -> Void)? = nil
     ) {
         self.nowPlaying = nowPlaying
         self.onClose = onClose
+        self.onOpenArtist = onOpenArtist
         self.onOpenAlbum = onOpenAlbum
         _displayNowPlaying = State(initialValue: nowPlaying)
     }
@@ -130,6 +134,9 @@ struct NowPlayingView: View {
         }
         .task(id: insightJobTaskToken) {
             await syncMatchingInsightJob(forceRefresh: false, reconcileCoordinator: false)
+        }
+        .task(id: artistLookupKey) {
+            await resolveArtistAvailability()
         }
         .onChange(of: trackIdentity) { _, _ in
             hasManualInsightToggleForCurrentTrack = false
@@ -248,6 +255,23 @@ struct NowPlayingView: View {
 
     private var trackIdentity: String {
         "\(displayNowPlaying.artist)::\(displayNowPlaying.album ?? "")::\(displayNowPlaying.track)"
+    }
+
+    private var artistLookupKey: String {
+        "\(store.currentServer?.id.uuidString ?? "none")::\(displayNowPlaying.artist)"
+    }
+
+    @MainActor
+    private func resolveArtistAvailability() async {
+        resolvedArtistName = nil
+        guard let server = store.currentServer else { return }
+        let targetArtist = displayNowPlaying.artist
+        let detail = await ArtistDetailResolver.fetchExistingDetail(
+            artistName: targetArtist,
+            server: server
+        )
+        guard !Task.isCancelled else { return }
+        resolvedArtistName = detail?.artistName
     }
 
     private var activeTrackSnapshot: Track {
@@ -635,6 +659,11 @@ struct NowPlayingView: View {
                                 },
                                 availableHeight: stageHeight,
                                 verticallyCentered: false,
+                                artistEnabled: resolvedArtistName != nil,
+                                onOpenArtist: { _ in
+                                    guard let targetName = resolvedArtistName else { return }
+                                    onOpenArtist?(targetName)
+                                },
                                 onOpenAlbum: onOpenAlbum
                             )
                             .opacity(showsArtworkColumn ? 1 : 0)
@@ -1925,6 +1954,8 @@ struct NowPlayingLeftPanel: View {
     var onTapInsightHint: (() -> Void)? = nil
     var availableHeight: CGFloat? = nil
     var verticallyCentered: Bool = false
+    var artistEnabled: Bool = false
+    var onOpenArtist: ((String) -> Void)? = nil
     var onOpenAlbum: ((Int64) -> Void)? = nil
 
     private var resolvedInsightHint: String? {
@@ -1985,6 +2016,8 @@ struct NowPlayingLeftPanel: View {
                         artistColor: Color.white.opacity(0.76),
                         albumLinkColor: SonicTheme.primary,
                         lineLimit: 2,
+                        artistEnabled: artistEnabled,
+                        onOpenArtist: onOpenArtist,
                         onOpenAlbum: onOpenAlbum
                     )
                 }

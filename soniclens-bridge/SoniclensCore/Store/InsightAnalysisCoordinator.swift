@@ -221,6 +221,22 @@ final class InsightAnalysisCoordinator: ObservableObject {
         persist()
     }
 
+    /// 退出专辑详情页时，清理该专辑已进入终态（成功/失败/取消）的任务残留，保留进行中任务。
+    func clearTerminalJobIfMatching(albumID: Int64) {
+        clearTerminalJob { $0.matches(albumID: albumID) }
+    }
+
+    /// 退出曲目详情页时，清理该曲目已进入终态（成功/失败/取消）的任务残留，保留进行中任务。
+    func clearTerminalJobIfMatching(track: Track) {
+        clearTerminalJob { $0.matches(track: track) }
+    }
+
+    private func clearTerminalJob(matching predicate: (InsightAnalysisJob) -> Bool) {
+        guard let activeJob, activeJob.phase.isTerminal, predicate(activeJob) else { return }
+        logger.debug("退出详情页，清理已结束的音眸任务终态 id=\(activeJob.id, privacy: .public) phase=\(activeJob.phase.rawValue, privacy: .public)")
+        clearPersistedState()
+    }
+
     private func apply(
         job: InsightAnalysisJob,
         route: InsightAnalysisRouteSnapshot?,

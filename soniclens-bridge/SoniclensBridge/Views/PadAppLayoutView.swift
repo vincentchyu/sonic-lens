@@ -45,6 +45,7 @@ struct PadAppLayoutView: View {
     @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
     @State private var showNowPlaying = false
     @State private var routedAlbumID: Int64?
+    @State private var routedArtistName: String?
     @State private var albumSort: LibrarySort = .recent
     @State private var trackSort: LibrarySort = .recent
     @State private var trackFilter: TrackFilter = .all
@@ -65,6 +66,9 @@ struct PadAppLayoutView: View {
                     .background(AppBackground(useMaterial: false))
                     .navigationDestination(item: $routedAlbumID) { albumID in
                         albumDetailDestination(albumID: albumID)
+                    }
+                    .navigationDestination(item: $routedArtistName) { artistName in
+                        ArtistDetailView(artistName: artistName)
                     }
                     .toolbar {
                         ToolbarItem(placement: .principal) {
@@ -94,6 +98,10 @@ struct PadAppLayoutView: View {
                         nowPlaying: nowPlaying,
                         onClose: {
                             showNowPlaying = false
+                        },
+                        onOpenArtist: { artistName in
+                            showNowPlaying = false
+                            routedArtistName = artistName
                         },
                         onOpenAlbum: { albumID in
                             showNowPlaying = false

@@ -23,6 +23,11 @@ func TestAdminGetArtistProfileDetailAndFindByName(t *testing.T) {
 			avatar_mime TEXT DEFAULT '',
 			avatar_object_key TEXT DEFAULT '',
 			avatar_source_meta TEXT DEFAULT '',
+			bio TEXT DEFAULT '',
+			bio_source TEXT DEFAULT '',
+			bio_source_url TEXT DEFAULT '',
+			bio_updated_at DATETIME DEFAULT NULL,
+			bio_meta TEXT DEFAULT '',
 			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 		);

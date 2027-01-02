@@ -49,3 +49,12 @@ struct LibrarySnapshot: Codable {
     let insights: [InsightSummary]
     let unscrobbled: [UnscrobbledRecord]
 }
+
+struct ArtistCatalogSnapshot: Codable, Sendable {
+    let version: String
+    let etag: String?
+    let total: Int64
+    let avatarCount: Int64
+    let items: [ArtistProfileListItem]
+    let updatedAt: Date
+}

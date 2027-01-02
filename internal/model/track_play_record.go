@@ -106,6 +106,7 @@ type TrackPlayRecord struct {
 	ResolvedTrackID      int64                          `gorm:"column:resolved_track_id;type:bigint;default:0;index:idx_track_play_records_resolved_track_id" json:"resolved_track_id"`                       // 本次播放最终归因到的 track.id，0 表示未归因
 	ResolvedTrack        string                         `gorm:"-" json:"resolved_track,omitempty"`                                                                                                            // 已归因曲库规范曲名（非落库展示字段）
 	ResolvedArtist       string                         `gorm:"-" json:"resolved_artist,omitempty"`                                                                                                           // 已归因曲库规范艺人（非落库展示字段）
+	ResolvedAlbum        string                         `gorm:"-" json:"resolved_album,omitempty"`                                                                                                            // 已归因曲库规范专辑名（非落库展示字段）
 	ResolutionStatus     string                         `gorm:"column:resolution_status;type:varchar(32);not null;default:'pending';index:idx_track_play_records_resolution_status" json:"resolution_status"` // 归因状态：pending/resolved/unresolved/ambiguous
 	ResolutionConfidence common.TrackMetadataConfidence `gorm:"column:resolution_confidence;type:tinyint;default:0" json:"resolution_confidence"`                                                             // 归因置信度，取值对应 common.TrackMetadataConfidence*
 	LibraryApplied       bool                           `gorm:"column:library_applied;type:tinyint(1);not null;default:0;index:idx_track_play_records_library_applied" json:"library_applied"`                // 是否已将该播放应用到主资料库(track/album/track_album)
@@ -633,6 +634,45 @@ func recentPlayRecordsQuery(ctx context.Context) *gorm.DB {
 		Joins("LEFT JOIN album AS ab ON ab.id = ac.id")
 }
 
+// resolveCanonicalAlbumForRecordTx 在事务内优先通过 album_alias 缓存或 DB 解析权威专辑名与 album_id；
+// 仅用于归因匹配与资料库落账，绝不改写 track_play_records.album 原始快照。
+func resolveCanonicalAlbumForRecordTx(tx *gorm.DB, record *TrackPlayRecord) (string, int64) {
+	if record == nil {
+		return "", 0
+	}
+	rawAlbum := record.Album
+	owner := preferredPlaybackAlbumArtist(record.Artist, record.AlbumArtist)
+	if owner == "" || strings.TrimSpace(rawAlbum) == "" {
+		return rawAlbum, 0
+	}
+	var aliasAlbumID int64
+	var canonicalTitle string
+	if res, ok := common.ResolveAlbumAlias(owner, rawAlbum); ok && res.AlbumID > 0 {
+		aliasAlbumID = res.AlbumID
+		canonicalTitle = strings.TrimSpace(res.CanonicalTitle)
+	} else if aliasRow, err := FindConfirmedAlbumAliasTx(
+		tx, owner, rawAlbum,
+	); err == nil && aliasRow != nil && aliasRow.AlbumID > 0 {
+		aliasAlbumID = aliasRow.AlbumID
+		canonicalTitle = strings.TrimSpace(aliasRow.CanonicalTitle)
+	}
+	if aliasAlbumID <= 0 {
+		return rawAlbum, 0
+	}
+	var dbAlbum struct {
+		Name string `gorm:"column:name"`
+	}
+	if err := tx.Table("album").Select("name").Where(
+		"id = ?", aliasAlbumID,
+	).First(&dbAlbum).Error; err == nil && strings.TrimSpace(dbAlbum.Name) != "" {
+		return strings.TrimSpace(dbAlbum.Name), aliasAlbumID
+	}
+	if canonicalTitle != "" {
+		return canonicalTitle, aliasAlbumID
+	}
+	return rawAlbum, aliasAlbumID
+}
+
 // ProcessTrackPlayRecord 统一处理播放流水的资料库写入和归因回填。
 func ProcessTrackPlayRecord(ctx context.Context, recordID int64, metadata TrackMetadata) error {
 	if recordID <= 0 {
@@ -644,20 +684,21 @@ func ProcessTrackPlayRecord(ctx context.Context, recordID int64, metadata TrackM
 			if err != nil {
 				return err
 			}
+			canonicalAlbum, aliasAlbumID := resolveCanonicalAlbumForRecordTx(tx, record)
 			// 若流水已入库，或此前已完成曲目归因（仅缺专辑绑定），禁止重复调用 applyTrackPlayMutationTx 累加 track.play_count。
 			var mutation trackPlayMutationResult
 			if !record.LibraryApplied && record.ResolvedTrackID == 0 {
 				var mutErr error
-				mutation, mutErr = applyTrackPlayMutationTx(
-					tx, buildIncrementTrackPlayCountParamsFromRecord(ctx, record, metadata),
-				)
+				mutationParams := buildIncrementTrackPlayCountParamsFromRecord(ctx, record, metadata)
+				mutationParams.Album = canonicalAlbum
+				mutation, mutErr = applyTrackPlayMutationTx(tx, mutationParams)
 				if mutErr != nil {
 					return mutErr
 				}
 			}
-			// 更新PlayRecord
+			// 更新PlayRecord（保留 record.Album 原报快照，不写回 fields["album"]）
 			resolvedTrack, status, confidence, err := resolveTrackForPlayRecord(
-				tx, record.Artist, record.Album, record.Track, metadata,
+				tx, record.Artist, canonicalAlbum, record.Track, metadata,
 			)
 			if err != nil {
 				return err
@@ -683,6 +724,9 @@ func ProcessTrackPlayRecord(ctx context.Context, recordID int64, metadata TrackM
 						resolvedTrack.TrackNumber,
 						resolvedTrack.DiscNumber,
 					)
+				}
+				if albumID <= 0 && aliasAlbumID > 0 {
+					albumID = aliasAlbumID
 				}
 				// 字符串身份未命中时（如 track.album 与 album.name 简繁或历史改名不一致），
 				// 若该曲目在 track_album 中仅关联唯一一张专辑，直接取其 album_id，避免永久卡在未入库。
@@ -1040,6 +1084,49 @@ func hydrateResolvedTrackNames(ctx context.Context, records []*TrackPlayRecord, 
 			if strings.TrimSpace(canonical.Artist) != "" {
 				r.Artist = canonical.Artist
 			}
+		}
+	}
+
+	// 同步批量装配已归因专辑的规范专辑名（不修改流水落库的原始 album 字段）
+	albumSeen := make(map[int64]struct{}, len(records))
+	albumIDs := make([]int64, 0, len(records))
+	for _, r := range records {
+		if r == nil || r.AlbumID <= 0 {
+			continue
+		}
+		if _, ok := albumSeen[r.AlbumID]; ok {
+			continue
+		}
+		albumSeen[r.AlbumID] = struct{}{}
+		albumIDs = append(albumIDs, r.AlbumID)
+	}
+	if len(albumIDs) == 0 {
+		return
+	}
+	var albumRows []struct {
+		ID   int64  `gorm:"column:id"`
+		Name string `gorm:"column:name"`
+	}
+	if err := db.WithContext(ctx).Table("album").Select("id, name").Where(
+		"id IN ?", albumIDs,
+	).Find(&albumRows).Error; err != nil {
+		return
+	}
+	albumByID := make(map[int64]string, len(albumRows))
+	for _, row := range albumRows {
+		albumByID[row.ID] = row.Name
+	}
+	for _, r := range records {
+		if r == nil || r.AlbumID <= 0 {
+			continue
+		}
+		name, ok := albumByID[r.AlbumID]
+		if !ok || strings.TrimSpace(name) == "" {
+			continue
+		}
+		r.ResolvedAlbum = name
+		if replaceDisplay {
+			r.Album = name
 		}
 	}
 }

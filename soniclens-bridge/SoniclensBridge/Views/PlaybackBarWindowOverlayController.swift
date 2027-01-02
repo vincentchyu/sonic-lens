@@ -444,6 +444,7 @@ final class NowPlayingWindowOverlayController {
         performanceModeEnabled: Bool,
         isVisible: Bool,
         onClose: @escaping () -> Void,
+        onOpenArtist: ((String) -> Void)? = nil,
         onOpenAlbum: ((Int64) -> Void)? = nil
     ) {
         isOverlayVisible = isVisible
@@ -454,7 +455,7 @@ final class NowPlayingWindowOverlayController {
         )
 
         if lastRenderState == state {
-            overlayView?.updateInteraction(onClose: onClose, onOpenAlbum: onOpenAlbum)
+            overlayView?.updateInteraction(onClose: onClose, onOpenArtist: onOpenArtist, onOpenAlbum: onOpenAlbum)
             if isVisible {
                 bringOverlayToFrontAndSyncChrome()
             } else {
@@ -472,6 +473,7 @@ final class NowPlayingWindowOverlayController {
             performanceModeEnabled: performanceModeEnabled,
             isVisible: isVisible,
             onClose: onClose,
+            onOpenArtist: onOpenArtist,
             onOpenAlbum: onOpenAlbum
         )
 
@@ -570,6 +572,7 @@ struct NowPlayingWindowOverlayBridge: NSViewRepresentable {
     let performanceModeEnabled: Bool
     let isVisible: Bool
     let onClose: () -> Void
+    var onOpenArtist: ((String) -> Void)? = nil
     var onOpenAlbum: ((Int64) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
@@ -593,6 +596,7 @@ struct NowPlayingWindowOverlayBridge: NSViewRepresentable {
             performanceModeEnabled: performanceModeEnabled,
             isVisible: isVisible,
             onClose: onClose,
+            onOpenArtist: onOpenArtist,
             onOpenAlbum: onOpenAlbum
         )
     }
@@ -641,9 +645,11 @@ private final class NowPlayingWindowOverlayView: NSView {
         performanceModeEnabled: Bool,
         isVisible: Bool,
         onClose: @escaping () -> Void,
+        onOpenArtist: ((String) -> Void)? = nil,
         onOpenAlbum: ((Int64) -> Void)? = nil
     ) {
         closeRelay.onClose = onClose
+        closeRelay.onOpenArtist = onOpenArtist
         closeRelay.onOpenAlbum = onOpenAlbum
         if overlayEnvironment.performanceModeEnabled != performanceModeEnabled {
             overlayEnvironment.performanceModeEnabled = performanceModeEnabled
@@ -670,8 +676,13 @@ private final class NowPlayingWindowOverlayView: NSView {
         setVisible(true)
     }
 
-    func updateInteraction(onClose: @escaping () -> Void, onOpenAlbum: ((Int64) -> Void)? = nil) {
+    func updateInteraction(
+        onClose: @escaping () -> Void,
+        onOpenArtist: ((String) -> Void)? = nil,
+        onOpenAlbum: ((Int64) -> Void)? = nil
+    ) {
         closeRelay.onClose = onClose
+        closeRelay.onOpenArtist = onOpenArtist
         closeRelay.onOpenAlbum = onOpenAlbum
     }
 
@@ -730,10 +741,15 @@ private struct NowPlayingWindowOverlayRenderState: Equatable {
 
 private final class NowPlayingOverlayCloseRelay {
     var onClose: (() -> Void)?
+    var onOpenArtist: ((String) -> Void)?
     var onOpenAlbum: ((Int64) -> Void)?
 
     func close() {
         onClose?()
+    }
+
+    func openArtist(_ artistName: String) {
+        onOpenArtist?(artistName)
     }
 
     func openAlbum(_ albumID: Int64) {
@@ -751,6 +767,9 @@ private struct NowPlayingWindowOverlayRootView: View {
             nowPlaying: nowPlaying,
             onClose: {
                 closeRelay.close()
+            },
+            onOpenArtist: { artistName in
+                closeRelay.openArtist(artistName)
             },
             onOpenAlbum: { albumID in
                 closeRelay.openAlbum(albumID)

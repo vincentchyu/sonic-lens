@@ -3,6 +3,8 @@ package model
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -54,11 +56,12 @@ type Track struct {
 	Genre             string    `gorm:"column:genre;type:varchar(255);index:idx_track_genre" json:"genre"`
 	Composer          string    `gorm:"column:composer;type:varchar(255)" json:"composer"`
 	ReleaseDate       string    `gorm:"column:release_date;type:varchar(50)" json:"release_date"`
-	MusicBrainzID     string    `gorm:"column:music_brainz_id;type:varchar(255)" json:"music_brainz_id"`
+	MusicBrainzID     string    `gorm:"column:music_brainz_id;type:varchar(255);index:idx_track_music_brainz_id" json:"music_brainz_id"`
 	Source            string    `gorm:"column:source;type:varchar(255);index:idx_track_source" json:"source"`
 	BundleID          string    `gorm:"column:bundle_id;type:varchar(255)" json:"bundle_id"`
 	UniqueID          string    `gorm:"column:unique_id;type:varchar(255);index:idx_track_unique_id" json:"unique_id"`
 	MergedIntoTrackID int64     `gorm:"column:merged_into_track_id;type:bigint;not null;default:0;index:idx_track_merged_into" json:"merged_into_track_id,omitempty"`
+	AlbumID           int64     `gorm:"-" json:"album_id,omitzero"`
 	HasInsight        bool      `gorm:"-" json:"has_insight"`
 	CreatedAt         time.Time `gorm:"column:created_at;type:timestamp;default:CURRENT_TIMESTAMP;index:idx_track_created_at" json:"created_at"`
 	UpdatedAt         time.Time `gorm:"column:updated_at;type:timestamp;default:CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP;index:idx_track_updated_at" json:"updated_at"`
@@ -266,6 +269,21 @@ func findTrackByIdentity(tx *gorm.DB, identity TrackIdentity) (*Track, error) {
 	)
 }
 
+func hasConflictingTrackPosition(existing *Track, identity TrackIdentity) bool {
+	if existing == nil || identity.TrackNumber <= 0 || existing.TrackNumber <= 0 {
+		return false
+	}
+	existingDisc := existing.DiscNumber
+	if existingDisc <= 0 {
+		existingDisc = 1
+	}
+	targetDisc := identity.DiscNumber
+	if targetDisc <= 0 {
+		targetDisc = 1
+	}
+	return existingDisc != targetDisc || existing.TrackNumber != identity.TrackNumber
+}
+
 func findTrackByIdentityWithOptions(
 	tx *gorm.DB, identity TrackIdentity, options trackIdentityResolveOptions,
 ) (*Track, error) {
@@ -321,6 +339,9 @@ func findTrackByIdentityWithOptions(
 		return nil, err
 	}
 	if len(rows) == 1 {
+		if hasConflictingTrackPosition(&rows[0], identity) {
+			return nil, gorm.ErrRecordNotFound
+		}
 		record = rows[0]
 		return &record, nil
 	}
@@ -329,6 +350,9 @@ func findTrackByIdentityWithOptions(
 	}
 
 	if normalizedTrack, err := findUniqueTrackByNormalizedTitleTx(tx, identity); err == nil {
+		if hasConflictingTrackPosition(normalizedTrack, identity) {
+			return nil, gorm.ErrRecordNotFound
+		}
 		return normalizedTrack, nil
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, err
@@ -1215,10 +1239,40 @@ func setListenBrainzFavoriteByTrackIDTx(tx *gorm.DB, trackID int64, isFavorite b
 func findTrackForFavoriteWriteTx(
 	tx *gorm.DB, params SetFavoriteParams,
 ) (*Track, TrackIdentity, error) {
+	canonicalAlbum := params.Album
+	owner := preferredPlaybackAlbumArtist(params.Artist, params.TrackMetadata.AlbumArtist)
+	if owner != "" && strings.TrimSpace(canonicalAlbum) != "" {
+		if res, ok := common.ResolveAlbumAlias(owner, canonicalAlbum); ok && res.AlbumID > 0 {
+			var dbAlbum struct {
+				Name string `gorm:"column:name"`
+			}
+			if err := tx.Table("album").Select("name").Where(
+				"id = ?", res.AlbumID,
+			).First(&dbAlbum).Error; err == nil && strings.TrimSpace(dbAlbum.Name) != "" {
+				canonicalAlbum = strings.TrimSpace(dbAlbum.Name)
+			} else if strings.TrimSpace(res.CanonicalTitle) != "" {
+				canonicalAlbum = strings.TrimSpace(res.CanonicalTitle)
+			}
+		} else if aliasRow, err := FindConfirmedAlbumAliasTx(
+			tx, owner, canonicalAlbum,
+		); err == nil && aliasRow != nil && aliasRow.AlbumID > 0 {
+			var dbAlbum struct {
+				Name string `gorm:"column:name"`
+			}
+			if err := tx.Table("album").Select("name").Where(
+				"id = ?", aliasRow.AlbumID,
+			).First(&dbAlbum).Error; err == nil && strings.TrimSpace(dbAlbum.Name) != "" {
+				canonicalAlbum = strings.TrimSpace(dbAlbum.Name)
+			} else if strings.TrimSpace(aliasRow.CanonicalTitle) != "" {
+				canonicalAlbum = strings.TrimSpace(aliasRow.CanonicalTitle)
+			}
+		}
+	}
+
 	identity, existingTrack, err := resolveTrackIdentityWithOptions(
 		tx,
 		params.Artist,
-		params.Album,
+		canonicalAlbum,
 		params.Track,
 		params.TrackMetadata,
 		trackIdentityResolveOptions{
@@ -1236,7 +1290,7 @@ func findTrackForFavoriteWriteTx(
 	if trackID, _, err := FindLatestResolvedTrackIDByIdentityTx(
 		tx,
 		params.Artist,
-		params.Album,
+		canonicalAlbum,
 		params.TrackMetadata.AlbumSubtitle,
 		params.Track,
 		params.TrackMetadata.TrackNumber,
@@ -1453,6 +1507,25 @@ func GetTrackByIdentityTx(
 			TrackNumber:   trackNumber,
 			DiscNumber:    discNumber,
 		},
+	)
+}
+
+// GetTrackByStrictIdentityTx 在事务内按结构化身份精确或位置模糊查询曲目，禁用忽略物理位置的松散同名兜底。
+// 适用于多碟专辑深度维护等携带明确轨位信息的场景，防止同名曲目跨碟误复用。
+func GetTrackByStrictIdentityTx(
+	tx *gorm.DB, artist, album, albumSubtitle, track string, trackNumber, discNumber int8,
+) (*Track, error) {
+	return findTrackByIdentityWithOptions(
+		tx,
+		TrackIdentity{
+			Artist:        artist,
+			Album:         album,
+			AlbumSubtitle: albumSubtitle,
+			Track:         track,
+			TrackNumber:   trackNumber,
+			DiscNumber:    discNumber,
+		},
+		trackIdentityResolveOptions{allowLooseNameFallback: false},
 	)
 }
 
@@ -2311,4 +2384,141 @@ func ReconcileTrackPlayCounts(ctx context.Context, targetTrackIDs ...int64) erro
 			return ReconcileTrackPlayCountsTx(tx, targetTrackIDs...)
 		},
 	)
+}
+
+const mbidSiblingMaxDurationDiffSeconds int64 = 5
+
+func absInt64Diff(a, b int64) int64 {
+	if a >= b {
+		return a - b
+	}
+	return b - a
+}
+
+// isCompatibleRecordingSibling 校验两个共享相同 Recording MBID 的曲目是否满足安全共享护栏（未软合并、艺人一致、时长差 <= 5s）。
+func isCompatibleRecordingSibling(base, candidate *Track) bool {
+	if base == nil || candidate == nil || base.ID <= 0 || candidate.ID <= 0 || candidate.ID == base.ID {
+		return false
+	}
+	if candidate.MergedIntoTrackID != 0 {
+		return false
+	}
+	baseArtist := normalizeTrackStorageText(base.Artist)
+	candidateArtist := normalizeTrackStorageText(candidate.Artist)
+	if baseArtist != "" && candidateArtist != "" && !strings.EqualFold(baseArtist, candidateArtist) {
+		return false
+	}
+	if base.Duration > 0 && candidate.Duration > 0 && absInt64Diff(
+		base.Duration, candidate.Duration,
+	) > mbidSiblingMaxDurationDiffSeconds {
+		return false
+	}
+	return true
+}
+
+// GetSiblingTrackIDsByMBIDTx 在事务内按 Recording MBID 查找当前曲目的安全共享兄弟曲目 ID 列表。
+func GetSiblingTrackIDsByMBIDTx(tx *gorm.DB, trackID int64) ([]int64, error) {
+	if tx == nil || trackID <= 0 {
+		return nil, nil
+	}
+	var base Track
+	if err := tx.Select("id, artist, duration, music_brainz_id, merged_into_track_id").
+		Where("id = ? AND merged_into_track_id = 0", trackID).
+		First(&base).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	mbid := strings.TrimSpace(base.MusicBrainzID)
+	if mbid == "" {
+		return nil, nil
+	}
+	var candidates []*Track
+	if err := tx.Select("id, artist, duration, music_brainz_id, merged_into_track_id").
+		Where("music_brainz_id = ? AND id <> ? AND merged_into_track_id = 0", mbid, trackID).
+		Order("id ASC").
+		Find(&candidates).Error; err != nil {
+		return nil, err
+	}
+	siblingIDs := make([]int64, 0, len(candidates))
+	for _, candidate := range candidates {
+		if isCompatibleRecordingSibling(&base, candidate) {
+			siblingIDs = append(siblingIDs, candidate.ID)
+		}
+	}
+	return siblingIDs, nil
+}
+
+// GetSiblingTrackIDsByMBID 按 Recording MBID 查找当前曲目的安全共享兄弟曲目 ID 列表。
+func GetSiblingTrackIDsByMBID(ctx context.Context, trackID int64) ([]int64, error) {
+	return GetSiblingTrackIDsByMBIDTx(GetDB().WithContext(ctx), trackID)
+}
+
+// GetSiblingTrackIDsMapByMBID 批量按 Recording MBID 查找兄弟曲目映射，单条 SQL 完成以供专辑列表与索引同步复用。
+func GetSiblingTrackIDsMapByMBID(ctx context.Context, tracks []*Track) (map[int64][]int64, error) {
+	result := make(map[int64][]int64)
+	if len(tracks) == 0 {
+		return result, nil
+	}
+	mbidSet := make(map[string]struct{}, len(tracks))
+	for _, t := range tracks {
+		if t == nil || t.ID <= 0 {
+			continue
+		}
+		if mbid := strings.TrimSpace(t.MusicBrainzID); mbid != "" {
+			mbidSet[mbid] = struct{}{}
+		}
+	}
+	if len(mbidSet) == 0 {
+		return result, nil
+	}
+	mbids := slices.Collect(maps.Keys(mbidSet))
+	var candidates []*Track
+	if err := GetDB().WithContext(ctx).
+		Select("id, artist, duration, music_brainz_id, merged_into_track_id").
+		Where("music_brainz_id IN ? AND merged_into_track_id = 0", mbids).
+		Find(&candidates).Error; err != nil {
+		return nil, err
+	}
+	byMBID := make(map[string][]*Track, len(mbids))
+	for _, candidate := range candidates {
+		if candidate == nil || candidate.ID <= 0 {
+			continue
+		}
+		mbid := strings.TrimSpace(candidate.MusicBrainzID)
+		if mbid == "" {
+			continue
+		}
+		byMBID[mbid] = append(byMBID[mbid], candidate)
+	}
+	for _, base := range tracks {
+		if base == nil || base.ID <= 0 {
+			continue
+		}
+		mbid := strings.TrimSpace(base.MusicBrainzID)
+		if mbid == "" {
+			continue
+		}
+		for _, candidate := range byMBID[mbid] {
+			if isCompatibleRecordingSibling(base, candidate) {
+				result[base.ID] = append(result[base.ID], candidate.ID)
+			}
+		}
+	}
+	return result, nil
+}
+
+// appendSiblingTrackLibraryChangesTx 在曲目音眸落库后为同 Recording MBID 的兄弟曲目追加增量同步事件。
+func appendSiblingTrackLibraryChangesTx(tx *gorm.DB, trackID int64) error {
+	siblingIDs, err := GetSiblingTrackIDsByMBIDTx(tx, trackID)
+	if err != nil {
+		return err
+	}
+	for _, siblingID := range siblingIDs {
+		if err := appendLibraryChangeTx(tx, LibraryEntityTrack, siblingID, LibraryOpUpsert); err != nil {
+			return err
+		}
+	}
+	return nil
 }

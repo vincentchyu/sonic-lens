@@ -1,5 +1,7 @@
 import SwiftUI
 import Foundation
+import Nuke
+import NukeUI
 
 struct LibraryView: View {
     @EnvironmentObject private var store: AppStore
@@ -330,8 +332,19 @@ struct AlbumGridCard: View {
         VStack(alignment: .leading, spacing: 12) {
             Group {
                 if let artworkURL, let url = URL(string: artworkURL) {
-                    AsyncImage(url: url) { phase in
-                        if let image = phase.image {
+                    let request = ImageRequest(
+                        url: url,
+                        processors: [
+                            ImageProcessors.Resize(
+                                size: CGSize(width: 220, height: 220),
+                                unit: .points,
+                                contentMode: .aspectFill,
+                                crop: true
+                            )
+                        ]
+                    )
+                    LazyImage(request: request) { state in
+                        if let image = state.image {
                             image
                                 .resizable()
                                 .scaledToFill()
@@ -345,6 +358,7 @@ struct AlbumGridCard: View {
                             )
                         }
                     }
+                    .onDisappear(.cancel)
                 } else {
                     ArtworkSquareView(
                         artworkURL: nil,

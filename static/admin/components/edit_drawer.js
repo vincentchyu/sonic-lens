@@ -2,6 +2,7 @@ import {esc} from '../core/format.js';
 import {withCurrentOption} from '../core/enums.js';
 import {mountCombobox, mountRelationPicker, RELATION_PRESETS} from './relation_picker.js';
 import {mountArtistPicker} from './artist_picker.js';
+import {mountJSONViewer} from './json_viewer.js';
 
 export function openEditDrawer({
     title,
@@ -173,26 +174,25 @@ export function openEditDrawer({
     });
 }
 
-export function openJSONDrawer({ title, data }) {
+export function openJSONDrawer({title, data, expandDepth, defaultMode}) {
     const root = document.getElementById('drawerRoot');
     root.innerHTML = '';
     const backdrop = document.createElement('div');
     backdrop.className = 'drawer-backdrop';
-    const text = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
     backdrop.innerHTML = `
         <div class="drawer-panel wide">
             <div class="drawer-header">
                 <h3 class="drawer-title">${esc(title)}</h3>
                 <button class="icon-btn" data-act="close">×</button>
             </div>
-            <div class="drawer-body">
-                <pre class="diff-preview" style="max-height:none;">${esc(text)}</pre>
-            </div>
+            <div class="drawer-body" data-json-viewer-host></div>
             <div class="drawer-footer">
                 <button class="btn" data-act="close">关闭</button>
             </div>
         </div>
     `;
+    const host = backdrop.querySelector('[data-json-viewer-host]');
+    mountJSONViewer(host, data, {expandDepth, defaultMode});
     backdrop.addEventListener('click', (e) => {
         if (e.target === backdrop || e.target.closest('[data-act="close"]')) backdrop.remove();
     });

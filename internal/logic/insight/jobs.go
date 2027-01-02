@@ -23,13 +23,13 @@ import (
 
 // CreateInsightJobRequest 描述客户端发起的音眸异步任务。
 type CreateInsightJobRequest struct {
-	TargetType      common.AnalysisTargetType
-	Artist          string
-	Album           string
-	Track           string
-	TrackNumber     int8
-	DiscNumber      int8
-	AlbumID         int64
+	TargetType             common.AnalysisTargetType
+	Artist                 string
+	Album                  string
+	Track                  string
+	TrackNumber            int8
+	DiscNumber             int8
+	AlbumID                int64
 	Provider               string
 	Model                  string
 	LegacyModelType        string
@@ -109,17 +109,15 @@ func (s *serviceImpl) GetInsightJob(ctx context.Context, jobID string) (*model.I
 
 // GetInsightJobCallLogs 获取指定任务关联的调用流水，便于管理端在任务详情中直接排障。
 func (s *serviceImpl) GetInsightJobCallLogs(ctx context.Context, jobID string) ([]*model.LLMCallLog, error) {
-	job, err := model.GetInsightJobByID(ctx, jobID)
-	if err != nil {
+	trimmedJobID := strings.TrimSpace(jobID)
+	if trimmedJobID == "" {
+		return nil, errors.New("jobID 不能为空")
+	}
+	if _, err := model.GetInsightJobByID(ctx, trimmedJobID); err != nil {
 		return nil, err
 	}
 
-	switch job.AnalysisTargetType {
-	case common.AnalysisTargetTypeAlbum:
-		return s.GetAlbumCallLogs(ctx, job.AlbumID)
-	default:
-		return s.GetTrackCallLogs(ctx, job.Artist, job.Album, job.Track)
-	}
+	return model.GetLLMCallLogsByJobIDs(ctx, []string{trimmedJobID})
 }
 
 // ListInsightJobs 获取音眸任务列表，供管理端筛选和分页使用。
@@ -186,13 +184,13 @@ func (s *serviceImpl) RetryInsightJob(ctx context.Context, jobID string) (*model
 	return s.CreateInsightJob(
 		ctx,
 		CreateInsightJobRequest{
-			TargetType:     job.AnalysisTargetType,
-			Artist:         job.Artist,
-			Album:          job.Album,
-			Track:          job.Track,
-			TrackNumber:    job.TrackNumber,
-			DiscNumber:     job.DiscNumber,
-			AlbumID:        job.AlbumID,
+			TargetType:             job.AnalysisTargetType,
+			Artist:                 job.Artist,
+			Album:                  job.Album,
+			Track:                  job.Track,
+			TrackNumber:            job.TrackNumber,
+			DiscNumber:             job.DiscNumber,
+			AlbumID:                job.AlbumID,
 			Provider:               job.Provider,
 			Model:                  job.Model,
 			ClientPlatform:         job.ClientPlatform,
@@ -340,9 +338,7 @@ func (s *serviceImpl) processInsightJob(ctx context.Context, job *model.InsightJ
 			ctx, job.AlbumID, true, job.Provider, job.Model, "", extOpts,
 		)
 		resultAvailable = len(insights) > 0
-		if len(insights) > 0 {
-			resultInsightID = &insights[0].ID
-		}
+		resultInsightID = pickLatestAlbumInsightID(insights)
 	default:
 		var insights []*model.TrackInsight
 		insights, _, runErr = s.GetOrCreateTrackInsight(
@@ -358,9 +354,7 @@ func (s *serviceImpl) processInsightJob(ctx context.Context, job *model.InsightJ
 			"",
 		)
 		resultAvailable = len(insights) > 0
-		if len(insights) > 0 {
-			resultInsightID = &insights[0].ID
-		}
+		resultInsightID = pickLatestTrackInsightID(insights)
 	}
 
 	finishedAt := time.Now()
@@ -519,4 +513,42 @@ func buildInsightJobWSData(job *model.InsightJob) *websocket.WsInsightJobData {
 		data.UpdatedAt = job.UpdatedAt.Format(time.RFC3339Nano)
 	}
 	return data
+}
+
+// pickLatestAlbumInsightID 从已按反馈总分排序的列表中挑出最新创建（CreatedAt 最新、ID 最大）的专辑音眸，
+// 避免强刷任务把旧的高赞推荐版本误记为本次任务产物。
+func pickLatestAlbumInsightID(insights []*model.AlbumInsight) *int64 {
+	var best *model.AlbumInsight
+	for _, item := range insights {
+		if item == nil || item.ID <= 0 {
+			continue
+		}
+		if best == nil || item.CreatedAt.After(best.CreatedAt) || (item.CreatedAt.Equal(best.CreatedAt) && item.ID > best.ID) {
+			best = item
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	id := best.ID
+	return &id
+}
+
+// pickLatestTrackInsightID 从已按反馈总分排序的列表中挑出最新创建（CreatedAt 最新、ID 最大）的曲目音眸，
+// 避免强刷任务把旧的高赞推荐版本误记为本次任务产物。
+func pickLatestTrackInsightID(insights []*model.TrackInsight) *int64 {
+	var best *model.TrackInsight
+	for _, item := range insights {
+		if item == nil || item.ID <= 0 {
+			continue
+		}
+		if best == nil || item.CreatedAt.After(best.CreatedAt) || (item.CreatedAt.Equal(best.CreatedAt) && item.ID > best.ID) {
+			best = item
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	id := best.ID
+	return &id
 }

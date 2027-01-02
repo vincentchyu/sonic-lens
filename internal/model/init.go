@@ -31,6 +31,7 @@ var mysqlAutoMigrateModels = []interface{}{
 	&TopArtistStat{},
 	&ArtistProfile{},
 	&ArtistAlias{},
+	&AlbumAlias{},
 	&TopAlbumStat{},
 	&TopGenreStat{},
 	&PlayTrendDailyStat{},

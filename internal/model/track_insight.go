@@ -54,6 +54,9 @@ type TrackInsight struct {
 
 	// AlbumID 为非持久化派生字段，用于向客户端透传关联专辑 ID。
 	AlbumID int64 `gorm:"-" json:"album_id,omitzero"`
+
+	// TotalScore 为非持久化派生字段，由 feedback 聚合分值填充，供排序与展示使用。
+	TotalScore int `gorm:"-" json:"total_score"`
 }
 
 // TrackInsightListItem 音眸列表摘要项，仅承载列表展示所需字段。
@@ -159,7 +162,7 @@ func normalizeTrackInsightForStorage(insight *TrackInsight) {
 	insight.Track = normalizeTrackStorageText(insight.Track)
 }
 
-// CreateTrackInsight 创建曲目音眸记录，并在关联曲目有效时同步写入资料库变更日志。
+// CreateTrackInsight 创建曲目音眸记录，并在关联曲目有效时同步写入本曲目与同 MBID 兄弟曲目的资料库变更日志。
 func CreateTrackInsight(ctx context.Context, insight *TrackInsight) error {
 	normalizeTrackInsightForStorage(insight)
 	return InTx(
@@ -168,7 +171,10 @@ func CreateTrackInsight(ctx context.Context, insight *TrackInsight) error {
 				return err
 			}
 			if insight.TrackID > 0 {
-				return appendLibraryChangeTx(tx, LibraryEntityTrack, insight.TrackID, LibraryOpUpsert)
+				if err := appendLibraryChangeTx(tx, LibraryEntityTrack, insight.TrackID, LibraryOpUpsert); err != nil {
+					return err
+				}
+				return appendSiblingTrackLibraryChangesTx(tx, insight.TrackID)
 			}
 			return nil
 		},
@@ -186,6 +192,17 @@ func GetTrackInsightByLookup(ctx context.Context, lookup TrackInsightLookup) (*T
 		}
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, err
+		}
+		if siblingIDs, sibErr := GetSiblingTrackIDsByMBID(ctx, lookup.TrackID); sibErr == nil && len(siblingIDs) > 0 {
+			err := base.Session(&gorm.Session{}).Where(
+				"track_id IN ?", siblingIDs,
+			).Order("created_at DESC, id DESC").First(&insight).Error
+			if err == nil {
+				return &insight, nil
+			}
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, err
+			}
 		}
 	}
 	err := base.Session(&gorm.Session{}).Where(
@@ -209,6 +226,19 @@ func GetTrackInsightByID(ctx context.Context, id int64) (*TrackInsight, error) {
 		return nil, err
 	}
 	return &insight, nil
+}
+
+// GetTrackInsightsByIDs 批量按主键获取曲目解析记录，供反馈提纯器构建被评原文切片。
+func GetTrackInsightsByIDs(ctx context.Context, ids []int64) ([]*TrackInsight, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var insights []*TrackInsight
+	err := GetDB().WithContext(ctx).Where("id IN ?", ids).Find(&insights).Error
+	if err != nil {
+		return nil, err
+	}
+	return insights, nil
 }
 
 func UpdateTrackInsight(ctx context.Context, insight *TrackInsight) error {
@@ -254,7 +284,7 @@ type trackInsightTripleKey struct {
 	Track  string
 }
 
-// PopulateTracksHasInsight 批量标记曲目是否已存在有效（未禁用）的音眸解析记录。
+// PopulateTracksHasInsight 批量标记曲目是否已存在有效（未禁用）的音眸解析记录（含同 Recording MBID 兄弟共享）。
 func PopulateTracksHasInsight(ctx context.Context, tracks []*Track) error {
 	if len(tracks) == 0 {
 		return nil
@@ -276,6 +306,15 @@ func PopulateTracksHasInsight(ctx context.Context, tracks []*Track) error {
 			artistSet[track.Artist] = struct{}{}
 			albumSet[track.Album] = struct{}{}
 			titleSet[track.Track] = struct{}{}
+		}
+	}
+
+	siblingMap, sibErr := GetSiblingTrackIDsMapByMBID(ctx, tracks)
+	if sibErr == nil {
+		for _, siblingIDs := range siblingMap {
+			for _, siblingID := range siblingIDs {
+				trackIDSet[siblingID] = struct{}{}
+			}
 		}
 	}
 
@@ -342,6 +381,19 @@ func PopulateTracksHasInsight(ctx context.Context, tracks []*Track) error {
 			track.HasInsight = true
 			continue
 		}
+		if siblingIDs := siblingMap[track.ID]; len(siblingIDs) > 0 {
+			foundSibling := false
+			for _, siblingID := range siblingIDs {
+				if _, ok := matchedByID[siblingID]; ok {
+					track.HasInsight = true
+					foundSibling = true
+					break
+				}
+			}
+			if foundSibling {
+				continue
+			}
+		}
 		if _, ok := matchedByTriple[trackInsightTripleKey{
 			Artist: track.Artist,
 			Album:  track.Album,
@@ -366,6 +418,15 @@ func GetTrackInsightsByLookup(ctx context.Context, lookup TrackInsightLookup) ([
 		if err != nil {
 			return nil, err
 		}
+		if siblingIDs, sibErr := GetSiblingTrackIDsByMBID(ctx, lookup.TrackID); sibErr == nil && len(siblingIDs) > 0 {
+			err := base.Session(&gorm.Session{}).Where("track_id IN ?", siblingIDs).Find(&insights).Error
+			if err == nil && len(insights) > 0 {
+				return insights, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
 	}
 	err := base.Session(&gorm.Session{}).Where(
 		"artist = ? AND album = ? AND track = ?", lookup.Artist, lookup.Album, lookup.Track,
@@ -381,7 +442,9 @@ func GetTrackInsights(ctx context.Context, artist, album, track string) ([]*Trac
 }
 
 // GetAllTrackInsightSummaries 获取音眸列表摘要（用于管理列表）。
-func GetAllTrackInsightSummaries(ctx context.Context, limit, offset int, keyword string) ([]*TrackInsightListItem, int64, error) {
+func GetAllTrackInsightSummaries(ctx context.Context, limit, offset int, keyword string) (
+	[]*TrackInsightListItem, int64, error,
+) {
 	var insights []*TrackInsightListItem
 	var total int64
 	db := GetDB().WithContext(ctx).Model(&TrackInsight{})
@@ -494,6 +557,36 @@ func GetNegativeFeedbacksByLookup(ctx context.Context, lookup TrackInsightLookup
 		Joins("JOIN track_insight ON track_insight_feedbacks.insight_id = track_insight.id").
 		Where("track_insight_feedbacks.score < 0").
 		Order("track_insight_feedbacks.created_at DESC")
+	if lookup.TrackID > 0 {
+		err := base.Session(&gorm.Session{}).
+			Where("track_insight.track_id = ?", lookup.TrackID).
+			Find(&feedbacks).Error
+		if err == nil && len(feedbacks) > 0 {
+			return feedbacks, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	err := base.Session(&gorm.Session{}).Where(
+		"track_insight.artist = ? AND track_insight.album = ? AND track_insight.track = ?",
+		lookup.Artist, lookup.Album, lookup.Track,
+	).Find(&feedbacks).Error
+	if err != nil {
+		return nil, err
+	}
+	return feedbacks, nil
+}
+
+// GetTrackFeedbacksByLookup 获取某首曲目对应的有效正负反馈（全部差评以及附带文字评论的好评），供下次分析注入上下文。
+func GetTrackFeedbacksByLookup(ctx context.Context, lookup TrackInsightLookup) ([]*TrackInsightFeedback, error) {
+	lookup = normalizeTrackInsightLookup(lookup)
+	var feedbacks []*TrackInsightFeedback
+	base := GetDB().WithContext(ctx).
+		Table("track_insight_feedbacks").
+		Joins("JOIN track_insight ON track_insight_feedbacks.insight_id = track_insight.id").
+		Where("track_insight_feedbacks.score < 0 OR (track_insight_feedbacks.score > 0 AND TRIM(track_insight_feedbacks.comment) <> '')").
+		Order("track_insight_feedbacks.created_at DESC, track_insight_feedbacks.id DESC")
 	if lookup.TrackID > 0 {
 		err := base.Session(&gorm.Session{}).
 			Where("track_insight.track_id = ?", lookup.TrackID).

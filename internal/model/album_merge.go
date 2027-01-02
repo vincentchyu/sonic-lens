@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"gorm.io/gorm"
+
+	"github.com/vincentchyu/sonic-lens/common"
 )
 
 // AlbumMergeReport 描述专辑安全合并（Dry-Run 预览或实际执行）的影响明细。
@@ -36,11 +39,13 @@ func MergeAlbums(ctx context.Context, sourceID, targetID int64, dryRun bool) (*A
 	}
 
 	var report *AlbumMergeReport
-	err := InTx(ctx, func(tx *gorm.DB) error {
-		var err error
-		report, err = MergeAlbumsTx(tx, sourceID, targetID, dryRun)
-		return err
-	})
+	err := InTx(
+		ctx, func(tx *gorm.DB) error {
+			var err error
+			report, err = MergeAlbumsTx(tx, sourceID, targetID, dryRun)
+			return err
+		},
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -109,41 +114,57 @@ func MergeAlbumsTx(tx *gorm.DB, sourceID, targetID int64, dryRun bool) (*AlbumMe
 	}
 
 	// 统计并迁移 track_play_records
-	if err := tx.Model(&TrackPlayRecord{}).Where("album_id = ?", sourceID).Count(&report.PlayRecordsMigrated).Error; err != nil {
+	if err := tx.Model(&TrackPlayRecord{}).Where(
+		"album_id = ?", sourceID,
+	).Count(&report.PlayRecordsMigrated).Error; err != nil {
 		return nil, fmt.Errorf("统计源专辑播放流水失败: %w", err)
 	}
 	if !dryRun && report.PlayRecordsMigrated > 0 {
-		if err := tx.Model(&TrackPlayRecord{}).Where("album_id = ?", sourceID).Update("album_id", targetID).Error; err != nil {
+		if err := tx.Model(&TrackPlayRecord{}).Where("album_id = ?", sourceID).Update(
+			"album_id", targetID,
+		).Error; err != nil {
 			return nil, fmt.Errorf("迁移源专辑播放流水失败: %w", err)
 		}
 	}
 
 	// 统计并迁移 album_insight
-	if err := tx.Model(&AlbumInsight{}).Where("album_id = ?", sourceID).Count(&report.AlbumInsightsMigrated).Error; err != nil {
+	if err := tx.Model(&AlbumInsight{}).Where(
+		"album_id = ?", sourceID,
+	).Count(&report.AlbumInsightsMigrated).Error; err != nil {
 		return nil, fmt.Errorf("统计源专辑音眸失败: %w", err)
 	}
 	if !dryRun && report.AlbumInsightsMigrated > 0 {
-		if err := tx.Model(&AlbumInsight{}).Where("album_id = ?", sourceID).Update("album_id", targetID).Error; err != nil {
+		if err := tx.Model(&AlbumInsight{}).Where("album_id = ?", sourceID).Update(
+			"album_id", targetID,
+		).Error; err != nil {
 			return nil, fmt.Errorf("迁移源专辑音眸失败: %w", err)
 		}
 	}
 
 	// 统计并迁移 release_mb
-	if err := tx.Model(&ReleaseMB{}).Where("album_id = ?", sourceID).Count(&report.ReleaseMBMigrated).Error; err != nil {
+	if err := tx.Model(&ReleaseMB{}).Where(
+		"album_id = ?", sourceID,
+	).Count(&report.ReleaseMBMigrated).Error; err != nil {
 		return nil, fmt.Errorf("统计源专辑 MB 候选缓存失败: %w", err)
 	}
 	if !dryRun && report.ReleaseMBMigrated > 0 {
-		if err := tx.Model(&ReleaseMB{}).Where("album_id = ?", sourceID).Update("album_id", targetID).Error; err != nil {
+		if err := tx.Model(&ReleaseMB{}).Where("album_id = ?", sourceID).Update(
+			"album_id", targetID,
+		).Error; err != nil {
 			return nil, fmt.Errorf("迁移源专辑 MB 候选缓存失败: %w", err)
 		}
 	}
 
 	// 统计并迁移 pending_album_work_item.resolved_album_id
-	if err := tx.Model(&PendingAlbumWorkItem{}).Where("resolved_album_id = ?", sourceID).Count(&report.PendingWorkItemsUpdated).Error; err != nil {
+	if err := tx.Model(&PendingAlbumWorkItem{}).Where(
+		"resolved_album_id = ?", sourceID,
+	).Count(&report.PendingWorkItemsUpdated).Error; err != nil {
 		return nil, fmt.Errorf("统计待归因工单引用失败: %w", err)
 	}
 	if !dryRun && report.PendingWorkItemsUpdated > 0 {
-		if err := tx.Model(&PendingAlbumWorkItem{}).Where("resolved_album_id = ?", sourceID).Update("resolved_album_id", targetID).Error; err != nil {
+		if err := tx.Model(&PendingAlbumWorkItem{}).Where("resolved_album_id = ?", sourceID).Update(
+			"resolved_album_id", targetID,
+		).Error; err != nil {
 			return nil, fmt.Errorf("迁移待归因工单引用失败: %w", err)
 		}
 	}
@@ -160,7 +181,9 @@ func MergeAlbumsTx(tx *gorm.DB, sourceID, targetID int64, dryRun bool) (*AlbumMe
 	default:
 		report.AlbumNeoDBAction = "migrate_to_target"
 		if !dryRun {
-			if err := tx.Model(&AlbumNeoDB{}).Where("album_id = ?", sourceID).Update("album_id", targetID).Error; err != nil {
+			if err := tx.Model(&AlbumNeoDB{}).Where("album_id = ?", sourceID).Update(
+				"album_id", targetID,
+			).Error; err != nil {
 				return nil, fmt.Errorf("迁移 NeoDB 绑定失败: %w", err)
 			}
 		}
@@ -178,7 +201,9 @@ func MergeAlbumsTx(tx *gorm.DB, sourceID, targetID int64, dryRun bool) (*AlbumMe
 	default:
 		report.AlbumReleaseMBAction = "migrate_to_target"
 		if !dryRun {
-			if err := tx.Model(&AlbumReleaseMB{}).Where("album_id = ?", sourceID).Update("album_id", targetID).Error; err != nil {
+			if err := tx.Model(&AlbumReleaseMB{}).Where("album_id = ?", sourceID).Update(
+				"album_id", targetID,
+			).Error; err != nil {
 				return nil, fmt.Errorf("迁移 album_release_mb 绑定失败: %w", err)
 			}
 		}
@@ -209,6 +234,41 @@ func MergeAlbumsTx(tx *gorm.DB, sourceID, targetID int64, dryRun bool) (*AlbumMe
 	}
 	if err := appendLibraryChangeTx(tx, LibraryEntityAlbum, sourceID, LibraryOpUpsert); err != nil {
 		return nil, fmt.Errorf("写入源专辑变更日志失败: %w", err)
+	}
+
+	// 批量将源专辑下已有 album_alias 迁移至目标专辑，避免旧别名继续指向已归零的源专辑。
+	if err := tx.Model(&AlbumAlias{}).
+		Where("album_id = ?", sourceID).
+		Updates(
+			map[string]any{
+				"album_id":        targetID,
+				"canonical_title": target.Name,
+			},
+		).Error; err != nil && !strings.Contains(strings.ToLower(err.Error()), "no such table") {
+		return nil, fmt.Errorf("迁移源专辑 album_alias 失败: %w", err)
+	}
+
+	// 若被合并源专辑与目标专辑标题归一化键不同，自动沉淀 confirmed 专辑别名，防止未来再次产生重复专辑。
+	if srcKey, dstKey := common.NormalizeAlbumAliasTitleKey(source.Name), common.NormalizeAlbumAliasTitleKey(target.Name); srcKey != "" && srcKey != dstKey {
+		ownerArtist := target.Artist
+		if ownerArtist == "" {
+			ownerArtist = source.Artist
+		}
+		if ownerArtist != "" {
+			if err := UpsertAlbumAliasTx(
+				tx,
+				&AlbumAlias{
+					AlbumID:        targetID,
+					AliasTitle:     source.Name,
+					CanonicalTitle: target.Name,
+					Source:         AlbumAliasSourceMerge,
+					Status:         AlbumAliasStatusConfirmed,
+				},
+				ownerArtist,
+			); err != nil && !strings.Contains(strings.ToLower(err.Error()), "no such table") {
+				return nil, fmt.Errorf("沉淀专辑别名失败: %w", err)
+			}
+		}
 	}
 	return report, nil
 }

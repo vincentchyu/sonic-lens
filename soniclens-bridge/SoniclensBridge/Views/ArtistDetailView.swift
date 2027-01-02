@@ -1,4 +1,6 @@
 import SwiftUI
+import Nuke
+import NukeUI
 
 private struct OpenArtistActionKey: EnvironmentKey {
     static let defaultValue: ((String) -> Void)? = nil
@@ -22,12 +24,35 @@ extension EnvironmentValues {
     }
 }
 
+/// 统一校验艺术家是否已建档或存在于曲库中，供正在播放与快捷键定位共用。
+@MainActor
+enum ArtistDetailResolver {
+    static func fetchExistingDetail(
+        artistName: String,
+        server: ServerConfig
+    ) async -> ArtistPublicDetail? {
+        let trimmed = artistName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        do {
+            let client = APIClient(baseURL: server.baseURL)
+            let detail: ArtistPublicDetail = try await client.getJSON(
+                path: APIPath.artistProfileDetail,
+                queryItems: [URLQueryItem(name: "name", value: trimmed)]
+            )
+            return detail.existsInLibraryOrProfile ? detail : nil
+        } catch {
+            return nil
+        }
+    }
+}
+
 /// 跨端统一的艺术家详情跳转触发器：
 /// - macOS 等注入 `openArtistAction` 的容器通过回调推入 `NavigationCoordinator`；
 /// - 其他上下文直接通过 `NavigationLink` 打开 `ArtistDetailView`。
 struct ArtistNavigationTrigger<Label: View>: View {
     let artistName: String
     var onOpenArtist: ((String) -> Void)? = nil
+    var updatesCursorOnHover: Bool = true
     @ViewBuilder let label: () -> Label
 
     @Environment(\.openArtistAction) private var openArtistAction
@@ -38,7 +63,7 @@ struct ArtistNavigationTrigger<Label: View>: View {
 
     var body: some View {
         if let action = onOpenArtist ?? openArtistAction {
-            Button {
+            let button = Button {
                 guard !trimmedName.isEmpty else { return }
                 action(trimmedName)
             } label: {
@@ -47,14 +72,21 @@ struct ArtistNavigationTrigger<Label: View>: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier(UIAccessibilityID.artistDetailLink)
             .accessibilityLabel("查看艺术家 \(trimmedName)")
+
             #if os(macOS)
-            .onHover { hovering in
-                if hovering {
-                    NSCursor.pointingHand.push()
-                } else {
-                    NSCursor.pop()
+            if updatesCursorOnHover {
+                button.onHover { hovering in
+                    if hovering {
+                        NSCursor.pointingHand.push()
+                    } else {
+                        NSCursor.pop()
+                    }
                 }
+            } else {
+                button
             }
+            #else
+            button
             #endif
         } else {
             NavigationLink(destination: ArtistDetailView(artistName: trimmedName)) {
@@ -78,6 +110,8 @@ struct ArtistDetailView: View {
     @State private var detail: ArtistPublicDetail?
     @State private var isLoading = false
     @State private var errorMessage: String?
+    @State private var isBioExpanded = false
+    @State private var areMembersExpanded = false
 
     init(artistName: String, preloadedDetail: ArtistPublicDetail? = nil) {
         self.artistName = artistName
@@ -92,7 +126,7 @@ struct ArtistDetailView: View {
     }
 
     var body: some View {
-        ScrollView {
+        ViewportScrollView { _ in
             VStack(alignment: .leading, spacing: 28) {
                 heroSection
 
@@ -101,6 +135,9 @@ struct ArtistDetailView: View {
                 } else if let errorMessage, detail == nil {
                     errorSection(message: errorMessage)
                 } else if let detail {
+                    if detail.trimmedBio != nil || (detail.bioMeta != nil && detail.bioMeta?.isEmpty == false) {
+                        bioSection(detail: detail)
+                    }
                     if !detail.albums.isEmpty {
                         albumsSection(detail.albums)
                     }
@@ -179,16 +216,27 @@ struct ArtistDetailView: View {
             if let raw = detail?.avatarURL?.trimmingCharacters(in: .whitespacesAndNewlines),
                !raw.isEmpty,
                let url = resolveMediaURL(raw) {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
+                let request = ImageRequest(
+                    url: url,
+                    processors: [
+                        ImageProcessors.Resize(
+                            size: CGSize(width: size, height: size),
+                            unit: .points,
+                            contentMode: .aspectFill,
+                            crop: true
+                        )
+                    ]
+                )
+                LazyImage(request: request) { state in
+                    if let image = state.image {
                         image
                             .resizable()
                             .scaledToFill()
-                    default:
+                    } else {
                         avatarPlaceholder
                     }
                 }
+                .onDisappear(.cancel)
             } else {
                 avatarPlaceholder
             }
@@ -206,6 +254,159 @@ struct ArtistDetailView: View {
                 .font(.system(size: 38, weight: .semibold))
                 .foregroundStyle(SonicTheme.primary)
         }
+    }
+
+    private func bioSection(detail: ArtistPublicDetail) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 8) {
+                Text("艺术家简介")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(SonicTheme.textSecondary)
+
+                Spacer(minLength: 0)
+
+                if let sourceLabel = detail.bioSourceDisplayName {
+                    if let rawURL = detail.bioSourceURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       let url = URL(string: rawURL),
+                       !rawURL.isEmpty {
+                        Link(destination: url) {
+                            HStack(spacing: 3) {
+                                Text(sourceLabel)
+                                Image(systemName: "arrow.up.right")
+                                    .font(.system(size: 9, weight: .semibold))
+                            }
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(SonicTheme.primary)
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Text(sourceLabel)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(SonicTheme.textSecondary)
+                    }
+                }
+            }
+
+            if let bio = detail.trimmedBio {
+                Text(bio)
+                    .font(.system(size: 14))
+                    .lineSpacing(5)
+                    .foregroundStyle(SonicTheme.textPrimary.opacity(0.9))
+                    .lineLimit(isBioExpanded ? nil : 4)
+                    .textSelection(.enabled)
+
+                if bio.count > 120 {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            isBioExpanded.toggle()
+                        }
+                    } label: {
+                        Text(isBioExpanded ? "收起" : "展开全文")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(SonicTheme.primary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if let meta = detail.bioMeta, !meta.isEmpty {
+                infoboxFactsView(meta)
+            }
+        }
+        .padding(.bottom, 18)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(SonicTheme.glassBorder)
+                .frame(height: 1)
+        }
+    }
+
+    private func infoboxFactsView(_ meta: ArtistInfobox) -> some View {
+        let rows: [(String, String)] = [
+            ("活跃年代", meta.yearsActive),
+            ("出道地点", meta.origin),
+            ("国籍", meta.nationality),
+            ("音乐类型", meta.genres?.joined(separator: " · ")),
+            ("演奏乐器", meta.instruments?.joined(separator: "、")),
+            ("唱片公司", meta.labels?.joined(separator: "、")),
+        ].compactMap { label, val in
+            guard let trimmed = val?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+                return nil
+            }
+            return (label, trimmed)
+        }
+        let currentMembers = meta.currentMembers ?? []
+        let pastMembers = meta.pastMembers ?? []
+        let hasMembers = !currentMembers.isEmpty || !pastMembers.isEmpty
+
+        return VStack(alignment: .leading, spacing: 10) {
+            if !rows.isEmpty {
+                LazyVGrid(
+                    columns: [
+                        GridItem(.flexible(minimum: 180), alignment: .topLeading),
+                        GridItem(.flexible(minimum: 180), alignment: .topLeading),
+                    ],
+                    alignment: .leading,
+                    spacing: 8
+                ) {
+                    ForEach(rows, id: \.0) { label, value in
+                        HStack(alignment: .top, spacing: 8) {
+                            Text(label)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(SonicTheme.textSecondary)
+                                .frame(width: 52, alignment: .leading)
+                            Text(value)
+                                .font(.system(size: 12))
+                                .foregroundStyle(SonicTheme.textPrimary.opacity(0.9))
+                                .lineLimit(2)
+                        }
+                    }
+                }
+                .padding(.top, 4)
+            }
+
+            if hasMembers {
+                VStack(alignment: .leading, spacing: 6) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            areMembersExpanded.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("成员信息")
+                                .font(.system(size: 12, weight: .medium))
+                            Text("（现任 \(currentMembers.count)\(pastMembers.isEmpty ? "" : " · 曾任 \(pastMembers.count)")）")
+                                .font(.system(size: 11))
+                                .foregroundStyle(SonicTheme.textSecondary)
+                            Image(systemName: areMembersExpanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .foregroundStyle(SonicTheme.primary)
+                    }
+                    .buttonStyle(.plain)
+
+                    if areMembersExpanded {
+                        VStack(alignment: .leading, spacing: 6) {
+                            if !currentMembers.isEmpty {
+                                Text("现任：\(currentMembers.joined(separator: "、"))")
+                                    .font(.system(size: 12))
+                                    .lineSpacing(3)
+                                    .foregroundStyle(SonicTheme.textPrimary.opacity(0.88))
+                            }
+                            if !pastMembers.isEmpty {
+                                Text("已离开：\(pastMembers.joined(separator: "、"))")
+                                    .font(.system(size: 12))
+                                    .lineSpacing(3)
+                                    .foregroundStyle(SonicTheme.textSecondary)
+                            }
+                        }
+                        .textSelection(.enabled)
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(.top, 4)
     }
 
     private func statsBar(_ stats: ArtistPublicStats) -> some View {
@@ -269,7 +470,9 @@ struct ArtistDetailView: View {
                                 .foregroundStyle(SonicTheme.textSecondary)
                                 .lineLimit(1)
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                     }
                 }
@@ -278,27 +481,41 @@ struct ArtistDetailView: View {
     }
 
     private func albumCover(_ rawURL: String?) -> some View {
-        Group {
-            if let raw = rawURL?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !raw.isEmpty,
-               let url = resolveMediaURL(raw) {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image
-                            .resizable()
-                            .scaledToFill()
-                    default:
-                        coverPlaceholder
+        // 先以透明正方形锁定网格列宽，再在 overlay 内等比铺满裁剪，防止非 1:1 封面撑破 LazyVGrid 导致相邻卡片重叠。
+        Color.clear
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                if let raw = rawURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !raw.isEmpty,
+                   let url = resolveMediaURL(raw) {
+                    let request = ImageRequest(
+                        url: url,
+                        processors: [
+                            ImageProcessors.Resize(
+                                size: CGSize(width: 200, height: 200),
+                                unit: .points,
+                                contentMode: .aspectFill,
+                                crop: true
+                            )
+                        ]
+                    )
+                    LazyImage(request: request) { state in
+                        if let image = state.image {
+                            image
+                                .resizable()
+                                .scaledToFill()
+                        } else {
+                            coverPlaceholder
+                        }
                     }
+                    .onDisappear(.cancel)
+                } else {
+                    coverPlaceholder
                 }
-            } else {
-                coverPlaceholder
             }
-        }
-        .aspectRatio(1, contentMode: .fit)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(SonicTheme.glassBorder, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .contentShape(RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(SonicTheme.glassBorder, lineWidth: 1))
     }
 
     private var coverPlaceholder: some View {

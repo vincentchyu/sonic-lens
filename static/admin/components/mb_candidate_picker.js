@@ -1,7 +1,7 @@
-import { api } from '../core/api.js';
-import { esc } from '../core/format.js';
-import { showToast } from './toast.js';
-import { withButtonBusy } from '../core/ui.js';
+import {api} from '../core/api.js';
+import {esc} from '../core/format.js';
+import {showToast} from './toast.js';
+import {withButtonBusy} from '../core/ui.js';
 
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
@@ -135,17 +135,19 @@ export function mountMBCandidatePicker(container, options = {}) {
         onDetail,
         onLegacySearch,
         extraHeaderActionsHTML = '',
+        persistedState = null,
+        onGroupChange = null,
     } = options;
 
     const boundSet = new Set(Array.isArray(boundMBIDs) ? boundMBIDs.filter(Boolean) : []);
-    const pickerState = {
-        groups: [],
-        activeGroupMBID: '',
-        activeGroupTitle: '',
-        groupReleases: null, // null 表示当前显示传入的 initialCandidates
-        onlyOfficial: true,
-        formatFilter: '',
-    };
+    const pickerState = persistedState && typeof persistedState === 'object' ? persistedState : {};
+    if (!Array.isArray(pickerState.groups)) pickerState.groups = [];
+    if (pickerState.activeGroupMBID === undefined) pickerState.activeGroupMBID = '';
+    if (pickerState.activeGroupTitle === undefined) pickerState.activeGroupTitle = '';
+    if (pickerState.groupReleases === undefined) pickerState.groupReleases = null; // null 表示当前显示传入的 initialCandidates
+    if (pickerState.groupFromCache === undefined) pickerState.groupFromCache = false;
+    if (pickerState.onlyOfficial === undefined) pickerState.onlyOfficial = true;
+    if (pickerState.formatFilter === undefined) pickerState.formatFilter = '';
 
     const getDisplayRows = () => {
         const source = pickerState.groupReleases !== null ? pickerState.groupReleases : initialCandidates;
@@ -187,14 +189,22 @@ export function mountMBCandidatePicker(container, options = {}) {
         return Array.from(set);
     };
 
-    const loadGroupReleases = async (rgMBID, rgTitle = '') => {
+    const loadGroupReleases = async (rgMBID, rgTitle = '', forceRefresh = false) => {
         pickerState.activeGroupMBID = rgMBID;
         pickerState.activeGroupTitle = rgTitle;
         const listHost = container.querySelector('#mbpTableHost');
-        if (listHost) listHost.innerHTML = '<div class="loading-state">正在展开 Release Group 全部发行版...</div>';
+        if (listHost) listHost.innerHTML = `<div class="loading-state">${forceRefresh ? '正在强制刷新 Release Group 发行版...' : '正在展开 Release Group 全部发行版...'}</div>`;
         try {
-            const res = await api.get(`/api/admin/musicbrainz/release-groups/${encodeURIComponent(rgMBID)}/releases`);
+            const url = `/api/admin/musicbrainz/release-groups/${encodeURIComponent(rgMBID)}/releases${forceRefresh ? '?force_refresh=1' : ''}`;
+            const res = await api.get(url);
             pickerState.groupReleases = Array.isArray(res?.items) ? res.items : [];
+            pickerState.groupFromCache = Boolean(res?.from_cache);
+            if (typeof onGroupChange === 'function') {
+                onGroupChange(rgMBID, rgTitle);
+            }
+            if (forceRefresh) {
+                showToast('已重新从 MusicBrainz 拉取作品组发行版并刷新缓存', 'ok');
+            }
             renderBody();
         } catch (err) {
             showToast(err.message || '展开 Release Group 失败', 'danger');
@@ -243,7 +253,11 @@ export function mountMBCandidatePicker(container, options = {}) {
                            </select>`
                         : `<strong>${esc(pickerState.activeGroupTitle || pickerState.groups[0]?.title || pickerState.activeGroupMBID)}</strong>`}
                     <a class="fk-link" href="https://musicbrainz.org/release-group/${encodeURIComponent(pickerState.activeGroupMBID)}" target="_blank" rel="noopener">↗ MB 作品组</a>
-                    ${pickerState.groupReleases !== null ? '<button class="btn btn-sm" id="mbpBackCacheBtn" style="margin-left:auto;">切回本地缓存</button>' : ''}
+                    ${pickerState.groupFromCache ? '<span class="chip ok">已读 Redis 缓存</span>' : ''}
+                    ${pickerState.groupReleases !== null ? `<div style="margin-left:auto;display:flex;gap:6px;align-items:center;">
+                        <button class="btn btn-sm" id="mbpRefreshGroupBtn">刷新作品组</button>
+                        <button class="btn btn-sm" id="mbpBackCacheBtn">切回本地缓存</button>
+                    </div>` : ''}
                 </div>` : ''}
 
                 ${sourceCount > 0 ? `
@@ -351,10 +365,19 @@ export function mountMBCandidatePicker(container, options = {}) {
             const sel = pickerState.groups.find((g) => g.mbid === e.target.value);
             if (sel) loadGroupReleases(sel.mbid, sel.title);
         });
+        container.querySelector('#mbpRefreshGroupBtn')?.addEventListener('click', () => {
+            if (pickerState.activeGroupMBID) {
+                loadGroupReleases(pickerState.activeGroupMBID, pickerState.activeGroupTitle, true);
+            }
+        });
         container.querySelector('#mbpBackCacheBtn')?.addEventListener('click', () => {
             pickerState.groupReleases = null;
+            pickerState.groupFromCache = false;
             pickerState.activeGroupMBID = '';
             pickerState.activeGroupTitle = '';
+            if (typeof onGroupChange === 'function') {
+                onGroupChange('', '');
+            }
             renderBody();
         });
         container.querySelector('#mbpOnlyOfficial')?.addEventListener('change', (e) => {

@@ -1,35 +1,35 @@
-import { api } from './core/api.js';
-import { parseHash, matchRoute, navigate } from './core/router.js';
-import { createWSClient } from './core/ws.js';
-import { esc, setMediaBaseURL } from './core/format.js';
-import { evaluateHealth } from './core/health.js';
-import { showToast } from './components/toast.js';
+import {api} from './core/api.js';
+import {matchRoute, navigate, parseHash} from './core/router.js';
+import {createWSClient} from './core/ws.js';
+import {esc, setMediaBaseURL} from './core/format.js';
+import {evaluateHealth} from './core/health.js';
+import {showToast} from './components/toast.js';
 
-import { renderOverview } from './pages/overview.js';
-import { renderHealth } from './pages/health.js';
-import { renderAlbums } from './pages/albums.js';
-import { renderAlbumDetail } from './pages/album_detail.js';
-import { renderTracks } from './pages/tracks.js';
-import { renderTrackDetail } from './pages/track_detail.js';
-import { renderTrackAlbums } from './pages/track_albums.js';
-import { renderGenres } from './pages/genres.js';
-import { renderArtists } from './pages/artists.js';
-import { renderArtistDetail } from './pages/artist_detail.js';
-import { bindArtistLookupDelegate } from './core/artist_nav.js';
-import { renderPlayRecords } from './pages/play_records.js';
-import { renderFavoriteEvents } from './pages/favorite_events.js';
-import { renderScrobbleOutbox } from './pages/scrobble_outbox.js';
-import { renderChangeLogs } from './pages/change_logs.js';
-import { renderPendingAlbums } from './pages/pending_albums.js';
-import { renderPendingAlbumDetail } from './pages/pending_album_detail.js';
-import { renderExternalMeta } from './pages/external_meta.js';
-import { renderLyrics } from './pages/lyrics.js';
-import { renderInsights } from './pages/insights.js';
-import { renderInsightFeedbacks } from './pages/insight_feedbacks.js';
-import { renderInsightJobs } from './pages/insight_jobs.js';
-import { renderInsightJobDetail } from './pages/insight_job_detail.js';
-import { renderLLMLogs } from './pages/llm_logs.js';
-import { renderGovernance } from './pages/governance.js';
+import {renderOverview} from './pages/overview.js';
+import {renderHealth} from './pages/health.js';
+import {renderAlbums} from './pages/albums.js';
+import {renderAlbumDetail} from './pages/album_detail.js';
+import {renderTracks} from './pages/tracks.js';
+import {renderTrackDetail} from './pages/track_detail.js';
+import {renderTrackAlbums} from './pages/track_albums.js';
+import {renderGenres} from './pages/genres.js';
+import {renderArtists} from './pages/artists.js';
+import {renderArtistDetail} from './pages/artist_detail.js';
+import {bindArtistLookupDelegate} from './core/artist_nav.js';
+import {renderPlayRecords} from './pages/play_records.js';
+import {renderFavoriteEvents} from './pages/favorite_events.js';
+import {renderScrobbleOutbox} from './pages/scrobble_outbox.js';
+import {renderChangeLogs} from './pages/change_logs.js';
+import {renderPendingAlbums} from './pages/pending_albums.js';
+import {renderPendingAlbumDetail} from './pages/pending_album_detail.js';
+import {renderExternalMeta} from './pages/external_meta.js';
+import {renderLyrics} from './pages/lyrics.js';
+import {renderInsights} from './pages/insights.js';
+import {renderInsightFeedbacks} from './pages/insight_feedbacks.js';
+import {renderInsightJobs} from './pages/insight_jobs.js';
+import {renderInsightJobDetail} from './pages/insight_job_detail.js';
+import {renderLLMLogs} from './pages/llm_logs.js';
+import {renderGovernance} from './pages/governance.js';
 
 const ROUTES = {
     '/overview': { title: '运维总览', render: renderOverview },
@@ -426,5 +426,7 @@ createWSClient((msg) => {
         updateNowPlayingStrip(msg);
     } else if (msg.type === 'insight_job_updated') {
         window.dispatchEvent(new CustomEvent('sl:insight-job-updated', { detail: msg }));
+    } else if (msg.type === 'recent_plays_updated') {
+        window.dispatchEvent(new CustomEvent('sl:recent-plays-updated', {detail: msg}));
     }
 });

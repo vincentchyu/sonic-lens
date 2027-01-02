@@ -25,6 +25,7 @@ final class TrackDetailViewModel: ObservableObject {
     @Published private(set) var activeInsightJob: InsightAnalysisJob?
     @Published var localLibraryTrack: Track?
     @Published private(set) var resolvedAlbumID: Int64?
+    @Published private(set) var resolvedAlbumTitle: String?
 
     private struct ActiveLyricsContext {
         let server: ServerConfig
@@ -78,7 +79,9 @@ final class TrackDetailViewModel: ObservableObject {
         album: String?,
         track: String,
         trackNumber: Int? = nil,
-        discNumber: Int? = nil
+        discNumber: Int? = nil,
+        trackID: Int64? = nil,
+        albumID: Int64? = nil
     ) async {
         lyricsLoadSequence &+= 1
         let requestToken = lyricsLoadSequence
@@ -102,15 +105,27 @@ final class TrackDetailViewModel: ObservableObject {
         errorMessage = nil
         lyricsLoadFailed = false
         insightsLoadFailed = false
-        resolvedAlbumID = nil
+        let initialAlbumID = (albumID ?? 0) > 0 ? albumID : nil
+        resolvedAlbumID = initialAlbumID
+        resolvedAlbumTitle = nil
         let client = APIClient(baseURL: server.baseURL)
-        let requestKey = [artist, album ?? "", track, String(trackNumber ?? 0), String(discNumber ?? 0)].joined(separator: "•")
+        let requestKeyParts: [String] = [
+            String(trackID ?? 0),
+            String(initialAlbumID ?? 0),
+            artist,
+            album ?? "",
+            track,
+            String(trackNumber ?? 0),
+            String(discNumber ?? 0)
+        ]
+        let requestKey = requestKeyParts.joined(separator: "•")
         artworkRequestKey = requestKey
 
         applyResolvedArtwork(nil)
         resolveArtworkInBackground(
             using: server,
             requestKey: requestKey,
+            albumID: initialAlbumID,
             artist: artist,
             album: album
         )
@@ -140,6 +155,7 @@ final class TrackDetailViewModel: ObservableObject {
             do {
                 let resp = try await fetchTrackInsights(
                     using: client,
+                    trackID: trackID,
                     artist: artist,
                     album: album,
                     track: track,
@@ -152,8 +168,9 @@ final class TrackDetailViewModel: ObservableObject {
             }
         }()
 
-        async let albumIDTask: Int64? = fetchTrackAlbumID(
+        async let identityTask: (albumID: Int64?, albumTitle: String?) = fetchTrackIdentity(
             using: client,
+            trackID: trackID,
             artist: artist,
             album: album,
             track: track,
@@ -163,13 +180,31 @@ final class TrackDetailViewModel: ObservableObject {
 
         let (fetchedLyrics, fetchedLines, lyricsFailed) = await lyricsTask
         let (fetchedInsightResponse, insightsFailed) = await insightsTask
-        let fetchedAlbumID = await albumIDTask
+        let fetchedIdentity = await identityTask
         guard !Task.isCancelled, requestToken == lyricsLoadSequence else { return }
 
-        if let fetchedAlbumID, fetchedAlbumID > 0 {
-            resolvedAlbumID = fetchedAlbumID
+        let nextAlbumID: Int64?
+        if let fetchedAlbumID = fetchedIdentity.albumID, fetchedAlbumID > 0 {
+            nextAlbumID = fetchedAlbumID
+        } else if let initialAlbumID, initialAlbumID > 0 {
+            nextAlbumID = initialAlbumID
         } else if let insightAlbumID = fetchedInsightResponse?.insights.first(where: { ($0.albumID ?? 0) > 0 })?.albumID {
-            resolvedAlbumID = insightAlbumID
+            nextAlbumID = insightAlbumID
+        } else {
+            nextAlbumID = nil
+        }
+        let trimmedIdentityAlbum = fetchedIdentity.albumTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        resolvedAlbumID = nextAlbumID
+        resolvedAlbumTitle = trimmedIdentityAlbum.isEmpty ? nil : trimmedIdentityAlbum
+
+        if initialAlbumID == nil, let nextAlbumID, nextAlbumID > 0 {
+            resolveArtworkInBackground(
+                using: server,
+                requestKey: requestKey,
+                albumID: nextAlbumID,
+                artist: artist,
+                album: resolvedAlbumTitle ?? album
+            )
         }
 
         insightsLoadFailed = insightsFailed
@@ -564,8 +599,9 @@ final class TrackDetailViewModel: ObservableObject {
                 let client = APIClient(baseURL: server.baseURL)
                 let response = try await fetchTrackInsights(
                     using: client,
+                    trackID: track.id > 0 ? track.id : nil,
                     artist: track.artist,
-                    album: track.album,
+                    album: resolvedAlbumTitle ?? track.album,
                     track: track.track,
                     trackNumber: track.trackNumber,
                     discNumber: track.discNumber
@@ -637,24 +673,27 @@ final class TrackDetailViewModel: ObservableObject {
     private func resolveArtworkInBackground(
         using server: ServerConfig,
         requestKey: String,
+        albumID: Int64?,
         artist: String,
         album: String?
     ) {
-        guard let album, !album.isEmpty else { return }
+        let validAlbumID = (albumID ?? 0) > 0 ? albumID : nil
+        let trimmedAlbum = album?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard validAlbumID != nil || !trimmedAlbum.isEmpty else { return }
 
         Task { [weak self] in
             guard let self else { return }
             let resolved = await artworkResolveService.resolveArtworkResource(
                 using: server,
-                albumID: nil,
+                albumID: validAlbumID,
                 albumArtist: artist,
                 artist: artist,
-                album: album,
+                album: trimmedAlbum,
                 artworkKey: nil
             )
             guard self.artworkRequestKey == requestKey else { return }
             self.applyResolvedArtwork(resolved)
-            self.logger.debug("解析曲目封面完成 艺人=\(artist, privacy: .public) 专辑=\(album, privacy: .public) 封面=\(self.describeArtworkURL(resolved?.remoteURL), privacy: .public)")
+            self.logger.debug("解析曲目封面完成 艺人=\(artist, privacy: .public) 专辑=\(trimmedAlbum, privacy: .public) 封面=\(self.describeArtworkURL(resolved?.remoteURL), privacy: .public)")
         }
     }
 
@@ -681,56 +720,69 @@ final class TrackDetailViewModel: ObservableObject {
 
     private func fetchTrackInsights(
         using client: APIClient,
+        trackID: Int64?,
         artist: String,
         album: String?,
         track: String,
         trackNumber: Int?,
         discNumber: Int?
     ) async throws -> TrackInsightResponse {
-        try await client.getJSON(
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "artist", value: artist),
+            URLQueryItem(name: "album", value: album ?? ""),
+            URLQueryItem(name: "track", value: track),
+            URLQueryItem(name: "trackNumber", value: trackNumber.map(String.init)),
+            URLQueryItem(name: "discNumber", value: discNumber.map(String.init))
+        ]
+        if let trackID, trackID > 0 {
+            items.insert(URLQueryItem(name: "track_id", value: String(trackID)), at: 0)
+        }
+        return try await client.getJSON(
             path: APIPath.trackInsight,
-            queryItems: [
-                URLQueryItem(name: "artist", value: artist),
-                URLQueryItem(name: "album", value: album ?? ""),
-                URLQueryItem(name: "track", value: track),
-                URLQueryItem(name: "trackNumber", value: trackNumber.map(String.init)),
-                URLQueryItem(name: "discNumber", value: discNumber.map(String.init))
-            ]
+            queryItems: items
         )
     }
 
-    private func fetchTrackAlbumID(
+    private func fetchTrackIdentity(
         using client: APIClient,
+        trackID: Int64?,
         artist: String,
         album: String?,
         track: String,
         trackNumber: Int?,
         discNumber: Int?
-    ) async -> Int64? {
+    ) async -> (albumID: Int64?, albumTitle: String?) {
+        let validTrackID = (trackID ?? 0) > 0 ? trackID : nil
         let trimmedAlbum = album?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !trimmedAlbum.isEmpty,
-              !track.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return nil
+        if validTrackID == nil {
+            guard !artist.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !trimmedAlbum.isEmpty,
+                  !track.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return (nil, nil)
+            }
+        }
+
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "artist", value: artist),
+            URLQueryItem(name: "album", value: trimmedAlbum),
+            URLQueryItem(name: "trackName", value: track),
+            URLQueryItem(name: "trackNumber", value: trackNumber.map(String.init)),
+            URLQueryItem(name: "discNumber", value: discNumber.map(String.init))
+        ]
+        if let validTrackID {
+            items.insert(URLQueryItem(name: "track_id", value: String(validTrackID)), at: 0)
         }
 
         do {
             let response: TrackIdentityDetailResponse = try await client.getJSON(
                 path: APIPath.track,
-                queryItems: [
-                    URLQueryItem(name: "artist", value: artist),
-                    URLQueryItem(name: "album", value: trimmedAlbum),
-                    URLQueryItem(name: "trackName", value: track),
-                    URLQueryItem(name: "trackNumber", value: trackNumber.map(String.init)),
-                    URLQueryItem(name: "discNumber", value: discNumber.map(String.init))
-                ]
+                queryItems: items
             )
-            if let albumID = response.albumID, albumID > 0 {
-                return albumID
-            }
-            return nil
+            let resolvedID = (response.albumID ?? 0) > 0 ? response.albumID : nil
+            let trimmedTitle = response.album?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return (resolvedID, trimmedTitle.isEmpty ? nil : trimmedTitle)
         } catch {
-            return nil
+            return (nil, nil)
         }
     }
 

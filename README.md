@@ -46,6 +46,12 @@ SonicLens 将分散在 Apple Music、Audirvana、Roon 等播放器中的听歌�
 
 ![SonicLens 专辑档案馆与下钻](https://raw.githubusercontent.com/vincentchyu/sonic-lens/main/static/img/promo/02_albums_flow.gif)
 
+### 艺术家画廊与档案
+
+浏览已建档艺人头像墙并关联 MusicBrainz 身份；下钻进入艺术家档案，聚合 Wikipedia 中文简介、多语别名、成员阵容、已收集唱片墙与热门曲目排行。
+
+![SonicLens 艺术家画廊与档案](https://raw.githubusercontent.com/vincentchyu/sonic-lens/main/static/img/promo/06_artists_flow.gif)
+
 ### 正在播放舞台
 
 `Cmd+J` 一键唤起沉浸式播放舞台，实时同步进度并高亮滚动歌词；切换顶部「音眸」胶囊即可边听边读。

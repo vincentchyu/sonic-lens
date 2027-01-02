@@ -28,8 +28,8 @@ type Album struct {
 	Status              string                  `gorm:"column:status;type:varchar(50)" json:"status"`
 	Packaging           string                  `gorm:"column:packaging;type:varchar(50)" json:"packaging"`
 	Barcode             string                  `gorm:"column:barcode;type:varchar(255)" json:"barcode"`
-	TotalDiscs          int                     `gorm:"column:total_discs;type:int;default:1" json:"total_discs"`              // 总碟数
-	DiscInfos           string                  `gorm:"column:disc_infos;type:varchar(255)" json:"disc_infos"`                 // 各碟信息(如 track counts)
+	TotalDiscs          int                     `gorm:"column:total_discs;type:int;default:1" json:"total_discs"`                                          // 总碟数
+	DiscInfos           string                  `gorm:"column:disc_infos;type:varchar(255)" json:"disc_infos"`                                             // 各碟信息(如 track counts)
 	SyncStatus          int                     `gorm:"column:sync_status;type:tinyint;not null;default:0;index:idx_album_sync_status" json:"sync_status"` // 0:默认, 1:初选搜索完成, 2:初选关联完成, 3:精选维护完成, 4:精选锁定完成
 	// ReleaseType 承载专辑发行类型枚举（ep / single / lp / album 等），
 	// 从 Apple Music " - EP" 等连字符后缀自动提取，也可由 MusicBrainz 同步写入。
@@ -46,6 +46,11 @@ type Album struct {
 	// 由 AdminListAlbums 按页批量反查 album_neodb 回填，表达专辑是否已绑定 NeoDB 及已标记已听时间。
 	NeoDBBound            bool       `gorm:"-" json:"neodb_bound"`
 	NeoDBListenedMarkedAt *time.Time `gorm:"-" json:"neodb_listened_marked_at,omitempty"`
+
+	// HasInsight / InsightCount 为列表展示用瞬态字段（gorm:"-" 不持久化），
+	// 由 AdminListAlbums 按页批量聚合 album_insight 回填。
+	HasInsight   bool `gorm:"-" json:"has_insight"`
+	InsightCount int  `gorm:"-" json:"insight_count"`
 }
 
 // AlbumCoverUpdate 用于更新专辑封面存储信息。
@@ -448,6 +453,30 @@ func GetAlbumWithTracks(ctx context.Context, albumID int64) (*AlbumDetail, error
 	}
 	// 加载曲目关联详情 (TrackAlbum 冗余数据)
 	trackAlbums, _ := GetTrackAlbumsByAlbum(ctx, albumID)
+	taByTrackID := make(map[int64]*TrackAlbum, len(trackAlbums))
+	for _, ta := range trackAlbums {
+		if ta != nil && ta.TrackID > 0 {
+			taByTrackID[ta.TrackID] = ta
+		}
+	}
+	canonicalAlbumName := strings.TrimSpace(album.Name)
+	for _, t := range tracks {
+		if t == nil {
+			continue
+		}
+		t.AlbumID = album.ID
+		if canonicalAlbumName != "" {
+			t.Album = canonicalAlbumName
+		}
+		if ta := taByTrackID[t.ID]; ta != nil {
+			if ta.DiscNumber > 0 {
+				t.DiscNumber = ta.DiscNumber
+			}
+			if ta.TrackNumber > 0 {
+				t.TrackNumber = ta.TrackNumber
+			}
+		}
+	}
 
 	return &AlbumDetail{
 		Album:       album,

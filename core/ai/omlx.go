@@ -383,8 +383,18 @@ func (p *OMLXProvider) analyzeTrackSingleStep(
 	return result, nil
 }
 
-// AnalyzeAlbum 调用 OMLX API（非流式专辑分析）。
+// AnalyzeAlbum 调用 OMLX API（非流式专辑分析，含统一退避重试与结果校验）。
 func (p *OMLXProvider) AnalyzeAlbum(
+	ctx context.Context, req AlbumAnalysisRequest,
+) (*AlbumAnalysisResult, error) {
+	return executeAlbumAnalysisWithRetry(
+		ctx, p.ProviderName, func(attemptCtx context.Context) (*AlbumAnalysisResult, error) {
+			return p.analyzeAlbumOnce(attemptCtx, req)
+		},
+	)
+}
+
+func (p *OMLXProvider) analyzeAlbumOnce(
 	ctx context.Context, req AlbumAnalysisRequest,
 ) (*AlbumAnalysisResult, error) {
 	startTime := time.Now()
@@ -420,7 +430,7 @@ func (p *OMLXProvider) AnalyzeAlbum(
 	}
 
 	chatRespBytes, _ := json.Marshal(chatResp)
-	p.SaveAlbumCallLog(ctx, req, requestJSON, string(chatRespBytes), nil, startTime, "sync")
+	chatRespJSON := string(chatRespBytes)
 
 	rawContent := chatResp.Choices[0].Message.Content
 	rawReasoning := chatResp.Choices[0].Message.ReasoningContent
@@ -434,10 +444,19 @@ func (p *OMLXProvider) AnalyzeAlbum(
 		p.SaveAlbumCallLog(ctx, req, requestJSON, rawContent, err, startTime, "sync")
 		return nil, err
 	}
+	if err := result.Validate(); err != nil {
+		log.Warn(
+			ctx, "校验 OMLX AI 专辑分析响应未通过", zap.Error(err), zap.String("raw", raw),
+			zap.String("reasoning", rawReasoning),
+		)
+		p.SaveAlbumCallLog(ctx, req, requestJSON, rawContent, err, startTime, "sync")
+		return nil, err
+	}
 
+	p.SaveAlbumCallLog(ctx, req, requestJSON, chatRespJSON, nil, startTime, "sync")
 	if rawReasoning != "" {
 		if result.Metadata == nil {
-			result.Metadata = make(map[string]interface{})
+			result.Metadata = make(map[string]any)
 		}
 		result.Metadata["reasoning_content"] = rawReasoning
 	}
@@ -445,8 +464,82 @@ func (p *OMLXProvider) AnalyzeAlbum(
 	return result, nil
 }
 
-// AnalyzeTrackStream 返回流式分析结果
-// Deprecated: 流式接口已废弃
+// DistillFeedback 调 OMLX API 将长文/多轮用户评价提纯为自包含修订指令。
+func (p *OMLXProvider) DistillFeedback(
+	ctx context.Context, req FeedbackDistillRequest,
+) (*FeedbackDistillResult, error) {
+	startTime := time.Now()
+	payload := omlxChatRequest{
+		Model: p.model,
+		Messages: []omlxChatMessage{
+			{Role: "system", Content: buildFeedbackDistillSystemPromptWithSchema(req)},
+			{Role: "user", Content: buildFeedbackDistillUserPrompt(req)},
+		},
+		Stream:      false,
+		MaxTokens:   2048,
+		Temperature: DefaultInsightTemperature,
+	}
+
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	requestJSON := string(body)
+
+	httpReq, err := http.NewRequestWithContext(
+		ctx, http.MethodPost, p.baseURL+"/v1/chat/completions", bytes.NewReader(body),
+	)
+	if err != nil {
+		p.SaveFeedbackDistillCallLog(ctx, req, requestJSON, "", err, startTime)
+		return nil, err
+	}
+	httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
+	httpReq.Header.Set("Content-Type", "application/json")
+
+	resp, err := p.httpClient.Do(httpReq)
+	if err != nil {
+		p.SaveFeedbackDistillCallLog(ctx, req, requestJSON, "", err, startTime)
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		err = errors.New("调用 OMLX 反馈提纯失败，状态码: " + resp.Status)
+		p.SaveFeedbackDistillCallLog(ctx, req, requestJSON, "", err, startTime)
+		return nil, err
+	}
+
+	var chatResp omlxChatResponse
+	if err := json.NewDecoder(resp.Body).Decode(&chatResp); err != nil {
+		p.SaveFeedbackDistillCallLog(ctx, req, requestJSON, "", err, startTime)
+		return nil, err
+	}
+	if len(chatResp.Choices) == 0 {
+		err = errors.New("OMLX 反馈提纯返回结果为空")
+		p.SaveFeedbackDistillCallLog(ctx, req, requestJSON, "", err, startTime)
+		return nil, err
+	}
+
+	chatRespBytes, _ := json.Marshal(chatResp)
+	chatRespJSON := string(chatRespBytes)
+	rawContent := chatResp.Choices[0].Message.Content
+
+	result, raw, err := ParseFeedbackDistillResult(rawContent)
+	if err != nil {
+		log.Warn(ctx, "解析 OMLX 反馈提纯响应失败", zap.Error(err), zap.String("raw", raw))
+		p.SaveFeedbackDistillCallLog(ctx, req, requestJSON, rawContent, err, startTime)
+		return nil, err
+	}
+	if err := result.Validate(); err != nil {
+		log.Warn(ctx, "校验 OMLX 反馈提纯响应未通过", zap.Error(err), zap.String("raw", raw))
+		p.SaveFeedbackDistillCallLog(ctx, req, requestJSON, rawContent, err, startTime)
+		return nil, err
+	}
+
+	p.SaveFeedbackDistillCallLog(ctx, req, requestJSON, chatRespJSON, nil, startTime)
+	return result, nil
+}
+
 // AnalyzeTrackStream 返回流式分析结果
 // Deprecated: 流式接口已废弃
 func (p *OMLXProvider) AnalyzeTrackStream(ctx context.Context, req TrackAnalysisRequest) (<-chan string, error) {

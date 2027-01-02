@@ -32,6 +32,9 @@ type AlbumInsight struct {
 	LastUsedAt time.Time `gorm:"column:last_used_at;type:timestamp;not null;default:CURRENT_TIMESTAMP" json:"last_used_at"`
 
 	IsDisabled bool `gorm:"column:is_disabled;type:tinyint(1);not null;default:0;index" json:"is_disabled"`
+
+	// TotalScore 为非持久化派生字段，由 feedback 聚合分值填充，供排序与展示使用。
+	TotalScore int `gorm:"-" json:"total_score"`
 }
 
 type AlbumInsightLookup struct {
@@ -137,6 +140,19 @@ func GetAlbumInsightByID(ctx context.Context, id int64) (*AlbumInsight, error) {
 		return nil, err
 	}
 	return &insight, nil
+}
+
+// GetAlbumInsightsByIDs 批量按主键获取专辑解析记录，供反馈提纯器构建被评原文切片。
+func GetAlbumInsightsByIDs(ctx context.Context, ids []int64) ([]*AlbumInsight, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var insights []*AlbumInsight
+	err := GetDB().WithContext(ctx).Where("id IN ?", ids).Find(&insights).Error
+	if err != nil {
+		return nil, err
+	}
+	return insights, nil
 }
 
 func UpdateAlbumInsight(ctx context.Context, insight *AlbumInsight) error {

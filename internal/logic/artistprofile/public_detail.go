@@ -2,6 +2,7 @@ package artistprofile
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/vincentchyu/sonic-lens/core/objectstorage"
+	"github.com/vincentchyu/sonic-lens/core/wikipedia"
 	"github.com/vincentchyu/sonic-lens/internal/model"
 )
 
@@ -56,15 +58,19 @@ type PublicDetailTrack struct {
 // PublicDetail 描述面向三端客户端（macOS / iPadOS / iOS）的轻量艺术家详情视图。
 // 仅保留关键展示数据，不暴露后台溯源 JSON、播放流水明细、对象存储内部 Key 等信息。
 type PublicDetail struct {
-	ArtistName string              `json:"artist_name"`
-	HasProfile bool                `json:"has_profile"`
-	ProfileID  int64               `json:"profile_id,omitempty"`
-	ArtistMBID string              `json:"artist_mbid,omitempty"`
-	AvatarURL  string              `json:"avatar_url,omitempty"`
-	Stats      PublicDetailStats   `json:"stats"`
-	Aliases    []string            `json:"aliases"`
-	Albums     []PublicDetailAlbum `json:"albums"`
-	TopTracks  []PublicDetailTrack `json:"top_tracks"`
+	ArtistName   string                   `json:"artist_name"`
+	HasProfile   bool                     `json:"has_profile"`
+	ProfileID    int64                    `json:"profile_id,omitempty"`
+	ArtistMBID   string                   `json:"artist_mbid,omitempty"`
+	AvatarURL    string                   `json:"avatar_url,omitempty"`
+	Bio          string                   `json:"bio,omitempty"`
+	BioSource    string                   `json:"bio_source,omitempty"`
+	BioSourceURL string                   `json:"bio_source_url,omitempty"`
+	BioMeta      *wikipedia.ArtistInfobox `json:"bio_meta,omitempty"`
+	Stats        PublicDetailStats        `json:"stats"`
+	Aliases      []string                 `json:"aliases"`
+	Albums       []PublicDetailAlbum      `json:"albums"`
+	TopTracks    []PublicDetailTrack      `json:"top_tracks"`
 }
 
 // GetPublicDetail 按艺术家名称或已确认别名查询客户端轻量详情。
@@ -103,6 +109,15 @@ func (s *service) GetPublicDetail(ctx context.Context, rawName string) (*PublicD
 			}
 		}
 		result.AvatarURL = objectstorage.BuildPublicURL(avatarURL)
+		result.Bio = strings.TrimSpace(profile.Bio)
+		result.BioSource = strings.TrimSpace(profile.BioSource)
+		result.BioSourceURL = strings.TrimSpace(profile.BioSourceURL)
+		if rawMeta := strings.TrimSpace(profile.BioMeta); rawMeta != "" {
+			var box wikipedia.ArtistInfobox
+			if err := json.Unmarshal([]byte(rawMeta), &box); err == nil && !box.IsEmpty() {
+				result.BioMeta = &box
+			}
+		}
 		result.Stats = PublicDetailStats{
 			AlbumCount:         detail.Stats.AlbumCount,
 			TrackCount:         detail.Stats.TrackCount,
@@ -121,39 +136,43 @@ func (s *service) GetPublicDetail(ctx context.Context, rawName string) (*PublicD
 			if album == nil {
 				continue
 			}
-			result.Albums = append(result.Albums, PublicDetailAlbum{
-				ID:                  album.ID,
-				Name:                album.Name,
-				NameSubtitle:        album.NameSubtitle,
-				Artist:              album.Artist,
-				ReleaseDate:         album.ReleaseDate,
-				OriginalReleaseDate: album.OriginalReleaseDate,
-				Genre:               album.Genre,
-				ReleaseType:         album.ReleaseType,
-				PlayCount:           album.PlayCount,
-				CoverArtURL:         objectstorage.BuildPublicURL(album.CoverArtURL),
-			})
+			result.Albums = append(
+				result.Albums, PublicDetailAlbum{
+					ID:                  album.ID,
+					Name:                album.Name,
+					NameSubtitle:        album.NameSubtitle,
+					Artist:              album.Artist,
+					ReleaseDate:         album.ReleaseDate,
+					OriginalReleaseDate: album.OriginalReleaseDate,
+					Genre:               album.Genre,
+					ReleaseType:         album.ReleaseType,
+					PlayCount:           album.PlayCount,
+					CoverArtURL:         objectstorage.BuildPublicURL(album.CoverArtURL),
+				},
+			)
 		}
 		limit := min(len(detail.Tracks), publicDetailTopTracksLimit)
 		for _, track := range detail.Tracks[:limit] {
 			if track == nil {
 				continue
 			}
-			result.TopTracks = append(result.TopTracks, PublicDetailTrack{
-				ID:                track.ID,
-				Artist:            track.Artist,
-				Album:             track.Album,
-				AlbumSubtitle:     track.AlbumSubtitle,
-				Track:             track.Track,
-				Duration:          track.Duration,
-				PlayCount:         track.PlayCount,
-				TrackNumber:       track.TrackNumber,
-				DiscNumber:        track.DiscNumber,
-				Genre:             track.Genre,
-				IsAppleMusicFav:   track.IsAppleMusicFav,
-				IsLastFmFav:       track.IsLastFmFav,
-				IsListenBrainzFav: track.IsListenBrainzFav,
-			})
+			result.TopTracks = append(
+				result.TopTracks, PublicDetailTrack{
+					ID:                track.ID,
+					Artist:            track.Artist,
+					Album:             track.Album,
+					AlbumSubtitle:     track.AlbumSubtitle,
+					Track:             track.Track,
+					Duration:          track.Duration,
+					PlayCount:         track.PlayCount,
+					TrackNumber:       track.TrackNumber,
+					DiscNumber:        track.DiscNumber,
+					Genre:             track.Genre,
+					IsAppleMusicFav:   track.IsAppleMusicFav,
+					IsLastFmFav:       track.IsLastFmFav,
+					IsListenBrainzFav: track.IsListenBrainzFav,
+				},
+			)
 		}
 		return result, nil
 	}
@@ -169,18 +188,20 @@ func (s *service) GetPublicDetail(ctx context.Context, rawName string) (*PublicD
 		if album == nil {
 			continue
 		}
-		result.Albums = append(result.Albums, PublicDetailAlbum{
-			ID:                  album.ID,
-			Name:                album.Name,
-			NameSubtitle:        album.NameSubtitle,
-			Artist:              album.Artist,
-			ReleaseDate:         album.ReleaseDate,
-			OriginalReleaseDate: album.OriginalReleaseDate,
-			Genre:               album.Genre,
-			ReleaseType:         album.ReleaseType,
-			PlayCount:           album.PlayCount,
-			CoverArtURL:         objectstorage.BuildPublicURL(album.CoverArtURL),
-		})
+		result.Albums = append(
+			result.Albums, PublicDetailAlbum{
+				ID:                  album.ID,
+				Name:                album.Name,
+				NameSubtitle:        album.NameSubtitle,
+				Artist:              album.Artist,
+				ReleaseDate:         album.ReleaseDate,
+				OriginalReleaseDate: album.OriginalReleaseDate,
+				Genre:               album.Genre,
+				ReleaseType:         album.ReleaseType,
+				PlayCount:           album.PlayCount,
+				CoverArtURL:         objectstorage.BuildPublicURL(album.CoverArtURL),
+			},
+		)
 	}
 	for _, track := range tracks {
 		if track == nil {
@@ -191,21 +212,23 @@ func (s *service) GetPublicDetail(ctx context.Context, rawName string) (*PublicD
 			result.Stats.FavoriteTrackCount++
 		}
 		if len(result.TopTracks) < publicDetailTopTracksLimit {
-			result.TopTracks = append(result.TopTracks, PublicDetailTrack{
-				ID:                track.ID,
-				Artist:            track.Artist,
-				Album:             track.Album,
-				AlbumSubtitle:     track.AlbumSubtitle,
-				Track:             track.Track,
-				Duration:          track.Duration,
-				PlayCount:         track.PlayCount,
-				TrackNumber:       track.TrackNumber,
-				DiscNumber:        track.DiscNumber,
-				Genre:             track.Genre,
-				IsAppleMusicFav:   track.IsAppleMusicFav,
-				IsLastFmFav:       track.IsLastFmFav,
-				IsListenBrainzFav: track.IsListenBrainzFav,
-			})
+			result.TopTracks = append(
+				result.TopTracks, PublicDetailTrack{
+					ID:                track.ID,
+					Artist:            track.Artist,
+					Album:             track.Album,
+					AlbumSubtitle:     track.AlbumSubtitle,
+					Track:             track.Track,
+					Duration:          track.Duration,
+					PlayCount:         track.PlayCount,
+					TrackNumber:       track.TrackNumber,
+					DiscNumber:        track.DiscNumber,
+					Genre:             track.Genre,
+					IsAppleMusicFav:   track.IsAppleMusicFav,
+					IsLastFmFav:       track.IsLastFmFav,
+					IsListenBrainzFav: track.IsListenBrainzFav,
+				},
+			)
 		}
 	}
 	return result, nil

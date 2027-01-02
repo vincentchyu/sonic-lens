@@ -11,6 +11,21 @@ final class ArtistDetailSnapshotTests: XCTestCase {
             profileID: 8,
             artistMBID: "mb-wanqing",
             avatarURL: nil,
+            bio: "万能青年旅店（Omnipotent Youth Society）是一支组建于河北石家庄的摇滚乐队，早期成员多为当地乐手，风格融合另类摇滚、独立摇滚与前卫摇滚，以富有文学性的歌词与标志性的小号编排著称。",
+            bioSource: "wikipedia_zh",
+            bioSourceURL: "https://zh.wikipedia.org/wiki/%E4%B8%87%E8%83%BD%E9%9D%92%E5%B9%B4%E6%97%85%E5%BA%97",
+            bioMeta: ArtistInfobox(
+                type: "乐队",
+                aliases: ["The Nico", "万青（非官方）"],
+                nationality: "中华人民共和国",
+                origin: "中华人民共和国河北省石家庄市",
+                genres: ["另类摇滚", "独立摇滚", "民谣摇滚", "前卫摇滚"],
+                instruments: ["爵士鼓", "小号", "贝斯", "吉他", "萨克斯"],
+                yearsActive: "1996年至今",
+                labels: ["郊眠寺"],
+                currentMembers: ["董亚千（主唱/吉他/曼陀铃）", "姬赓（贝斯）", "史立（小号/长笛/次中音号）"],
+                pastMembers: ["冯江（鼓）", "杨旭（萨克斯/单簧管）"]
+            ),
             stats: ArtistPublicStats(albumCount: 3, trackCount: 24, playCount: 312, favoriteTrackCount: 7),
             aliases: ["Omnipotent Youth Society", "萬能青年旅店"],
             albums: [
@@ -44,5 +59,34 @@ final class ArtistDetailSnapshotTests: XCTestCase {
             )
             XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
         }
+    }
+
+    func testExistsInLibraryOrProfile() {
+        let missing = ArtistPublicDetail(
+            artistName: "不存在的艺术家",
+            hasProfile: false,
+            profileID: nil,
+            artistMBID: nil,
+            avatarURL: nil,
+            stats: ArtistPublicStats(albumCount: 0, trackCount: 0, playCount: 0, favoriteTrackCount: 0),
+            aliases: [],
+            albums: [],
+            topTracks: []
+        )
+        XCTAssertFalse(missing.existsInLibraryOrProfile)
+
+        let unprofiledWithTrack = ArtistPublicDetail(
+            artistName: "未建档但有曲目",
+            hasProfile: false,
+            profileID: nil,
+            artistMBID: nil,
+            avatarURL: nil,
+            stats: ArtistPublicStats(albumCount: 0, trackCount: 1, playCount: 3, favoriteTrackCount: 0),
+            aliases: [],
+            albums: [],
+            topTracks: []
+        )
+        XCTAssertTrue(unprofiledWithTrack.existsInLibraryOrProfile)
+        XCTAssertTrue(sampleDetail().existsInLibraryOrProfile)
     }
 }

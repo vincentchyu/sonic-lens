@@ -549,7 +549,7 @@ func refreshTopAlbumStats(tx *gorm.DB, topN int) error {
 		if err := tx.Table("track_play_records AS tpr").
 			Where("play_time >= ?", startTime).
 			Select(
-				"tpr.album_id, MIN(tpr.album) as album, MIN(COALESCE(a.name_subtitle, tpr.album_subtitle, '')) as album_subtitle, MIN(tpr.artist) as artist, COUNT(*) as play_count",
+				"tpr.album_id, COALESCE(NULLIF(MAX(a.name), ''), MIN(tpr.album)) as album, MIN(COALESCE(a.name_subtitle, tpr.album_subtitle, '')) as album_subtitle, COALESCE(NULLIF(MAX(a.artist), ''), MIN(tpr.artist)) as artist, COUNT(*) as play_count",
 			).
 			Joins("LEFT JOIN album AS a ON a.id = tpr.album_id").
 			Group("tpr.album_id").

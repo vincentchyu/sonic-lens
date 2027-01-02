@@ -103,6 +103,46 @@ struct ArtistPublicTrack: Codable, Identifiable, Equatable, Hashable, Sendable {
     }
 }
 
+/// 从 Wikipedia 右侧信息框提取的结构化艺术家档案。
+struct ArtistInfobox: Codable, Equatable, Sendable {
+    let type: String?
+    let aliases: [String]?
+    let nationality: String?
+    let origin: String?
+    let genres: [String]?
+    let instruments: [String]?
+    let yearsActive: String?
+    let labels: [String]?
+    let currentMembers: [String]?
+    let pastMembers: [String]?
+
+    enum CodingKeys: String, CodingKey {
+        case type
+        case aliases
+        case nationality
+        case origin
+        case genres
+        case instruments
+        case yearsActive = "years_active"
+        case labels
+        case currentMembers = "current_members"
+        case pastMembers = "past_members"
+    }
+
+    var isEmpty: Bool {
+        (type?.isEmpty ?? true)
+            && (aliases?.isEmpty ?? true)
+            && (nationality?.isEmpty ?? true)
+            && (origin?.isEmpty ?? true)
+            && (genres?.isEmpty ?? true)
+            && (instruments?.isEmpty ?? true)
+            && (yearsActive?.isEmpty ?? true)
+            && (labels?.isEmpty ?? true)
+            && (currentMembers?.isEmpty ?? true)
+            && (pastMembers?.isEmpty ?? true)
+    }
+}
+
 /// 面向三端客户端（macOS / iPadOS / iOS）的轻量艺术家详情视图模型。
 struct ArtistPublicDetail: Codable, Equatable, Sendable {
     let artistName: String
@@ -110,10 +150,44 @@ struct ArtistPublicDetail: Codable, Equatable, Sendable {
     let profileID: Int64?
     let artistMBID: String?
     let avatarURL: String?
+    let bio: String?
+    let bioSource: String?
+    let bioSourceURL: String?
+    let bioMeta: ArtistInfobox?
     let stats: ArtistPublicStats
     let aliases: [String]
     let albums: [ArtistPublicAlbum]
     let topTracks: [ArtistPublicTrack]
+
+    init(
+        artistName: String,
+        hasProfile: Bool,
+        profileID: Int64?,
+        artistMBID: String?,
+        avatarURL: String?,
+        bio: String? = nil,
+        bioSource: String? = nil,
+        bioSourceURL: String? = nil,
+        bioMeta: ArtistInfobox? = nil,
+        stats: ArtistPublicStats,
+        aliases: [String],
+        albums: [ArtistPublicAlbum],
+        topTracks: [ArtistPublicTrack]
+    ) {
+        self.artistName = artistName
+        self.hasProfile = hasProfile
+        self.profileID = profileID
+        self.artistMBID = artistMBID
+        self.avatarURL = avatarURL
+        self.bio = bio
+        self.bioSource = bioSource
+        self.bioSourceURL = bioSourceURL
+        self.bioMeta = bioMeta
+        self.stats = stats
+        self.aliases = aliases
+        self.albums = albums
+        self.topTracks = topTracks
+    }
 
     enum CodingKeys: String, CodingKey {
         case artistName = "artist_name"
@@ -121,14 +195,45 @@ struct ArtistPublicDetail: Codable, Equatable, Sendable {
         case profileID = "profile_id"
         case artistMBID = "artist_mbid"
         case avatarURL = "avatar_url"
+        case bio
+        case bioSource = "bio_source"
+        case bioSourceURL = "bio_source_url"
+        case bioMeta = "bio_meta"
         case stats
         case aliases
         case albums
         case topTracks = "top_tracks"
     }
+
+    var trimmedBio: String? {
+        guard let raw = bio?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        return raw
+    }
+
+    var bioSourceDisplayName: String? {
+        switch bioSource?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "wikipedia_zh": return "Wikipedia 中文"
+        case "wikipedia_en": return "Wikipedia 英文"
+        case "theaudiodb": return "TheAudioDB"
+        case "manual": return "手动编辑"
+        case let other? where !other.isEmpty: return other
+        default: return nil
+        }
+    }
+
+    /// 判断当前艺术家是否已建档或至少在曲库中存在关联专辑/曲目。
+    var existsInLibraryOrProfile: Bool {
+        hasProfile
+            || stats.albumCount > 0
+            || stats.trackCount > 0
+            || !albums.isEmpty
+            || !topTracks.isEmpty
+    }
 }
 
-/// 艺术家画廊列表项，直接映射 `GET /api/artist-profiles`（仅已确认建档的 `artist_profile`）。
+/// 艺术家画廊列表项，直接映射客户端专用快照接口 `GET /api/artists`（仅已确认建档的 `artist_profile`）。
 struct ArtistProfileListItem: Codable, Identifiable, Equatable, Hashable, Sendable {
     let id: Int64
     let artistName: String
@@ -155,7 +260,17 @@ struct ArtistProfileListItem: Codable, Identifiable, Equatable, Hashable, Sendab
     }
 }
 
-struct ArtistProfilesResponse: Codable, Sendable {
-    let items: [ArtistProfileListItem]
+/// 客户端专用轻量艺术家目录快照响应（`GET /api/artists`）。
+struct ArtistCatalogResponse: Codable, Sendable {
+    let version: String
     let total: Int64
+    let avatarCount: Int64
+    let items: [ArtistProfileListItem]
+
+    enum CodingKeys: String, CodingKey {
+        case version
+        case total
+        case avatarCount = "avatar_count"
+        case items
+    }
 }

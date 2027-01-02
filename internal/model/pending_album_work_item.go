@@ -84,6 +84,7 @@ type PendingAlbumContextTrack struct {
 	Track            string   `json:"track"`
 	DiscNumber       int8     `json:"disc_number"`
 	TrackNumber      int8     `json:"track_number"`
+	Duration         int64    `json:"duration"`
 	PlayRecordCount  int      `json:"play_record_count"`
 	FavoriteCount    int      `json:"favorite_count"`
 	Sources          []string `json:"sources"`
@@ -280,6 +281,7 @@ func GetPendingAlbumGroupsPageWithOptions(
 	groupMap := make(map[string]*PendingAlbumGroup)
 	playRecordIDSets := make(map[string]map[int64]struct{})
 	favoriteEventIDSets := make(map[string]map[int64]struct{})
+	favoriteIntentSets := make(map[string]map[string]struct{})
 	trackNameMaps := make(map[string]map[string]string)
 	sourceSets := make(map[string]map[string]struct{})
 
@@ -304,6 +306,7 @@ func GetPendingAlbumGroupsPageWithOptions(
 		groupMap[key] = group
 		playRecordIDSets[key] = make(map[int64]struct{})
 		favoriteEventIDSets[key] = make(map[int64]struct{})
+		favoriteIntentSets[key] = make(map[string]struct{})
 		trackNameMaps[key] = make(map[string]string)
 		sourceSets[key] = make(map[string]struct{})
 		return group
@@ -343,12 +346,22 @@ func GetPendingAlbumGroupsPageWithOptions(
 		}
 	}
 
+	resolvePendingGroupAlbum := func(effectiveAlbumArtist, rawAlbum string) string {
+		if res, ok := common.ResolveAlbumAlias(
+			effectiveAlbumArtist, rawAlbum,
+		); ok && strings.TrimSpace(res.CanonicalTitle) != "" {
+			return strings.TrimSpace(res.CanonicalTitle)
+		}
+		return rawAlbum
+	}
+
 	for _, record := range playRecords {
 		effectiveAlbumArtist := resolveEffectiveAlbumArtist(
 			record.Artist, record.AlbumArtist, record.Album, record.AlbumSubtitle,
 		)
-		key := normalizePendingAlbumIdentity(record.Artist, effectiveAlbumArtist, record.Album, record.AlbumSubtitle)
-		group := getGroup(key, record.Artist, effectiveAlbumArtist, record.Album, record.AlbumSubtitle)
+		groupAlbum := resolvePendingGroupAlbum(effectiveAlbumArtist, record.Album)
+		key := normalizePendingAlbumIdentity(record.Artist, effectiveAlbumArtist, groupAlbum, record.AlbumSubtitle)
+		group := getGroup(key, record.Artist, effectiveAlbumArtist, groupAlbum, record.AlbumSubtitle)
 		if _, exists := playRecordIDSets[key][record.ID]; !exists {
 			playRecordIDSets[key][record.ID] = struct{}{}
 			group.PlayRecordCount++
@@ -373,12 +386,30 @@ func GetPendingAlbumGroupsPageWithOptions(
 		effectiveAlbumArtist := resolveEffectiveAlbumArtist(
 			event.Artist, event.AlbumArtist, event.Album, event.AlbumSubtitle,
 		)
-		key := normalizePendingAlbumIdentity(event.Artist, effectiveAlbumArtist, event.Album, event.AlbumSubtitle)
-		group := getGroup(key, event.Artist, effectiveAlbumArtist, event.Album, event.AlbumSubtitle)
+		groupAlbum := resolvePendingGroupAlbum(effectiveAlbumArtist, event.Album)
+		key := normalizePendingAlbumIdentity(event.Artist, effectiveAlbumArtist, groupAlbum, event.AlbumSubtitle)
+		group := getGroup(key, event.Artist, effectiveAlbumArtist, groupAlbum, event.AlbumSubtitle)
 		if _, exists := favoriteEventIDSets[key][event.ID]; !exists {
 			favoriteEventIDSets[key][event.ID] = struct{}{}
-			group.FavoriteEventCount++
+			// 保留全部事件 ID 供归因回填收口，展示计数按归一化收藏意图去重避免历史重复行虚高。
 			group.FavoriteEventIDs = append(group.FavoriteEventIDs, event.ID)
+			trackNumber, discNumber := normalizeTrackFavoriteEventPosition(event.TrackNumber, event.DiscNumber)
+			cleanAlbum, _ := normalizeAlbumTitleForStorage(event.Album)
+			intentKey := fmt.Sprintf(
+				"%s\x00%t\x00%s\x00%s\x00%s\x00%s\x00%d\x00%d",
+				event.Source,
+				event.ProviderFavorite,
+				normalizeTrackStorageText(event.Artist),
+				cleanAlbum,
+				normalizeTrackStorageText(event.AlbumSubtitle),
+				normalizeTrackStorageText(event.Track),
+				trackNumber,
+				discNumber,
+			)
+			if _, dup := favoriteIntentSets[key][intentKey]; !dup {
+				favoriteIntentSets[key][intentKey] = struct{}{}
+				group.FavoriteEventCount++
+			}
 		}
 		if !event.CreatedAt.IsZero() && (group.LatestActivityTime.IsZero() || event.CreatedAt.After(group.LatestActivityTime)) {
 			group.LatestActivityTime = event.CreatedAt
@@ -438,19 +469,27 @@ func GetPendingAlbumGroupsPageWithOptions(
 					comparePendingAlbumTimeDesc(a.LatestActivityTime, b.LatestActivityTime),
 					comparePendingAlbumTimeDesc(a.LatestPlayTime, b.LatestPlayTime),
 					cmp.Compare(len(b.PlayRecordIDs), len(a.PlayRecordIDs)),
-					cmp.Compare(len(b.FavoriteEventIDs), len(a.FavoriteEventIDs)),
+					cmp.Compare(b.FavoriteEventCount, a.FavoriteEventCount),
 					cmp.Compare(a.IdentityKey, b.IdentityKey),
 				)
 			case common.PendingAlbumGroupSortPlayCount:
 				return cmp.Or(
 					cmp.Compare(len(b.PlayRecordIDs), len(a.PlayRecordIDs)),
-					cmp.Compare(len(b.FavoriteEventIDs), len(a.FavoriteEventIDs)),
+					cmp.Compare(b.FavoriteEventCount, a.FavoriteEventCount),
+					comparePendingAlbumTimeDesc(a.LatestActivityTime, b.LatestActivityTime),
+					cmp.Compare(a.IdentityKey, b.IdentityKey),
+				)
+			case common.PendingAlbumGroupSortTrackCount:
+				return cmp.Or(
+					cmp.Compare(len(b.TrackNames), len(a.TrackNames)),
+					cmp.Compare(len(b.PlayRecordIDs), len(a.PlayRecordIDs)),
+					cmp.Compare(b.FavoriteEventCount, a.FavoriteEventCount),
 					comparePendingAlbumTimeDesc(a.LatestActivityTime, b.LatestActivityTime),
 					cmp.Compare(a.IdentityKey, b.IdentityKey),
 				)
 			default:
 				return cmp.Or(
-					cmp.Compare(len(b.FavoriteEventIDs), len(a.FavoriteEventIDs)),
+					cmp.Compare(b.FavoriteEventCount, a.FavoriteEventCount),
 					cmp.Compare(len(b.PlayRecordIDs), len(a.PlayRecordIDs)),
 					comparePendingAlbumTimeDesc(a.LatestPlayTime, b.LatestPlayTime),
 					comparePendingAlbumTimeDesc(a.LatestActivityTime, b.LatestActivityTime),
@@ -765,6 +804,9 @@ func GetPendingAlbumWorkItemDetail(ctx context.Context, workItemID int64) (*Pend
 		}
 		if entry.TrackNumber <= 0 && record.TrackNumber > 0 {
 			entry.TrackNumber = record.TrackNumber
+		}
+		if entry.Duration <= 0 && record.Duration > 0 {
+			entry.Duration = record.Duration
 		}
 		entry.PlayRecordIDs = append(entry.PlayRecordIDs, record.ID)
 		if record.Source != "" && !slices.Contains(entry.Sources, record.Source) {

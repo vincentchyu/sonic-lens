@@ -246,8 +246,18 @@ func (p *OllamaProvider) AnalyzeTrack(
 	return result, nil
 }
 
-// AnalyzeAlbum 调用本地 Ollama 接口，对专辑聚合上下文进行深度解析。
+// AnalyzeAlbum 调用本地 Ollama 接口，对专辑聚合上下文进行深度解析（含统一退避重试与结果校验）。
 func (p *OllamaProvider) AnalyzeAlbum(
+	ctx context.Context, req AlbumAnalysisRequest,
+) (*AlbumAnalysisResult, error) {
+	return executeAlbumAnalysisWithRetry(
+		ctx, p.ProviderName, func(attemptCtx context.Context) (*AlbumAnalysisResult, error) {
+			return p.analyzeAlbumOnce(attemptCtx, req)
+		},
+	)
+}
+
+func (p *OllamaProvider) analyzeAlbumOnce(
 	ctx context.Context, req AlbumAnalysisRequest,
 ) (*AlbumAnalysisResult, error) {
 	startTime := time.Now()
@@ -300,9 +310,69 @@ func (p *OllamaProvider) AnalyzeAlbum(
 		p.SaveAlbumCallLog(ctx, req, requestJSON, fullResponse.String(), err, startTime, "sync")
 		return nil, err
 	}
+	if err := result.Validate(); err != nil {
+		log.Warn(ctx, "校验ollama专辑分析响应未通过", zap.Error(err), zap.String("raw", raw))
+		p.SaveAlbumCallLog(ctx, req, requestJSON, fullResponse.String(), err, startTime, "sync")
+		return nil, err
+	}
 
 	p.SaveAlbumCallLog(ctx, req, requestJSON, fullResponse.String(), nil, startTime, "sync")
 	result.LLMProvider = "ollama:" + p.model
+	return result, nil
+}
+
+// DistillFeedback 调本地 Ollama 接口将长文/多轮用户评价提纯为自包含修订指令。
+func (p *OllamaProvider) DistillFeedback(
+	ctx context.Context, req FeedbackDistillRequest,
+) (*FeedbackDistillResult, error) {
+	startTime := time.Now()
+	ollamaReq := &api.GenerateRequest{
+		Model:  p.model,
+		System: buildFeedbackDistillSystemPromptWithSchema(req),
+		Format: json.RawMessage("json"),
+		Stream: new(bool),
+		Options: map[string]any{
+			"temperature": float32(DefaultInsightTemperature),
+		},
+		Think:  &api.ThinkValue{Value: "low"},
+		Prompt: buildFeedbackDistillUserPrompt(req),
+	}
+	reqJSONBytes, _ := json.Marshal(ollamaReq)
+	requestJSON := string(reqJSONBytes)
+
+	var fullResponse strings.Builder
+	var fullContent strings.Builder
+
+	err := p.client.Generate(
+		ctx, ollamaReq, func(resp api.GenerateResponse) error {
+			cb, _ := json.Marshal(resp)
+			fullResponse.WriteString(string(cb))
+			fullResponse.WriteString("\n")
+			if resp.Response != "" {
+				fullContent.WriteString(resp.Response)
+			}
+			return nil
+		},
+	)
+	if err != nil {
+		p.SaveFeedbackDistillCallLog(ctx, req, requestJSON, fullResponse.String(), err, startTime)
+		log.Warn(ctx, "调用 Ollama 反馈提纯失败", zap.Error(err))
+		return nil, err
+	}
+
+	result, raw, err := ParseFeedbackDistillResult(fullContent.String())
+	if err != nil {
+		log.Warn(ctx, "解析 Ollama 反馈提纯响应失败", zap.Error(err), zap.String("raw", raw))
+		p.SaveFeedbackDistillCallLog(ctx, req, requestJSON, fullResponse.String(), err, startTime)
+		return nil, err
+	}
+	if err := result.Validate(); err != nil {
+		log.Warn(ctx, "校验 Ollama 反馈提纯响应未通过", zap.Error(err), zap.String("raw", raw))
+		p.SaveFeedbackDistillCallLog(ctx, req, requestJSON, fullResponse.String(), err, startTime)
+		return nil, err
+	}
+
+	p.SaveFeedbackDistillCallLog(ctx, req, requestJSON, fullResponse.String(), nil, startTime)
 	return result, nil
 }
 

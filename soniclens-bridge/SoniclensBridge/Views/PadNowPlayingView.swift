@@ -20,18 +20,22 @@ struct PadNowPlayingView: View {
     @State private var animate = false
     @State private var favoriteNoticeDismissTask: Task<Void, Never>?
     @State private var displayNowPlaying: NowPlaying
+    @State private var resolvedArtistName: String?
 
     let nowPlaying: NowPlaying
     let onClose: () -> Void
+    var onOpenArtist: ((String) -> Void)? = nil
     var onOpenAlbum: ((Int64) -> Void)? = nil
 
     init(
         nowPlaying: NowPlaying,
         onClose: @escaping () -> Void,
+        onOpenArtist: ((String) -> Void)? = nil,
         onOpenAlbum: ((Int64) -> Void)? = nil
     ) {
         self.nowPlaying = nowPlaying
         self.onClose = onClose
+        self.onOpenArtist = onOpenArtist
         self.onOpenAlbum = onOpenAlbum
         _displayNowPlaying = State(initialValue: nowPlaying)
     }
@@ -70,6 +74,11 @@ struct PadNowPlayingView: View {
                                 insightTeaser: viewModel.insights.primaryInsight?.teaserText,
                                 favoriteStatusTagText: favoriteStatusTagText,
                                 favoriteStatusTagTone: favoriteStatusTagTone,
+                                artistEnabled: resolvedArtistName != nil,
+                                onOpenArtist: { _ in
+                                    guard let targetName = resolvedArtistName else { return }
+                                    onOpenArtist?(targetName)
+                                },
                                 onOpenAlbum: onOpenAlbum
                             )
                             .frame(maxWidth: 420)
@@ -98,6 +107,11 @@ struct PadNowPlayingView: View {
                                     insightTeaser: viewModel.insights.primaryInsight?.teaserText,
                                     favoriteStatusTagText: favoriteStatusTagText,
                                     favoriteStatusTagTone: favoriteStatusTagTone,
+                                    artistEnabled: resolvedArtistName != nil,
+                                    onOpenArtist: { _ in
+                                        guard let targetName = resolvedArtistName else { return }
+                                        onOpenArtist?(targetName)
+                                    },
                                     onOpenAlbum: onOpenAlbum
                                 )
                                 PadNowPlayingContentColumn(
@@ -154,6 +168,9 @@ struct PadNowPlayingView: View {
             }
             await refreshNowPlaying(forcePaletteRefresh: true)
         }
+        .task(id: artistLookupKey) {
+            await resolveArtistAvailability()
+        }
         .onChange(of: trackIdentity) { _, _ in
             Task { await refreshNowPlaying(forcePaletteRefresh: true) }
         }
@@ -180,6 +197,23 @@ struct PadNowPlayingView: View {
 
     private var trackIdentity: String {
         "\(displayNowPlaying.artist)::\(displayNowPlaying.album ?? "")::\(displayNowPlaying.track)"
+    }
+
+    private var artistLookupKey: String {
+        "\(store.currentServer?.id.uuidString ?? "none")::\(displayNowPlaying.artist)"
+    }
+
+    @MainActor
+    private func resolveArtistAvailability() async {
+        resolvedArtistName = nil
+        guard let server = store.currentServer else { return }
+        let targetArtist = displayNowPlaying.artist
+        let detail = await ArtistDetailResolver.fetchExistingDetail(
+            artistName: targetArtist,
+            server: server
+        )
+        guard !Task.isCancelled else { return }
+        resolvedArtistName = detail?.artistName
     }
 
     private var favoriteStatus: NowPlayingFavoriteStatus {
@@ -423,6 +457,8 @@ private struct PadNowPlayingArtworkColumn: View {
     let insightTeaser: String?
     let favoriteStatusTagText: String?
     let favoriteStatusTagTone: NowPlayingArtworkStatusTagTone?
+    var artistEnabled: Bool = false
+    var onOpenArtist: ((String) -> Void)? = nil
     var onOpenAlbum: ((Int64) -> Void)? = nil
 
     var body: some View {
@@ -451,6 +487,8 @@ private struct PadNowPlayingArtworkColumn: View {
                     artistColor: .white.opacity(0.78),
                     albumLinkColor: SonicTheme.primary,
                     lineLimit: 2,
+                    artistEnabled: artistEnabled,
+                    onOpenArtist: onOpenArtist,
                     onOpenAlbum: onOpenAlbum
                 )
 

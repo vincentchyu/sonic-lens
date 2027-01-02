@@ -93,7 +93,7 @@ func matchMBTrackByTitle(
 	ta *model.TrackAlbum,
 	trackObj *model.Track,
 	mbTrackMapByName map[string][]mbTrackInfo,
-	processedRecordingIDs map[string]bool,
+	processedPositions map[string]bool,
 ) (mbTrackInfo, bool, bool, string) {
 	type titleMatchResult struct {
 		track   mbTrackInfo
@@ -133,7 +133,7 @@ func matchMBTrackByTitle(
 		} else {
 			current.track = infos[0]
 			for _, info := range infos {
-				if !processedRecordingIDs[string(info.Recording.ID)] {
+				if !processedPositions[buildMBTrackPositionKey(info.DiscNumber, int8(info.Position))] {
 					current.track = info
 					break
 				}
@@ -174,13 +174,13 @@ func findMBTrackForHeardTrack(
 	trackObj *model.Track,
 	mbTrackMapByPos map[string]mbTrackInfo,
 	mbTrackMapByName map[string][]mbTrackInfo,
-	processedRecordingIDs map[string]bool,
+	processedPositions map[string]bool,
 ) (mbTrackInfo, bool, string) {
 	titleMatch, titleFound, titleCertain, titleSource := matchMBTrackByTitle(
 		ta,
 		trackObj,
 		mbTrackMapByName,
-		processedRecordingIDs,
+		processedPositions,
 	)
 	trackPosKey := buildMBTrackPositionKey(trackObj.DiscNumber, trackObj.TrackNumber)
 
@@ -563,7 +563,7 @@ func deepingMaintenance(ctx context.Context, albumID int64) error {
 				return err
 			}
 
-			processedRecordingIDs := make(map[string]bool)
+			processedPositions := make(map[string]bool)
 
 			// C. 处理本地已听过的歌曲关联
 			completedCount := 0
@@ -578,12 +578,13 @@ func deepingMaintenance(ctx context.Context, albumID int64) error {
 						trackObj,
 						mbTrackMapByPos,
 						mbTrackMapByName,
-						processedRecordingIDs,
+						processedPositions,
 					)
 
 					if found {
 						recordingID := string(mbTrack.Recording.ID)
-						processedRecordingIDs[recordingID] = true
+						posKey := buildMBTrackPositionKey(mbTrack.DiscNumber, int8(mbTrack.Position))
+						processedPositions[posKey] = true
 
 						log.Info(
 							ctx, "Aligning heard track", zap.String("track", trackObj.Track),
@@ -621,11 +622,14 @@ func deepingMaintenance(ctx context.Context, albumID int64) error {
 			unheardLinkedCount := 0
 			for _, mbTrack := range mbTracks {
 				recordingID := string(mbTrack.Recording.ID)
-				if processedRecordingIDs[recordingID] {
+				posKey := buildMBTrackPositionKey(mbTrack.DiscNumber, int8(mbTrack.Position))
+				if processedPositions[posKey] {
 					continue
 				}
 
-				existingTA, err := model.GetTrackAlbumByAlbumAndRecordingIDTx(tx, albumID, recordingID)
+				existingTA, err := model.FindTrackAlbumByPositionTx(
+					tx, albumID, int8(mbTrack.Position), mbTrack.DiscNumber,
+				)
 				if err == nil {
 					if existingTA.ID > 0 && existingTA.TrackID > 0 {
 						if err := model.UpdateTrackMusicBrainzPositionTx(
@@ -646,24 +650,10 @@ func deepingMaintenance(ctx context.Context, albumID int64) error {
 						); err != nil {
 							return err
 						}
-						processedRecordingIDs[recordingID] = true
+						processedPositions[posKey] = true
 						completedCount++
 						continue
 					} else if existingTA.ID > 0 && existingTA.TrackID == 0 { // 历史遗留解决数据=0的情况
-						/*if err := model.UpsertTrackAlbumTx(
-							tx, &model.TrackAlbum{
-								ID:                     existingTA.ID,
-								TrackID:                trackObj.ID,
-								AlbumID:                albumID,
-								TrackNumber:            int8(mbTrack.Position),
-								DiscNumber:             mbTrack.DiscNumber,
-								Track:                  mbTrack.Title,
-								MusicBrainzRecordingID: recordingID,
-							},
-							false,
-						); err != nil {
-							return err
-						}*/
 						log.Warn(ctx, "ta 出现 track 0数据", zap.Any("ta", existingTA))
 					}
 				} else if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -714,7 +704,7 @@ func deepingMaintenance(ctx context.Context, albumID int64) error {
 					return err
 				}
 
-				processedRecordingIDs[recordingID] = true
+				processedPositions[posKey] = true
 				unheardLinkedCount++
 			}
 

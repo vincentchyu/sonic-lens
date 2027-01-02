@@ -18,6 +18,11 @@ enum APIError: LocalizedError, Equatable {
     }
 }
 
+enum ConditionalJSONResult<T: Decodable> {
+    case modified(value: T, etag: String?)
+    case notModified(etag: String?)
+}
+
 final class APIClient {
     private let baseURL: URL
     private let session: URLSession
@@ -71,6 +76,61 @@ final class APIClient {
             return try await decodeJSON(T.self, from: data)
         } catch {
             logger.error("GET decode failed type=\(String(describing: T.self), privacy: .public) error=\(error.localizedDescription, privacy: .public) body=\(self.responsePreview(from: data), privacy: .public)")
+            throw error
+        }
+    }
+
+    func getConditionalJSON<T: Decodable>(
+        path: String,
+        queryItems: [URLQueryItem] = [],
+        ifNoneMatch: String? = nil,
+        timeout: TimeInterval? = nil
+    ) async throws -> ConditionalJSONResult<T> {
+        guard let url = buildURL(path: path, queryItems: queryItems) else {
+            throw URLError(.badURL)
+        }
+
+        logger.log("GET conditional \(url.absoluteString, privacy: .public) ifNoneMatch=\(ifNoneMatch ?? "", privacy: .public)")
+        var request = makeRequest(url: url, method: "GET")
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        if let ifNoneMatch = ifNoneMatch?.trimmingCharacters(in: .whitespacesAndNewlines), !ifNoneMatch.isEmpty {
+            request.setValue(ifNoneMatch, forHTTPHeaderField: "If-None-Match")
+        }
+        if let timeout {
+            request.timeoutInterval = timeout
+        }
+
+        let activeSession = sessionForRequest(timeout: timeout)
+        defer {
+            if timeout != nil {
+                activeSession.finishTasksAndInvalidate()
+            }
+        }
+        let (data, response) = try await activeSession.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            logger.error("GET conditional failed url=\(url.absoluteString, privacy: .public) response=\(String(describing: response), privacy: .public)")
+            throw URLError(.badServerResponse)
+        }
+
+        let responseETag = http.value(forHTTPHeaderField: "ETag")
+        if http.statusCode == 304 {
+            logger.log("GET conditional 304 url=\(url.absoluteString, privacy: .public) etag=\(responseETag ?? ifNoneMatch ?? "", privacy: .public)")
+            return .notModified(etag: responseETag ?? ifNoneMatch)
+        }
+
+        guard (200...299).contains(http.statusCode) else {
+            logger.error("GET conditional failed url=\(url.absoluteString, privacy: .public) status=\(http.statusCode, privacy: .public) body=\(self.responsePreview(from: data), privacy: .public)")
+            throw APIError.httpError(
+                statusCode: http.statusCode,
+                message: Self.extractServerErrorMessage(from: data)
+            )
+        }
+
+        do {
+            let decoded = try await decodeJSON(T.self, from: data)
+            return .modified(value: decoded, etag: responseETag)
+        } catch {
+            logger.error("GET conditional decode failed type=\(String(describing: T.self), privacy: .public) error=\(error.localizedDescription, privacy: .public) body=\(self.responsePreview(from: data), privacy: .public)")
             throw error
         }
     }

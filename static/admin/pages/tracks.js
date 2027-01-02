@@ -27,7 +27,8 @@ export async function renderTracks(root, ctx) {
         orphan: ctx.params.orphan === '1' || ctx.params.orphan === 'true',
         missing_genre: ctx.params.missing_genre === '1',
         favorite: ctx.params.favorite === '1',
-        sort_by: 'play_count',
+        group_by_album: ctx.params.group_by === 'album',
+        sort_by: ctx.params.group_by === 'album' ? 'track_count' : 'play_count',
         sort_order: 'desc',
         limit: 50,
         offset: 0,
@@ -56,6 +57,7 @@ export async function renderTracks(root, ctx) {
             <label class="checkbox-inline"><input type="checkbox" id="tkOrphan" ${state.orphan ? 'checked' : ''} /> 孤儿曲目</label>
             <label class="checkbox-inline"><input type="checkbox" id="tkMissingGenre" ${state.missing_genre ? 'checked' : ''} /> 缺流派</label>
             <label class="checkbox-inline"><input type="checkbox" id="tkFav" ${state.favorite ? 'checked' : ''} /> 已收藏</label>
+            <label class="checkbox-inline"><input type="checkbox" id="tkGroupByAlbum" ${state.group_by_album ? 'checked' : ''} /> 按专辑聚合</label>
             <button class="btn btn-primary" id="tkSearchBtn">查询</button>
             <button class="btn" id="tkResetBtn">重置</button>
         </div>
@@ -66,10 +68,25 @@ export async function renderTracks(root, ctx) {
         root.querySelector('#tkKeyword').value = state.keyword;
         root.querySelector('#tkGenre').value = state.genre;
         root.querySelector('#tkSource').value = state.source;
-        root.querySelector('#tkSort').value = state.sort_by;
+        const sortSel = root.querySelector('#tkSort');
+        if (state.group_by_album) {
+            sortSel.innerHTML = `
+                <option value="track_count" ${state.sort_by === 'track_count' ? 'selected' : ''}>按曲目数</option>
+                <option value="play_count" ${state.sort_by === 'play_count' ? 'selected' : ''}>按总播放</option>
+                <option value="updated_at" ${state.sort_by === 'updated_at' ? 'selected' : ''}>按最近更新</option>
+            `;
+        } else {
+            sortSel.innerHTML = `
+                <option value="play_count" ${state.sort_by === 'play_count' ? 'selected' : ''}>按播放数</option>
+                <option value="updated_at" ${state.sort_by === 'updated_at' ? 'selected' : ''}>按更新时间</option>
+                <option value="created_at" ${state.sort_by === 'created_at' ? 'selected' : ''}>按创建时间</option>
+            `;
+        }
+        sortSel.value = state.sort_by;
         root.querySelector('#tkOrphan').checked = state.orphan;
         root.querySelector('#tkMissingGenre').checked = state.missing_genre;
         root.querySelector('#tkFav').checked = state.favorite;
+        root.querySelector('#tkGroupByAlbum').checked = state.group_by_album;
     };
 
     const trackFields = [
@@ -92,7 +109,7 @@ export async function renderTracks(root, ctx) {
     ];
 
     const load = async () => {
-        const res = await api.get('/api/admin/tracks', {
+        const query = {
             keyword: state.keyword,
             source: state.source,
             genre: state.genre,
@@ -103,7 +120,80 @@ export async function renderTracks(root, ctx) {
             sort_order: state.sort_order,
             limit: state.limit,
             offset: state.offset,
-        });
+        };
+        if (state.group_by_album) {
+            const res = await api.get('/api/admin/tracks/grouped-by-album', query);
+            const groupRows = (res.items || []).map((r, idx) => ({
+                ...r,
+                _group_key: `${idx}:${r.album_artist || ''}:${r.album || ''}:${r.album_subtitle || ''}`,
+            }));
+            renderDataTable({
+                container: root.querySelector('#tkTableHost'),
+                rows: groupRows,
+                rowKey: '_group_key',
+                total: res.total || 0,
+                limit: state.limit,
+                offset: state.offset,
+                sortBy: state.sort_by,
+                sortOrder: state.sort_order,
+                onPageChange: (n) => {
+                    state.offset = n;
+                    load();
+                },
+                onSortChange: (col, ord) => {
+                    state.sort_by = col;
+                    state.sort_order = ord;
+                    state.offset = 0;
+                    load();
+                },
+                onRowAction: (act, row) => {
+                    if (act === 'drill' && row) {
+                        state.group_by_album = false;
+                        state.keyword = row.album || '';
+                        state.sort_by = 'play_count';
+                        state.sort_order = 'desc';
+                        state.offset = 0;
+                        syncControlsFromState();
+                        load();
+                    }
+                },
+                columns: [
+                    {
+                        key: 'album',
+                        label: '专辑 / 副标题',
+                        sortable: true,
+                        cls: 'cell-main',
+                        render: (r) => `<span title="${esc(r.album)}">${esc(r.album || '(空专辑)')}</span>${r.album_subtitle ? ` <span class="chip">${esc(r.album_subtitle)}</span>` : ''}`
+                    },
+                    {
+                        key: 'album_artist',
+                        label: '艺人',
+                        cls: 'cell-sub',
+                        render: (r) => r.album_artist ? artistLinkHTML(r.album_artist, 0, {cls: 'form-hint'}) : '-'
+                    },
+                    {key: 'track_count', label: '曲目数', sortable: true, cls: 'cell-num', width: '80px'},
+                    {key: 'play_count', label: '总播放', sortable: true, cls: 'cell-num', width: '80px'},
+                    {key: 'fav_count', label: '已收藏', cls: 'cell-num', width: '80px'},
+                    {
+                        key: 'updated_at',
+                        label: '最近更新',
+                        sortable: true,
+                        cls: 'cell-time',
+                        width: '132px',
+                        render: (r) => fmtTime(r.latest_updated_at)
+                    },
+                    {
+                        key: 'actions',
+                        label: '操作',
+                        cls: 'cell-nowrap',
+                        width: '156px',
+                        render: (r) => `<div class="cell-actions"><button class="btn btn-sm btn-primary" data-row-action="drill">查看曲目</button><a class="btn btn-sm" href="#/pending-albums?keyword=${encodeURIComponent(r.album || '')}">待归因</a></div>`
+                    },
+                ],
+            });
+            return;
+        }
+        const res = await api.get('/api/admin/tracks', query);
         renderDataTable({
             container: root.querySelector('#tkTableHost'),
             rows: res.items || [],
@@ -159,18 +249,30 @@ export async function renderTracks(root, ctx) {
         state.keyword = root.querySelector('#tkKeyword').value.trim();
         state.genre = root.querySelector('#tkGenre').value.trim();
         state.source = root.querySelector('#tkSource').value.trim();
-        state.sort_by = root.querySelector('#tkSort').value;
         state.orphan = root.querySelector('#tkOrphan').checked;
         state.missing_genre = root.querySelector('#tkMissingGenre').checked;
         state.favorite = root.querySelector('#tkFav').checked;
+        const nextGroupBy = root.querySelector('#tkGroupByAlbum').checked;
+        if (nextGroupBy !== state.group_by_album) {
+            state.group_by_album = nextGroupBy;
+            state.sort_by = nextGroupBy ? 'track_count' : 'play_count';
+            state.sort_order = 'desc';
+            syncControlsFromState();
+        } else {
+            state.sort_by = root.querySelector('#tkSort').value;
+        }
         state.offset = 0;
         load();
     };
     root.querySelector('#tkSearchBtn').onclick = runSearch;
+    root.querySelector('#tkGroupByAlbum').onchange = runSearch;
     root.querySelector('#tkSort').onchange = () => { state.sort_by = root.querySelector('#tkSort').value; state.sort_order = 'desc'; state.offset = 0; load(); };
     root.querySelector('#tkResetBtn').onclick = () => {
         state.keyword = ''; state.genre = ''; state.source = '';
         state.orphan = false; state.missing_genre = false; state.favorite = false;
+        state.group_by_album = false;
+        state.sort_by = 'play_count';
+        state.sort_order = 'desc';
         state.offset = 0; syncControlsFromState(); load();
     };
     root.querySelector('#tkMergeBtn').onclick = () => openMergeModal({ title: '安全合并曲目', endpoint: '/api/admin/tracks/merge', label: 'Track ID', entityType: 'track', onMerged: load });

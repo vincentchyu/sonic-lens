@@ -168,3 +168,117 @@ func (b *BaseProvider) SaveAlbumCallLog(
 		},
 	)
 }
+
+// SaveFeedbackDistillCallLog 将长文反馈提纯的出站请求与响应异步保存到调用流水表，便于在后台回溯提纯效果。
+func (b *BaseProvider) SaveFeedbackDistillCallLog(
+	ctx context.Context,
+	req FeedbackDistillRequest,
+	requestJSON string,
+	respJSON string,
+	callErr error,
+	startTime time.Time,
+) {
+	telemetry.GoSafeDetached(
+		ctx, "ai.save_feedback_distill_call_log", func(asyncCtx context.Context) {
+			targetMetadata := map[string]any{
+				"artist":             req.Artist,
+				"album":              req.Album,
+				"track":              req.Track,
+				"item_count":         len(req.Items),
+				"requested_provider": req.RequestedProvider,
+				"requested_model":    req.RequestedModel,
+				"effective_provider": b.ProviderName,
+				"effective_model":    b.ModelName,
+			}
+
+			status := "success"
+			errMsg := ""
+			if callErr != nil {
+				status = "error"
+				errMsg = callErr.Error()
+			}
+
+			targetMetadataBytes, _ := json.Marshal(targetMetadata)
+			durationMs := time.Since(startTime).Milliseconds()
+			jobID, _ := asyncCtx.Value(common.ContextKeyJobID).(string)
+
+			callLog := &model.LLMCallLog{
+				JobID:              jobID,
+				Provider:           b.ProviderName,
+				Model:              b.ModelName,
+				RequestJSON:        requestJSON,
+				ResponseJSON:       respJSON,
+				Status:             status,
+				ErrorMsg:           errMsg,
+				DurationMs:         durationMs,
+				AnalysisTargetType: req.TargetType,
+				TargetKey:          req.TargetKey,
+				TargetMetadata:     string(targetMetadataBytes),
+				TrackInfo:          req.TargetTitle,
+				CallType:           "feedback_distill",
+				CreatedAt:          time.Now(),
+			}
+
+			if err := model.CreateLLMCallLog(asyncCtx, callLog); err != nil {
+				log.Error(asyncCtx, "保存反馈提纯调用流水日志失败", zap.Error(err))
+			}
+		},
+	)
+}
+
+// SaveFactCheckCallLog 异步记录事实核查调用流水（call_type = fact_check）。
+func (b *BaseProvider) SaveFactCheckCallLog(
+	ctx context.Context,
+	req FactCheckRequest,
+	requestJSON string,
+	respJSON string,
+	callErr error,
+	startTime time.Time,
+) {
+	telemetry.GoSafeDetached(
+		ctx, "ai.save_fact_check_call_log", func(asyncCtx context.Context) {
+			targetMetadata := map[string]any{
+				"insight_id":         req.InsightID,
+				"artist":             req.Artist,
+				"album":              req.Album,
+				"track":              req.Track,
+				"requested_provider": req.RequestedProvider,
+				"requested_model":    req.RequestedModel,
+				"effective_provider": b.ProviderName,
+				"effective_model":    b.ModelName,
+			}
+
+			status := "success"
+			errMsg := ""
+			if callErr != nil {
+				status = "error"
+				errMsg = callErr.Error()
+			}
+
+			targetMetadataBytes, _ := json.Marshal(targetMetadata)
+			durationMs := time.Since(startTime).Milliseconds()
+			jobID, _ := asyncCtx.Value(common.ContextKeyJobID).(string)
+
+			callLog := &model.LLMCallLog{
+				JobID:              jobID,
+				Provider:           b.ProviderName,
+				Model:              b.ModelName,
+				RequestJSON:        requestJSON,
+				ResponseJSON:       respJSON,
+				Status:             status,
+				ErrorMsg:           errMsg,
+				DurationMs:         durationMs,
+				AnalysisTargetType: req.TargetType,
+				TargetKey:          req.TargetKey,
+				TargetMetadata:     string(targetMetadataBytes),
+				TrackInfo:          req.TargetTitle,
+				CallType:           "fact_check",
+				CreatedAt:          time.Now(),
+			}
+
+			if err := model.CreateLLMCallLog(asyncCtx, callLog); err != nil {
+				log.Error(asyncCtx, "保存事实核查调用流水日志失败", zap.Error(err))
+			}
+		},
+	)
+}

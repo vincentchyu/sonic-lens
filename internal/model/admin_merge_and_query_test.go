@@ -214,6 +214,12 @@ func setupAdminTestSchema(t *testing.T) func() {
 			raw_json TEXT DEFAULT '',
 			fetched_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 			listened_marked_at DATETIME DEFAULT NULL,
+			review_uuid TEXT DEFAULT '',
+			review_url TEXT DEFAULT '',
+			review_title TEXT DEFAULT '',
+			review_content TEXT,
+			review_visibility INTEGER DEFAULT 0,
+			review_synced_at DATETIME DEFAULT NULL,
 			created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 			updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 		);

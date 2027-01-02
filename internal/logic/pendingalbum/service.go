@@ -16,6 +16,7 @@ import (
 	"github.com/vincentchyu/sonic-lens/common"
 	"github.com/vincentchyu/sonic-lens/core/log"
 	coremusicbrainz "github.com/vincentchyu/sonic-lens/core/musicbrainz"
+	"github.com/vincentchyu/sonic-lens/internal/cache"
 	artworklogic "github.com/vincentchyu/sonic-lens/internal/logic/artwork"
 	"github.com/vincentchyu/sonic-lens/internal/logic/musicbrainz"
 	"github.com/vincentchyu/sonic-lens/internal/model"
@@ -138,7 +139,9 @@ type Service interface {
 	RefreshPendingAlbumWorkItemContext(ctx context.Context, workItemID int64) (*model.PendingAlbumWorkItem, error)
 	SearchPendingAlbumMBReleases(ctx context.Context, workItemID int64) ([]*model.ReleaseMB, error)
 	GetCachedPendingAlbumMBReleases(ctx context.Context, workItemID int64) (*PendingMBCandidatesResult, error)
-	SearchPendingAlbumMBReleasesWithOptions(ctx context.Context, workItemID int64, force bool) (*PendingMBCandidatesResult, error)
+	SearchPendingAlbumMBReleasesWithOptions(
+		ctx context.Context, workItemID int64, force bool,
+	) (*PendingMBCandidatesResult, error)
 	LinkPendingAlbumMBRelease(ctx context.Context, workItemID, releaseMBID int64, mbid string) error
 	PreviewPendingAlbumMBMaintenance(
 		ctx context.Context, workItemID, releaseMBID int64, mbid string, forceRefresh bool,
@@ -321,7 +324,9 @@ func (s *serviceImpl) SearchPendingAlbumMBReleases(ctx context.Context, workItem
 	return res.Candidates, nil
 }
 
-func (s *serviceImpl) searchPendingAlbumMBReleasesLive(ctx context.Context, workItemID int64) ([]*model.ReleaseMB, error) {
+func (s *serviceImpl) searchPendingAlbumMBReleasesLive(ctx context.Context, workItemID int64) (
+	[]*model.ReleaseMB, error,
+) {
 	log.Info(ctx, "搜索待归因专辑的 MB Releases", zap.Int64("work_item_id", workItemID))
 	item, err := model.GetPendingAlbumWorkItemByID(ctx, workItemID)
 	if err != nil {
@@ -510,9 +515,10 @@ func (s *serviceImpl) PreviewPendingAlbumMBMaintenance(
 
 	trackPreviews := make([]PendingAlbumTrackPreview, 0, len(material.TrackDrafts))
 	diffCount := 0
+	claimedEvidenceTitleKeys := make(map[string]struct{})
 
 	for _, draft := range material.TrackDrafts {
-		evidence, hasEvidence := chooseEvidenceForTrackDraft(draft, byPosition, byTitle)
+		evidence, hasEvidence := chooseEvidenceForTrackDraft(draft, byPosition, byTitle, claimedEvidenceTitleKeys)
 		evidenceTitle := ""
 		evidenceTitles := make([]string, 0)
 		if hasEvidence {
@@ -688,13 +694,14 @@ func chooseEvidenceForTrackDraft(
 	draft pendingAlbumTrackDraft,
 	byPosition map[string]pendingEvidence,
 	byTitle map[string]pendingEvidence,
+	claimedTitleKeys map[string]struct{},
 ) (pendingEvidence, bool) {
+	draftDisc := draft.DiscNumber
+	if draftDisc <= 0 {
+		draftDisc = 1
+	}
 	if draft.TrackNumber > 0 {
-		discNumber := draft.DiscNumber
-		if discNumber <= 0 {
-			discNumber = 1
-		}
-		posKey := fmt.Sprintf("%d|%d", discNumber, draft.TrackNumber)
+		posKey := fmt.Sprintf("%d|%d", draftDisc, draft.TrackNumber)
 		if evidence, ok := byPosition[posKey]; ok {
 			return evidence, true
 		}
@@ -704,9 +711,33 @@ func chooseEvidenceForTrackDraft(
 	candidates = append(candidates, draft.Title)
 	candidates = append(candidates, draft.EvidenceTitles...)
 	for _, title := range candidates {
-		if evidence, ok := byTitle[normalizeTrackLookupKey(title)]; ok {
-			return evidence, true
+		key := normalizeTrackLookupKey(title)
+		if key == "" {
+			continue
 		}
+		if claimedTitleKeys != nil {
+			if _, claimed := claimedTitleKeys[key]; claimed {
+				continue
+			}
+		}
+		evidence, ok := byTitle[key]
+		if !ok {
+			continue
+		}
+		// 证据若携带明确物理位置且与当前草稿位置冲突，拒绝跨碟/跨轨认领。
+		if evidence.TrackNumber > 0 && draft.TrackNumber > 0 {
+			evDisc := evidence.DiscNumber
+			if evDisc <= 0 {
+				evDisc = 1
+			}
+			if evDisc != draftDisc || evidence.TrackNumber != draft.TrackNumber {
+				continue
+			}
+		}
+		if claimedTitleKeys != nil {
+			claimedTitleKeys[key] = struct{}{}
+		}
+		return evidence, true
 	}
 	return pendingEvidence{}, false
 }
@@ -1196,6 +1227,17 @@ func (s *serviceImpl) performPendingAlbumMaintenance(
 				zap.Error(reconcileErr),
 			)
 		}
+		if err := cache.GetAlbumAliasCache().RefreshFromDB(ctx); err != nil {
+			log.Warn(ctx, "待归因专辑维护后刷新专辑别名缓存失败", zap.Error(err))
+		}
+		if favRes, favErr := model.ApplyPendingFavoriteEventsForAlbum(ctx, report.ResolvedAlbumID); favErr != nil {
+			log.Warn(
+				ctx, "待归因专辑维护后补回放收藏事件失败", zap.Int64("album_id", report.ResolvedAlbumID),
+				zap.Error(favErr),
+			)
+		} else if favRes != nil {
+			report.AppliedFavoriteEvents += favRes.AppliedCount
+		}
 	}
 
 	if err := model.UpdatePendingAlbumWorkItemProgress(
@@ -1252,9 +1294,13 @@ func applyPendingAlbumStructureTx(
 	}
 
 	byPosition, byTitle := buildPendingEvidence(detail)
+	claimedTrackIDs := make(map[int64]struct{}, len(material.TrackDrafts))
+	claimedEvidenceTitleKeys := make(map[string]struct{})
 	for _, draft := range material.TrackDrafts {
-		evidence, hasEvidence := chooseEvidenceForTrackDraft(draft, byPosition, byTitle)
-		trackObj, reusedTrack, err := resolvePendingTrackTx(tx, resolvedAlbum, draft, evidence, hasEvidence)
+		evidence, hasEvidence := chooseEvidenceForTrackDraft(draft, byPosition, byTitle, claimedEvidenceTitleKeys)
+		trackObj, reusedTrack, err := resolvePendingTrackTx(
+			tx, resolvedAlbum, draft, evidence, hasEvidence, claimedTrackIDs,
+		)
 		if err != nil {
 			return err
 		}
@@ -1318,7 +1364,7 @@ func applyPendingAlbumStructureTx(
 		report.AppliedFavoriteEvents += appliedFavoriteCount
 	}
 
-	return model.UpdateAlbumFieldsTx(
+	if err := model.UpdateAlbumFieldsTx(
 		tx,
 		resolvedAlbum.ID,
 		func() map[string]interface{} {
@@ -1362,7 +1408,37 @@ func applyPendingAlbumStructureTx(
 			}
 			return fields
 		}(),
-	)
+	); err != nil {
+		return err
+	}
+
+	// 若待归因工单的原始专辑名与维护后的规范专辑名归一化键不同，自动沉淀 confirmed 专辑别名，
+	// 避免 Apple Music 等播放器下次继续上报本地化译名时重复进入待归因队列；
+	// 严格尊重播放事实源 (SST)，不篡改 track_play_records / track_favorite_event 的原始 album 快照。
+	if detail != nil && detail.WorkItem != nil {
+		rawWorkAlbum := strings.TrimSpace(detail.WorkItem.Album)
+		if rawWorkAlbum != "" &&
+			common.NormalizeAlbumAliasTitleKey(rawWorkAlbum) != common.NormalizeAlbumAliasTitleKey(resolvedAlbum.Name) {
+			ownerArtist := cmp.Or(
+				strings.TrimSpace(resolvedAlbum.Artist), strings.TrimSpace(detail.WorkItem.AlbumArtist),
+				strings.TrimSpace(detail.WorkItem.Artist),
+			)
+			if err := model.UpsertAlbumAliasTx(
+				tx,
+				&model.AlbumAlias{
+					AlbumID:        resolvedAlbum.ID,
+					AliasTitle:     rawWorkAlbum,
+					CanonicalTitle: resolvedAlbum.Name,
+					Source:         model.AlbumAliasSourcePendingWorkItem,
+					Status:         model.AlbumAliasStatusConfirmed,
+				},
+				ownerArtist,
+			); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func bindPendingEvidenceToTrackTx(
@@ -1416,22 +1492,42 @@ func resolvePendingTrackTx(
 	draft pendingAlbumTrackDraft,
 	evidence pendingEvidence,
 	hasEvidence bool,
+	claimedTrackIDs map[int64]struct{},
 ) (*model.Track, bool, error) {
 	var (
 		trackObj *model.Track
 		err      error
 	)
 
-	trackObj, err = model.GetTrackByIdentityTx(
+	draftDisc := draft.DiscNumber
+	if draftDisc <= 0 {
+		draftDisc = 1
+	}
+
+	isClaimed := func(id int64) bool {
+		if id <= 0 || claimedTrackIDs == nil {
+			return false
+		}
+		_, ok := claimedTrackIDs[id]
+		return ok
+	}
+	claim := func(t *model.Track) {
+		if t != nil && t.ID > 0 && claimedTrackIDs != nil {
+			claimedTrackIDs[t.ID] = struct{}{}
+		}
+	}
+
+	trackObj, err = model.GetTrackByStrictIdentityTx(
 		tx,
 		draft.TrackArtist,
 		resolvedAlbum.Name,
 		resolvedAlbum.NameSubtitle,
 		draft.Title,
 		draft.TrackNumber,
-		draft.DiscNumber,
+		draftDisc,
 	)
-	if err == nil {
+	if err == nil && !isClaimed(trackObj.ID) {
+		claim(trackObj)
 		return trackObj, true, nil
 	}
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -1447,22 +1543,30 @@ func resolvePendingTrackTx(
 			resolvedAlbum.NameSubtitle,
 			draft.Title,
 			draft.TrackNumber,
-			draft.DiscNumber,
+			draftDisc,
 		)
-		if err == nil {
+		if err == nil && !isClaimed(trackObj.ID) {
+			claim(trackObj)
 			return trackObj, true, nil
 		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, false, err
 		}
 	}
 
-	if hasEvidence && evidence.ResolvedTrackID > 0 {
+	if hasEvidence && evidence.ResolvedTrackID > 0 && !isClaimed(evidence.ResolvedTrackID) {
 		trackObj, err = model.GetTrackByIDTx(tx, evidence.ResolvedTrackID)
 		if err == nil {
-			return trackObj, true, nil
-		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			trackDisc := trackObj.DiscNumber
+			if trackDisc <= 0 {
+				trackDisc = 1
+			}
+			// 仅在历史曲目无轨号或物理位置与目标一致时才复用，防止跨碟搬移覆盖。
+			if trackObj.TrackNumber == 0 || (trackDisc == draftDisc && trackObj.TrackNumber == draft.TrackNumber) {
+				claim(trackObj)
+				return trackObj, true, nil
+			}
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, false, err
 		}
 	}
@@ -1475,7 +1579,7 @@ func resolvePendingTrackTx(
 			AlbumSubtitle: resolvedAlbum.NameSubtitle,
 			Track:         draft.Title,
 			TrackNumber:   draft.TrackNumber,
-			DiscNumber:    draft.DiscNumber,
+			DiscNumber:    draftDisc,
 			Duration:      draft.Duration,
 			Genre:         resolvedAlbum.Genre,
 			Composer:      draft.Composer,
@@ -1487,6 +1591,7 @@ func resolvePendingTrackTx(
 	if err != nil {
 		return nil, false, err
 	}
+	claim(trackObj)
 	return trackObj, false, nil
 }
 
@@ -1657,9 +1762,14 @@ func (s *serviceImpl) PreviewAlbumMBMaintenance(
 	}
 
 	dbTrackMapByPosition := make(map[string]*model.Track)
-	dbTrackMapByTitle := make(map[string]*model.Track)
+	dbTrackMapByTitle := make(map[string][]*model.Track)
+	trackPosMap := make(map[int64]string, len(albumDetail.TrackAlbums))
 	for _, ta := range albumDetail.TrackAlbums {
-		key := fmt.Sprintf("%d|%d", ta.DiscNumber, ta.TrackNumber)
+		discNum := ta.DiscNumber
+		if discNum <= 0 {
+			discNum = 1
+		}
+		key := fmt.Sprintf("%d|%d", discNum, ta.TrackNumber)
 		var matchedTrack *model.Track
 		for _, t := range albumDetail.Tracks {
 			if t.ID == ta.TrackID {
@@ -1668,12 +1778,33 @@ func (s *serviceImpl) PreviewAlbumMBMaintenance(
 			}
 		}
 		if matchedTrack != nil {
-			if key != "" {
+			if ta.TrackNumber > 0 {
 				dbTrackMapByPosition[key] = matchedTrack
+				trackPosMap[matchedTrack.ID] = key
 			}
 			titleKey := normalizeTrackLookupKey(matchedTrack.Track)
 			if titleKey != "" {
-				dbTrackMapByTitle[titleKey] = matchedTrack
+				dbTrackMapByTitle[titleKey] = append(dbTrackMapByTitle[titleKey], matchedTrack)
+			}
+		}
+	}
+
+	targetPositions := make(map[string]struct{})
+	{
+		dNum := int8(1)
+		tNum := int8(0)
+		for _, media := range rel.Media {
+			if media.Position > 0 {
+				dNum = int8(media.Position)
+			}
+			tNum = 0
+			for _, track := range media.Tracks {
+				if track.Position > 0 {
+					tNum = int8(track.Position)
+				} else {
+					tNum++
+				}
+				targetPositions[fmt.Sprintf("%d|%d", dNum, tNum)] = struct{}{}
 			}
 		}
 	}
@@ -1681,6 +1812,7 @@ func (s *serviceImpl) PreviewAlbumMBMaintenance(
 	diffCount := 0
 	var trackPreviews []PendingAlbumTrackPreview
 	var suggestedManualTracks []ManualPendingAlbumTrackInput
+	claimedPreviewTrackIDs := make(map[int64]struct{})
 
 	discNum := int8(1)
 	trackNum := int8(1)
@@ -1688,6 +1820,7 @@ func (s *serviceImpl) PreviewAlbumMBMaintenance(
 		if media.Position > 0 {
 			discNum = int8(media.Position)
 		}
+		trackNum = 0
 		for _, track := range media.Tracks {
 			if track.Position > 0 {
 				trackNum = int8(track.Position)
@@ -1698,9 +1831,28 @@ func (s *serviceImpl) PreviewAlbumMBMaintenance(
 			posKey := fmt.Sprintf("%d|%d", discNum, trackNum)
 			titleKey := normalizeTrackLookupKey(mbTitle)
 
-			existingTrack, ok := dbTrackMapByPosition[posKey]
-			if !ok {
-				existingTrack, ok = dbTrackMapByTitle[titleKey]
+			var existingTrack *model.Track
+			if candidate, ok := dbTrackMapByPosition[posKey]; ok {
+				if _, claimed := claimedPreviewTrackIDs[candidate.ID]; !claimed {
+					existingTrack = candidate
+				}
+			}
+			if existingTrack == nil && titleKey != "" {
+				for _, candidate := range dbTrackMapByTitle[titleKey] {
+					if _, claimed := claimedPreviewTrackIDs[candidate.ID]; claimed {
+						continue
+					}
+					if occupiedPos, occupied := trackPosMap[candidate.ID]; occupied && occupiedPos != posKey {
+						if _, isTarget := targetPositions[occupiedPos]; isTarget {
+							continue
+						}
+					}
+					existingTrack = candidate
+					break
+				}
+			}
+			if existingTrack != nil {
+				claimedPreviewTrackIDs[existingTrack.ID] = struct{}{}
 			}
 
 			evidenceTitle := ""
@@ -1899,6 +2051,27 @@ func (s *serviceImpl) ApplyAlbumMBMaintenance(
 				candidateReleaseType = "album"
 			}
 
+			trackDrafts := make([]pendingAlbumTrackDraft, 0, len(input.ManualTracks))
+			targetPosSet := make(map[string]struct{}, len(input.ManualTracks))
+			for idx, manualTrack := range input.ManualTracks {
+				discNum := manualTrack.DiscNumber
+				if discNum <= 0 {
+					discNum = 1
+				}
+				trackNum := manualTrack.TrackNumber
+				if trackNum <= 0 {
+					trackNum = int8(idx + 1)
+				}
+				targetPosSet[fmt.Sprintf("%d|%d", discNum, trackNum)] = struct{}{}
+				trackDrafts = append(
+					trackDrafts, pendingAlbumTrackDraft{
+						DiscNumber:  discNum,
+						TrackNumber: trackNum,
+					},
+				)
+			}
+			totalDiscs, discInfos := buildAlbumDiscInfosFromTrackDrafts(trackDrafts)
+
 			fields := map[string]interface{}{
 				"name":                  cleanedAlbumName,
 				"name_subtitle":         candidateSubtitle,
@@ -1911,6 +2084,8 @@ func (s *serviceImpl) ApplyAlbumMBMaintenance(
 				"status":                strings.TrimSpace(input.ManualAlbum.Status),
 				"packaging":             strings.TrimSpace(input.ManualAlbum.Packaging),
 				"barcode":               strings.TrimSpace(input.ManualAlbum.Barcode),
+				"total_discs":           totalDiscs,
+				"disc_infos":            discInfos,
 				"sync_status":           3, // SyncStatusCuratedMaintenanceCompleted
 			}
 			if coverURL := strings.TrimSpace(input.ManualAlbum.CoverArtURL); coverURL != "" {
@@ -1920,6 +2095,22 @@ func (s *serviceImpl) ApplyAlbumMBMaintenance(
 				return fmt.Errorf("update album fields tx error: %w", updateErr)
 			}
 
+			trackPosMap := make(map[int64]string, len(albumDetail.TrackAlbums))
+			taByPos := make(map[string]int64, len(albumDetail.TrackAlbums))
+			for _, ta := range albumDetail.TrackAlbums {
+				if ta.TrackID <= 0 || ta.TrackNumber <= 0 {
+					continue
+				}
+				dNum := ta.DiscNumber
+				if dNum <= 0 {
+					dNum = 1
+				}
+				posKey := fmt.Sprintf("%d|%d", dNum, ta.TrackNumber)
+				taByPos[posKey] = ta.TrackID
+				trackPosMap[ta.TrackID] = posKey
+			}
+
+			claimedTrackIDs := make(map[int64]struct{}, len(input.ManualTracks))
 			for idx, manualTrack := range input.ManualTracks {
 				discNum := manualTrack.DiscNumber
 				if discNum <= 0 {
@@ -1929,95 +2120,117 @@ func (s *serviceImpl) ApplyAlbumMBMaintenance(
 				if trackNum <= 0 {
 					trackNum = int8(idx + 1)
 				}
+				posKey := fmt.Sprintf("%d|%d", discNum, trackNum)
 				title := strings.TrimSpace(common.UnityFixAll(manualTrack.Title))
+				trackArtist := cmp.Or(
+					strings.TrimSpace(manualTrack.Artist),
+					strings.TrimSpace(input.ManualAlbum.AlbumArtist),
+				)
 				genre := strings.TrimSpace(manualTrack.Genre)
 				if genre == "" {
 					genre = strings.TrimSpace(input.ManualAlbum.Genre)
 				}
 
 				var targetTrackID int64
-				for _, ta := range albumDetail.TrackAlbums {
-					if ta.DiscNumber == discNum && ta.TrackNumber == trackNum {
-						targetTrackID = ta.TrackID
-						break
+				if existingID, ok := taByPos[posKey]; ok {
+					if _, claimed := claimedTrackIDs[existingID]; !claimed {
+						targetTrackID = existingID
 					}
 				}
 				if targetTrackID <= 0 {
+					titleKey := normalizeTrackLookupKey(title)
 					for _, t := range albumDetail.Tracks {
-						if normalizeTrackLookupKey(t.Track) == normalizeTrackLookupKey(title) {
-							targetTrackID = t.ID
-							break
+						if _, claimed := claimedTrackIDs[t.ID]; claimed {
+							continue
 						}
+						if normalizeTrackLookupKey(t.Track) != titleKey {
+							continue
+						}
+						// 若已有曲目已占据其他目标物理位置，绝不跨碟/跨轨强行认领搬移。
+						if occupiedPos, occupied := trackPosMap[t.ID]; occupied && occupiedPos != posKey {
+							if _, isTarget := targetPosSet[occupiedPos]; isTarget {
+								continue
+							}
+						}
+						targetTrackID = t.ID
+						break
 					}
 				}
 
 				if targetTrackID > 0 {
-					trackFields := map[string]interface{}{
-						"track":           title,
-						"artist":          strings.TrimSpace(manualTrack.Artist),
-						"album":           cleanedAlbumName,
-						"album_subtitle":  candidateSubtitle,
-						"album_artist":    strings.TrimSpace(input.ManualAlbum.AlbumArtist),
-						"track_number":    trackNum,
-						"disc_number":     discNum,
-						"genre":           genre,
-						"music_brainz_id": manualTrack.MusicBrainzID,
-					}
-					if manualTrack.Duration > 0 {
-						trackFields["duration"] = manualTrack.Duration
-					}
-					if err := tx.Model(&model.Track{}).Where(
-						"id = ?", targetTrackID,
-					).Updates(trackFields).Error; err != nil {
+					if err := model.UpdateTrackCuratedMetadataTx(
+						tx,
+						targetTrackID,
+						&model.TrackIdentity{
+							Artist:        trackArtist,
+							Album:         cleanedAlbumName,
+							AlbumSubtitle: candidateSubtitle,
+							Track:         title,
+							TrackNumber:   trackNum,
+							DiscNumber:    discNum,
+						},
+						&model.TrackMetadata{
+							AlbumArtist:   strings.TrimSpace(input.ManualAlbum.AlbumArtist),
+							AlbumSubtitle: candidateSubtitle,
+							TrackNumber:   trackNum,
+							DiscNumber:    discNum,
+							Duration:      manualTrack.Duration,
+							Composer:      strings.TrimSpace(manualTrack.Composer),
+							Genre:         genre,
+							ReleaseDate:   strings.TrimSpace(input.ManualAlbum.ReleaseDate),
+							MusicBrainzID: strings.TrimSpace(manualTrack.MusicBrainzID),
+							Source:        "PendingAlbumWorkItem",
+						},
+					); err != nil {
 						return fmt.Errorf("update track #%d error: %w", targetTrackID, err)
 					}
 				} else {
-					newTrack := model.Track{
-						Artist:        strings.TrimSpace(manualTrack.Artist),
-						AlbumArtist:   strings.TrimSpace(input.ManualAlbum.AlbumArtist),
-						Track:         title,
-						TrackNumber:   trackNum,
-						DiscNumber:    discNum,
-						Album:         cleanedAlbumName,
-						AlbumSubtitle: candidateSubtitle,
-						Genre:         genre,
-						Duration:      manualTrack.Duration,
-						MusicBrainzID: manualTrack.MusicBrainzID,
-					}
-					if err := tx.Create(&newTrack).Error; err != nil {
-						return fmt.Errorf("create new track error: %w", err)
-					}
-					targetTrackID = newTrack.ID
-				}
-
-				posKey := fmt.Sprintf("%d-%d", discNum, trackNum)
-				canonicalTATrack := cmp.Or(
-					common.UnityFixAll(strings.TrimSpace(manualTrack.MBTitle)),
-					mbTitlesByPos[posKey],
-					title,
-				)
-				var ta model.TrackAlbum
-				if err := tx.Where(
-					"album_id = ? AND track_id = ?", albumID, targetTrackID,
-				).First(&ta).Error; err == nil {
-					tx.Model(&ta).Updates(
-						map[string]interface{}{
-							"disc_number":     discNum,
-							"track_number":    trackNum,
-							"track":           canonicalTATrack,
-							"mb_recording_id": manualTrack.MusicBrainzID,
+					createdTrack, err := model.GetOrCreateCuratedTrackByIdentityTx(
+						tx,
+						&model.Track{
+							Artist:        trackArtist,
+							AlbumArtist:   strings.TrimSpace(input.ManualAlbum.AlbumArtist),
+							Track:         title,
+							TrackNumber:   trackNum,
+							DiscNumber:    discNum,
+							Album:         cleanedAlbumName,
+							AlbumSubtitle: candidateSubtitle,
+							Genre:         genre,
+							Duration:      manualTrack.Duration,
+							Composer:      strings.TrimSpace(manualTrack.Composer),
+							ReleaseDate:   strings.TrimSpace(input.ManualAlbum.ReleaseDate),
+							MusicBrainzID: strings.TrimSpace(manualTrack.MusicBrainzID),
+							Source:        "PendingAlbumWorkItem",
 						},
 					)
-				} else {
-					newTA := model.TrackAlbum{
+					if err != nil {
+						return fmt.Errorf("create new track error: %w", err)
+					}
+					targetTrackID = createdTrack.ID
+				}
+				claimedTrackIDs[targetTrackID] = struct{}{}
+
+				mbPosKey := fmt.Sprintf("%d-%d", discNum, trackNum)
+				canonicalTATrack := cmp.Or(
+					common.UnityFixAll(strings.TrimSpace(manualTrack.MBTitle)),
+					mbTitlesByPos[mbPosKey],
+					title,
+				)
+				if err := model.ForceUpsertTrackAlbumTx(
+					tx,
+					&model.TrackAlbum{
 						TrackID:                targetTrackID,
 						AlbumID:                albumID,
 						DiscNumber:             discNum,
 						TrackNumber:            trackNum,
 						Track:                  canonicalTATrack,
-						MusicBrainzRecordingID: manualTrack.MusicBrainzID,
-					}
-					_ = tx.Create(&newTA).Error
+						MusicBrainzRecordingID: strings.TrimSpace(manualTrack.MusicBrainzID),
+					},
+					true,
+				); err != nil {
+					return fmt.Errorf(
+						"upsert track_album album=%d disc=%d track=%d error: %w", albumID, discNum, trackNum, err,
+					)
 				}
 			}
 
@@ -2029,6 +2242,13 @@ func (s *serviceImpl) ApplyAlbumMBMaintenance(
 			return nil
 		},
 	)
+	if err != nil {
+		return err
+	}
+	if _, favErr := model.ApplyPendingFavoriteEventsForAlbum(ctx, albumID); favErr != nil {
+		log.Warn(ctx, "精选维护正式专辑后补回放收藏事件失败", zap.Int64("album_id", albumID), zap.Error(favErr))
+	}
+	return nil
 }
 
 func (s *serviceImpl) SaveAlbumStagingDraft(

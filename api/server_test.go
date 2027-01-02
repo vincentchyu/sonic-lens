@@ -17,6 +17,7 @@ import (
 
 	"github.com/vincentchyu/sonic-lens/common"
 	"github.com/vincentchyu/sonic-lens/core/ai"
+	"github.com/vincentchyu/sonic-lens/core/websocket"
 	"github.com/vincentchyu/sonic-lens/internal/logic/insight"
 	"github.com/vincentchyu/sonic-lens/internal/logic/track"
 	"github.com/vincentchyu/sonic-lens/internal/model"
@@ -606,7 +607,9 @@ func TestRegisterInsightFeedbackRoutesFeedbackHistory(t *testing.T) {
 	}
 	router := newInsightFeedbackTestRouter(service)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/insights/88/feedback-history?analysis_target_type=track&limit=5", nil)
+	req := httptest.NewRequest(
+		http.MethodGet, "/api/insights/88/feedback-history?analysis_target_type=track&limit=5", nil,
+	)
 	recorder := httptest.NewRecorder()
 	router.ServeHTTP(recorder, req)
 
@@ -869,7 +872,10 @@ func TestRegisterAIRoutesDeprecatedStreamReturnsGone(t *testing.T) {
 	router.ServeHTTP(recorder, req)
 
 	if recorder.Code != http.StatusGone {
-		t.Fatalf("expected 410 Gone for GET /api/track-insight-stream, got %d body=%s", recorder.Code, recorder.Body.String())
+		t.Fatalf(
+			"expected 410 Gone for GET /api/track-insight-stream, got %d body=%s", recorder.Code,
+			recorder.Body.String(),
+		)
 	}
 	if !strings.Contains(recorder.Body.String(), "DEPRECATED_USE_INSIGHT_JOBS") {
 		t.Fatalf("expected error code DEPRECATED_USE_INSIGHT_JOBS, got %s", recorder.Body.String())
@@ -895,7 +901,9 @@ type fakeGenreRouteService struct {
 	genreInfo        *model.Genre
 }
 
-func (f *fakeGenreRouteService) GetAlbumsByGenre(ctx context.Context, genre string, limit, offset int, sortBy string) ([]*model.Album, error) {
+func (f *fakeGenreRouteService) GetAlbumsByGenre(
+	ctx context.Context, genre string, limit, offset int, sortBy string,
+) ([]*model.Album, error) {
 	f.lastGenreQueried = genre
 	return f.albumsToReturn, nil
 }
@@ -943,33 +951,39 @@ func TestGenreAlbumsRouteUnescaping(t *testing.T) {
 	}
 
 	router := gin.New()
-	router.GET("/api/genres/:name/albums", func(c *gin.Context) {
-		ctx := c.Request.Context()
-		genreName := c.Param("name")
-		if unescaped, err := url.PathUnescape(genreName); err == nil && unescaped != "" {
-			genreName = unescaped
-		} else if unescaped, err := url.QueryUnescape(genreName); err == nil && unescaped != "" {
-			genreName = unescaped
-		}
-		if strings.Contains(genreName, "%20") || strings.Contains(genreName, "%2B") || strings.Contains(genreName, "%2F") {
-			if unescaped, err := url.QueryUnescape(genreName); err == nil && unescaped != "" {
+	router.GET(
+		"/api/genres/:name/albums", func(c *gin.Context) {
+			ctx := c.Request.Context()
+			genreName := c.Param("name")
+			if unescaped, err := url.PathUnescape(genreName); err == nil && unescaped != "" {
+				genreName = unescaped
+			} else if unescaped, err := url.QueryUnescape(genreName); err == nil && unescaped != "" {
 				genreName = unescaped
 			}
-		}
-		genreName = strings.TrimSpace(genreName)
-		albums, err := fakeService.GetAlbumsByGenre(ctx, genreName, 20, 0, "play_count")
-		if err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-			return
-		}
-		total, _ := fakeService.GetAlbumsByGenreCount(ctx, genreName)
-		c.JSON(http.StatusOK, gin.H{
-			"genre":    genreName,
-			"genre_zh": "成人另类",
-			"albums":   albums,
-			"total":    total,
-		})
-	})
+			if strings.Contains(genreName, "%20") || strings.Contains(genreName, "%2B") || strings.Contains(
+				genreName, "%2F",
+			) {
+				if unescaped, err := url.QueryUnescape(genreName); err == nil && unescaped != "" {
+					genreName = unescaped
+				}
+			}
+			genreName = strings.TrimSpace(genreName)
+			albums, err := fakeService.GetAlbumsByGenre(ctx, genreName, 20, 0, "play_count")
+			if err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+				return
+			}
+			total, _ := fakeService.GetAlbumsByGenreCount(ctx, genreName)
+			c.JSON(
+				http.StatusOK, gin.H{
+					"genre":    genreName,
+					"genre_zh": "成人另类",
+					"albums":   albums,
+					"total":    total,
+				},
+			)
+		},
+	)
 
 	// 1. 标准 URL 编码: GET /api/genres/Adult%20Alternative/albums
 	req1 := httptest.NewRequest(http.MethodGet, "/api/genres/Adult%20Alternative/albums", nil)
@@ -1083,10 +1097,12 @@ func TestRegisterMobileScrobblerRoutesRejectsOversizeBatch(t *testing.T) {
 	registerMobileScrobblerRoutes(router, service)
 
 	records := make([]track.ExternalPlaybackRecordInput, maxMobileScrobbleBatchSize+1)
-	bodyBytes, err := json.Marshal(mobileScrobbleBatchRequest{
-		DeviceID: "iphone",
-		Records:  records,
-	})
+	bodyBytes, err := json.Marshal(
+		mobileScrobbleBatchRequest{
+			DeviceID: "iphone",
+			Records:  records,
+		},
+	)
 	if err != nil {
 		t.Fatalf("failed to marshal request: %v", err)
 	}
@@ -1128,7 +1144,10 @@ func TestFillInTrendCycleFrom(t *testing.T) {
 		}
 		if tc.wantLen > 0 {
 			if got[0] != tc.wantFirst || got[len(got)-1] != tc.wantLast {
-				t.Fatalf("rangeDays=%d: expected [%s..%s], got [%s..%s]", tc.rangeDays, tc.wantFirst, tc.wantLast, got[0], got[len(got)-1])
+				t.Fatalf(
+					"rangeDays=%d: expected [%s..%s], got [%s..%s]", tc.rangeDays, tc.wantFirst, tc.wantLast, got[0],
+					got[len(got)-1],
+				)
 			}
 		}
 	}
@@ -1159,12 +1178,87 @@ func TestBuildTrendWindowResponse(t *testing.T) {
 		t.Fatalf("unexpected future date in daily: %v", daily)
 	}
 	if daily["2026-11-18"] != 12 || hourly["2026-11-18"].Hourly[18] != 12 {
-		t.Fatalf("expected preserved data for 2026-11-18, got daily=%d hourly=%+v", daily["2026-11-18"], hourly["2026-11-18"])
+		t.Fatalf(
+			"expected preserved data for 2026-11-18, got daily=%d hourly=%+v", daily["2026-11-18"],
+			hourly["2026-11-18"],
+		)
 	}
 	if daily["2026-11-19"] != 0 || hourly["2026-11-19"] == nil || len(hourly["2026-11-19"].Hourly) != 0 {
-		t.Fatalf("expected zero-filled data for 2026-11-19, got daily=%d hourly=%+v", daily["2026-11-19"], hourly["2026-11-19"])
+		t.Fatalf(
+			"expected zero-filled data for 2026-11-19, got daily=%d hourly=%+v", daily["2026-11-19"],
+			hourly["2026-11-19"],
+		)
 	}
 	if daily["2026-11-20"] != 0 || hourly["2026-11-20"] == nil {
-		t.Fatalf("expected zero-filled data for 2026-11-20, got daily=%d hourly=%+v", daily["2026-11-20"], hourly["2026-11-20"])
+		t.Fatalf(
+			"expected zero-filled data for 2026-11-20, got daily=%d hourly=%+v", daily["2026-11-20"],
+			hourly["2026-11-20"],
+		)
+	}
+}
+
+func TestResolveFavoriteRequestMetadataFillsAlbumSubtitle(t *testing.T) {
+	playing := &websocket.WsInfo{
+		Data: websocket.WsTrackData{
+			Artist:        "The xx",
+			Album:         "xx",
+			AlbumSubtitle: "Deluxe",
+			Title:         "Intro",
+			TrackNumber:   1,
+			DiscNumber:    1,
+		},
+	}
+
+	got := resolveFavoriteRequestMetadata(
+		favoriteRequest{
+			Artist: "The xx",
+			Album:  "xx",
+			Track:  "Intro",
+			Source: "Apple Music",
+		}, playing,
+	)
+	if got.AlbumSubtitle != "Deluxe" || got.TrackNumber != 1 || got.DiscNumber != 1 {
+		t.Fatalf("expected album_subtitle=Deluxe track=1 disc=1, got %+v", got)
+	}
+
+	explicit := resolveFavoriteRequestMetadata(
+		favoriteRequest{
+			Artist:        "The xx",
+			Album:         "xx",
+			AlbumSubtitle: "Bonus Track Version",
+			Track:         "Intro",
+			TrackNumber:   2,
+			DiscNumber:    2,
+			Source:        "Apple Music",
+		}, playing,
+	)
+	if explicit.AlbumSubtitle != "Bonus Track Version" || explicit.TrackNumber != 2 || explicit.DiscNumber != 2 {
+		t.Fatalf("expected explicit metadata preserved, got %+v", explicit)
+	}
+}
+
+func TestMatchIfNoneMatch(t *testing.T) {
+	cases := []struct {
+		name    string
+		header  string
+		version string
+		want    bool
+	}{
+		{name: "empty header", header: "", version: "abc123", want: false},
+		{name: "exact quoted", header: `"abc123"`, version: "abc123", want: true},
+		{name: "weak prefix", header: `W/"abc123"`, version: "abc123", want: true},
+		{name: "multi value match", header: `"other", W/"abc123"`, version: "abc123", want: true},
+		{name: "wildcard", header: "*", version: "abc123", want: true},
+		{name: "mismatch", header: `"xyz789"`, version: "abc123", want: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(
+			tc.name, func(t *testing.T) {
+				if got := matchIfNoneMatch(tc.header, tc.version); got != tc.want {
+					t.Fatalf("matchIfNoneMatch(%q, %q) = %v, want %v", tc.header, tc.version, got, tc.want)
+				}
+			},
+		)
 	}
 }

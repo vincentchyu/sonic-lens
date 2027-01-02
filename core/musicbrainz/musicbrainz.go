@@ -2,6 +2,7 @@ package musicbrainz
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -38,15 +39,10 @@ func GetClient() *musicbrainzws2.Client {
 	return musicbrainzClient
 }
 
-// SearchReleases 包装 MusicBrainz Release 搜索，补齐标准客户端 span。
+// SearchReleases 包装 MusicBrainz Release 搜索，接入 24 小时读穿缓存与标准客户端 span。
 func SearchReleases(
 	ctx context.Context, filter musicbrainzws2.SearchFilter, paginator musicbrainzws2.Paginator,
 ) (musicbrainzws2.SearchReleasesResult, error) {
-	client := GetClient()
-	if client == nil {
-		return musicbrainzws2.SearchReleasesResult{}, fmt.Errorf("musicbrainz client is not initialized")
-	}
-
 	spanCtx, span := telemetry.StartSpanForTracerName(
 		ctx,
 		tracerName,
@@ -61,10 +57,22 @@ func SearchReleases(
 	)
 	defer span.End()
 
-	result, err := client.SearchReleases(spanCtx, filter, paginator)
+	key := buildSearchKey("releases", filter, paginator)
+	result, cacheHit, err := cachedFetch(
+		spanCtx, key, CacheTTLSearch, func(loadCtx context.Context) (musicbrainzws2.SearchReleasesResult, error) {
+			client := GetClient()
+			if client == nil {
+				return musicbrainzws2.SearchReleasesResult{}, fmt.Errorf("musicbrainz client is not initialized")
+			}
+			return client.SearchReleases(loadCtx, filter, paginator)
+		},
+	)
+	span.SetAttributes(attribute.Bool("musicbrainz.cache_hit", cacheHit))
 	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
+		if !errors.Is(err, ErrCacheMiss) {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+		}
 		return musicbrainzws2.SearchReleasesResult{}, err
 	}
 
@@ -72,15 +80,10 @@ func SearchReleases(
 	return result, nil
 }
 
-// LookupRelease 包装 MusicBrainz Release 详情查询，补齐标准客户端 span。
+// LookupRelease 包装 MusicBrainz Release 详情查询，接入 7 天读穿缓存、singleflight 与标准客户端 span。
 func LookupRelease(
 	ctx context.Context, id mbtypes.MBID, filter musicbrainzws2.IncludesFilter,
 ) (musicbrainzws2.Release, error) {
-	client := GetClient()
-	if client == nil {
-		return musicbrainzws2.Release{}, fmt.Errorf("musicbrainz client is not initialized")
-	}
-
 	spanCtx, span := telemetry.StartSpanForTracerName(
 		ctx,
 		tracerName,
@@ -95,25 +98,32 @@ func LookupRelease(
 	)
 	defer span.End()
 
-	result, err := client.LookupRelease(spanCtx, id, filter)
+	key := buildReleaseLookupKey(id, filter)
+	result, cacheHit, err := cachedFetch(
+		spanCtx, key, CacheTTLEntity, func(loadCtx context.Context) (musicbrainzws2.Release, error) {
+			client := GetClient()
+			if client == nil {
+				return musicbrainzws2.Release{}, fmt.Errorf("musicbrainz client is not initialized")
+			}
+			return client.LookupRelease(loadCtx, id, filter)
+		},
+	)
+	span.SetAttributes(attribute.Bool("musicbrainz.cache_hit", cacheHit))
 	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
+		if !errors.Is(err, ErrCacheMiss) {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+		}
 		return musicbrainzws2.Release{}, err
 	}
 
 	return result, nil
 }
 
-// SearchArtists 包装 MusicBrainz Artist 搜索，补齐标准客户端 span。
+// SearchArtists 包装 MusicBrainz Artist 搜索，接入 24 小时读穿缓存与标准客户端 span。
 func SearchArtists(
 	ctx context.Context, filter musicbrainzws2.SearchFilter, paginator musicbrainzws2.Paginator,
 ) (musicbrainzws2.SearchArtistsResult, error) {
-	client := GetClient()
-	if client == nil {
-		return musicbrainzws2.SearchArtistsResult{}, fmt.Errorf("musicbrainz client is not initialized")
-	}
-
 	spanCtx, span := telemetry.StartSpanForTracerName(
 		ctx,
 		tracerName,
@@ -128,10 +138,22 @@ func SearchArtists(
 	)
 	defer span.End()
 
-	result, err := client.SearchArtists(spanCtx, filter, paginator)
+	key := buildSearchKey("artists", filter, paginator)
+	result, cacheHit, err := cachedFetch(
+		spanCtx, key, CacheTTLSearch, func(loadCtx context.Context) (musicbrainzws2.SearchArtistsResult, error) {
+			client := GetClient()
+			if client == nil {
+				return musicbrainzws2.SearchArtistsResult{}, fmt.Errorf("musicbrainz client is not initialized")
+			}
+			return client.SearchArtists(loadCtx, filter, paginator)
+		},
+	)
+	span.SetAttributes(attribute.Bool("musicbrainz.cache_hit", cacheHit))
 	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
+		if !errors.Is(err, ErrCacheMiss) {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+		}
 		return musicbrainzws2.SearchArtistsResult{}, err
 	}
 
@@ -139,15 +161,10 @@ func SearchArtists(
 	return result, nil
 }
 
-// LookupArtistWithAliases 查询指定 MBID 的艺术家详情及多语言 aliases，补齐标准客户端 span。
+// LookupArtistWithAliases 查询指定 MBID 的艺术家详情及多语言 aliases，接入 7 天读穿缓存与标准客户端 span。
 func LookupArtistWithAliases(
 	ctx context.Context, id mbtypes.MBID,
 ) (musicbrainzws2.Artist, error) {
-	client := GetClient()
-	if client == nil {
-		return musicbrainzws2.Artist{}, fmt.Errorf("musicbrainz client is not initialized")
-	}
-
 	spanCtx, span := telemetry.StartSpanForTracerName(
 		ctx,
 		tracerName,
@@ -161,12 +178,26 @@ func LookupArtistWithAliases(
 	)
 	defer span.End()
 
-	result, err := client.LookupArtist(spanCtx, id, musicbrainzws2.IncludesFilter{
-		Includes: []string{"aliases"},
-	})
+	key := buildArtistAliasesKey(id)
+	result, cacheHit, err := cachedFetch(
+		spanCtx, key, CacheTTLEntity, func(loadCtx context.Context) (musicbrainzws2.Artist, error) {
+			client := GetClient()
+			if client == nil {
+				return musicbrainzws2.Artist{}, fmt.Errorf("musicbrainz client is not initialized")
+			}
+			return client.LookupArtist(
+				loadCtx, id, musicbrainzws2.IncludesFilter{
+					Includes: []string{"aliases"},
+				},
+			)
+		},
+	)
+	span.SetAttributes(attribute.Bool("musicbrainz.cache_hit", cacheHit))
 	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
+		if !errors.Is(err, ErrCacheMiss) {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+		}
 		return musicbrainzws2.Artist{}, err
 	}
 
@@ -174,15 +205,54 @@ func LookupArtistWithAliases(
 	return result, nil
 }
 
-// SearchReleaseGroups 包装 MusicBrainz Release Group 搜索，补齐标准客户端 span。
+// LookupArtistWithURLRels 查询指定 MBID 的艺术家详情及其外部 URL 关系（含 Wikidata / Wikipedia），接入 7 天读穿缓存与标准客户端 span。
+func LookupArtistWithURLRels(
+	ctx context.Context, id mbtypes.MBID,
+) (musicbrainzws2.Artist, error) {
+	spanCtx, span := telemetry.StartSpanForTracerName(
+		ctx,
+		tracerName,
+		"musicbrainz.lookup_artist_url_rels",
+		trace.WithSpanKind(trace.SpanKindClient),
+	)
+	span.SetAttributes(
+		attribute.String("external.system", "musicbrainz"),
+		attribute.String("musicbrainz.operation", "lookup_artist_url_rels"),
+		attribute.String("musicbrainz.artist_mbid", string(id)),
+	)
+	defer span.End()
+
+	key := buildArtistURLRelsKey(id)
+	result, cacheHit, err := cachedFetch(
+		spanCtx, key, CacheTTLEntity, func(loadCtx context.Context) (musicbrainzws2.Artist, error) {
+			client := GetClient()
+			if client == nil {
+				return musicbrainzws2.Artist{}, fmt.Errorf("musicbrainz client is not initialized")
+			}
+			return client.LookupArtist(
+				loadCtx, id, musicbrainzws2.IncludesFilter{
+					Includes: []string{"url-rels"},
+				},
+			)
+		},
+	)
+	span.SetAttributes(attribute.Bool("musicbrainz.cache_hit", cacheHit))
+	if err != nil {
+		if !errors.Is(err, ErrCacheMiss) {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+		}
+		return musicbrainzws2.Artist{}, err
+	}
+
+	span.SetAttributes(attribute.Int("musicbrainz.relation_count", len(result.Relations)))
+	return result, nil
+}
+
+// SearchReleaseGroups 包装 MusicBrainz Release Group 搜索，接入 24 小时读穿缓存与标准客户端 span。
 func SearchReleaseGroups(
 	ctx context.Context, filter musicbrainzws2.SearchFilter, paginator musicbrainzws2.Paginator,
 ) (musicbrainzws2.SearchReleaseGroupsResult, error) {
-	client := GetClient()
-	if client == nil {
-		return musicbrainzws2.SearchReleaseGroupsResult{}, fmt.Errorf("musicbrainz client is not initialized")
-	}
-
 	spanCtx, span := telemetry.StartSpanForTracerName(
 		ctx,
 		tracerName,
@@ -197,10 +267,22 @@ func SearchReleaseGroups(
 	)
 	defer span.End()
 
-	result, err := client.SearchReleaseGroups(spanCtx, filter, paginator)
+	key := buildSearchKey("release_groups", filter, paginator)
+	result, cacheHit, err := cachedFetch(
+		spanCtx, key, CacheTTLSearch, func(loadCtx context.Context) (musicbrainzws2.SearchReleaseGroupsResult, error) {
+			client := GetClient()
+			if client == nil {
+				return musicbrainzws2.SearchReleaseGroupsResult{}, fmt.Errorf("musicbrainz client is not initialized")
+			}
+			return client.SearchReleaseGroups(loadCtx, filter, paginator)
+		},
+	)
+	span.SetAttributes(attribute.Bool("musicbrainz.cache_hit", cacheHit))
 	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
+		if !errors.Is(err, ErrCacheMiss) {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+		}
 		return musicbrainzws2.SearchReleaseGroupsResult{}, err
 	}
 
@@ -208,14 +290,10 @@ func SearchReleaseGroups(
 	return result, nil
 }
 
-// BrowseReleasesByReleaseGroup 按 Release Group MBID 浏览其全部发行版（含介质、厂牌与作品组信息）。
+// BrowseReleasesByReleaseGroup 按 Release Group MBID 浏览其全部发行版，接入 7 天读穿缓存与 singleflight。
 func BrowseReleasesByReleaseGroup(
 	ctx context.Context, releaseGroupMBID mbtypes.MBID, limit int,
 ) (musicbrainzws2.BrowseReleasesResult, error) {
-	client := GetClient()
-	if client == nil {
-		return musicbrainzws2.BrowseReleasesResult{}, fmt.Errorf("musicbrainz client is not initialized")
-	}
 	if limit <= 0 {
 		limit = 50
 	}
@@ -237,17 +315,29 @@ func BrowseReleasesByReleaseGroup(
 	)
 	defer span.End()
 
-	result, err := client.BrowseReleases(
-		spanCtx,
-		musicbrainzws2.ReleaseFilter{
-			ReleaseGroupMBID: releaseGroupMBID,
-			Includes:         []string{"media", "labels", "release-groups"},
+	key := buildReleaseGroupBrowseKey(releaseGroupMBID, limit)
+	result, cacheHit, err := cachedFetch(
+		spanCtx, key, CacheTTLEntity, func(loadCtx context.Context) (musicbrainzws2.BrowseReleasesResult, error) {
+			client := GetClient()
+			if client == nil {
+				return musicbrainzws2.BrowseReleasesResult{}, fmt.Errorf("musicbrainz client is not initialized")
+			}
+			return client.BrowseReleases(
+				loadCtx,
+				musicbrainzws2.ReleaseFilter{
+					ReleaseGroupMBID: releaseGroupMBID,
+					Includes:         []string{"media", "labels", "release-groups"},
+				},
+				musicbrainzws2.Paginator{Limit: limit, Offset: 0},
+			)
 		},
-		musicbrainzws2.Paginator{Limit: limit, Offset: 0},
 	)
+	span.SetAttributes(attribute.Bool("musicbrainz.cache_hit", cacheHit))
 	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
+		if !errors.Is(err, ErrCacheMiss) {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+		}
 		return musicbrainzws2.BrowseReleasesResult{}, err
 	}
 

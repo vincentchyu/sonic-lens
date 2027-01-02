@@ -53,6 +53,7 @@ type MBArtistAliasesResponse struct {
 	ArtistMBID    string                `json:"artist_mbid"`
 	CanonicalName string                `json:"canonical_name"`
 	Aliases       []MBArtistAliasOption `json:"aliases"`
+	FromCache     bool                  `json:"from_cache,omitempty"`
 }
 
 // ImportArtistAliasItem 描述批量导入的别名条目。
@@ -62,7 +63,9 @@ type ImportArtistAliasItem struct {
 }
 
 // ListArtistAliases 分页检索艺术家别名规则，并返回当前 pending 总数供徽标展示。
-func (s *Service) ListArtistAliases(ctx context.Context, status, keyword string, limit, offset int) (ArtistAliasListResult, error) {
+func (s *Service) ListArtistAliases(
+	ctx context.Context, status, keyword string, limit, offset int,
+) (ArtistAliasListResult, error) {
 	items, total, err := model.ListArtistAliases(ctx, status, keyword, limit, offset)
 	if err != nil {
 		return ArtistAliasListResult{}, err
@@ -151,15 +154,17 @@ func (s *Service) SearchMusicBrainzArtists(ctx context.Context, keyword string) 
 		if country == "" && a.Area != nil {
 			country = a.Area.Name
 		}
-		candidates = append(candidates, MBArtistCandidate{
-			MBID:           string(a.ID),
-			Name:           a.Name,
-			SortName:       a.SortName,
-			Country:        country,
-			Type:           a.Type,
-			Disambiguation: a.Disambiguation,
-			Score:          a.Score,
-		})
+		candidates = append(
+			candidates, MBArtistCandidate{
+				MBID:           string(a.ID),
+				Name:           a.Name,
+				SortName:       a.SortName,
+				Country:        country,
+				Type:           a.Type,
+				Disambiguation: a.Disambiguation,
+				Score:          a.Score,
+			},
+		)
 	}
 	return candidates, nil
 }
@@ -179,8 +184,18 @@ func isRecommendedMBArtistAlias(alias musicbrainzws2.Alias, canonicalKey string)
 	return slices.Contains(recommendedAliasLocales, locale) && slices.Contains(recommendedAliasTypes, aliasType)
 }
 
-// FetchArtistMBAliases 拉取指定艺术家在 MusicBrainz 上的多语言别名，并标记已入库状态与推荐勾选项。
-func (s *Service) FetchArtistMBAliases(ctx context.Context, profileID int64, mbidOverride string) (MBArtistAliasesResponse, error) {
+// FetchArtistMBAliases 优先命中 core/musicbrainz 统一 7 天缓存拉取指定艺术家多语言别名。
+func (s *Service) FetchArtistMBAliases(
+	ctx context.Context, profileID int64, mbidOverride string,
+) (MBArtistAliasesResponse, error) {
+	return s.FetchArtistMBAliasesWithOptions(ctx, profileID, mbidOverride, false)
+}
+
+// FetchArtistMBAliasesWithOptions 通过 core/musicbrainz 统一缓存网关拉取多语言别名；
+// forceRefresh=true 时跳过缓存重新向 MusicBrainz 拉取并刷新 TTL。
+func (s *Service) FetchArtistMBAliasesWithOptions(
+	ctx context.Context, profileID int64, mbidOverride string, forceRefresh bool,
+) (MBArtistAliasesResponse, error) {
 	profile, err := model.GetArtistProfileByID(ctx, profileID)
 	if err != nil {
 		return MBArtistAliasesResponse{}, fmt.Errorf("查询艺术家资料失败: %w", err)
@@ -190,7 +205,12 @@ func (s *Service) FetchArtistMBAliases(ctx context.Context, profileID int64, mbi
 		return MBArtistAliasesResponse{}, errors.New("请先搜索并选择 MusicBrainz Artist MBID")
 	}
 
-	artist, err := musicbrainz.LookupArtistWithAliases(ctx, mbtypes.MBID(mbid))
+	var fromCache bool
+	lookupCtx := musicbrainz.WithCacheObserver(ctx, &fromCache)
+	if forceRefresh {
+		lookupCtx = musicbrainz.WithForceRefresh(lookupCtx)
+	}
+	artist, err := musicbrainz.LookupArtistWithAliases(lookupCtx, mbtypes.MBID(mbid))
 	if err != nil {
 		return MBArtistAliasesResponse{}, fmt.Errorf("拉取 MusicBrainz 艺术家别名失败: %w", err)
 	}
@@ -209,12 +229,14 @@ func (s *Service) FetchArtistMBAliases(ctx context.Context, profileID int64, mbi
 		if mbKey != "" && mbKey != canonicalKey {
 			seenKey[mbKey] = struct{}{}
 			keys = append(keys, mbKey)
-			rawCandidates = append(rawCandidates, musicbrainzws2.Alias{
-				Name:      mbName,
-				SortName:  artist.SortName,
-				Type:      "Artist name",
-				IsPrimary: true,
-			})
+			rawCandidates = append(
+				rawCandidates, musicbrainzws2.Alias{
+					Name:      mbName,
+					SortName:  artist.SortName,
+					Type:      "Artist name",
+					IsPrimary: true,
+				},
+			)
 		}
 	}
 
@@ -261,6 +283,7 @@ func (s *Service) FetchArtistMBAliases(ctx context.Context, profileID int64, mbi
 		ArtistMBID:    mbid,
 		CanonicalName: canonicalName,
 		Aliases:       options,
+		FromCache:     fromCache,
 	}, nil
 }
 
@@ -289,15 +312,20 @@ func (s *Service) ImportArtistMBAliases(
 		if model.NormalizeArtistAliasKey(name) == model.NormalizeArtistAliasKey(canonical) {
 			continue
 		}
-		_, err := model.UpsertArtistAlias(ctx, &model.ArtistAlias{
-			AliasName:     name,
-			CanonicalName: canonical,
-			Scope:         cmp.Or(strings.TrimSpace(item.Scope), model.ArtistAliasScopeBoth),
-			ArtistMBID:    mbid,
-			Source:        model.ArtistAliasSourceMusicBrainz,
-			Status:        model.ArtistAliasStatusConfirmed,
-		})
+		_, err := model.UpsertArtistAlias(
+			ctx, &model.ArtistAlias{
+				AliasName:     name,
+				CanonicalName: canonical,
+				Scope:         cmp.Or(strings.TrimSpace(item.Scope), model.ArtistAliasScopeBoth),
+				ArtistMBID:    mbid,
+				Source:        model.ArtistAliasSourceMusicBrainz,
+				Status:        model.ArtistAliasStatusConfirmed,
+			},
+		)
 		if err != nil {
+			if errors.Is(err, model.ErrArtistAliasCycle) {
+				continue
+			}
 			return imported, fmt.Errorf("导入别名 %q 失败: %w", name, err)
 		}
 		imported++
@@ -310,7 +338,9 @@ func (s *Service) ImportArtistMBAliases(
 
 // BackfillArtistHistory 执行艺术家历史名称 Dry-Run 预览或事务级纠偏，
 // 可选同时写入 artist_alias 永久映射、热刷新缓存并后台触发全量统计对账。
-func (s *Service) BackfillArtistHistory(ctx context.Context, req model.ArtistBackfillRequest) (*model.ArtistBackfillReport, error) {
+func (s *Service) BackfillArtistHistory(
+	ctx context.Context, req model.ArtistBackfillRequest,
+) (*model.ArtistBackfillReport, error) {
 	report, err := model.BackfillArtistName(ctx, req)
 	if err != nil {
 		return nil, err
@@ -320,14 +350,20 @@ func (s *Service) BackfillArtistHistory(ctx context.Context, req model.ArtistBac
 	}
 
 	if req.SaveAlias {
-		_, err := model.UpsertArtistAlias(ctx, &model.ArtistAlias{
-			AliasName:     strings.TrimSpace(req.SourceArtist),
-			CanonicalName: strings.TrimSpace(req.TargetArtist),
-			Scope:         model.ArtistAliasScopeBoth,
-			ArtistMBID:    strings.TrimSpace(req.TargetArtistMBID),
-			Source:        model.ArtistAliasSourceManual,
-			Status:        model.ArtistAliasStatusConfirmed,
-		})
+		// 纠偏明确以 TargetArtist 为权威规范名，先收敛反向别名并重定向链式别名，避免写入时触发环路冲突。
+		if _, _, err := model.ReconcileReverseAndChainedAliases(ctx, req.SourceArtist, req.TargetArtist); err != nil {
+			return report, fmt.Errorf("历史数据已纠偏，但收敛反向/链式别名失败: %w", err)
+		}
+		_, err := model.UpsertArtistAlias(
+			ctx, &model.ArtistAlias{
+				AliasName:     strings.TrimSpace(req.SourceArtist),
+				CanonicalName: strings.TrimSpace(req.TargetArtist),
+				Scope:         model.ArtistAliasScopeBoth,
+				ArtistMBID:    strings.TrimSpace(req.TargetArtistMBID),
+				Source:        model.ArtistAliasSourceManual,
+				Status:        model.ArtistAliasStatusConfirmed,
+			},
+		)
 		if err != nil {
 			return report, fmt.Errorf("历史数据已纠偏，但写入别名映射失败: %w", err)
 		}
@@ -339,9 +375,11 @@ func (s *Service) BackfillArtistHistory(ctx context.Context, req model.ArtistBac
 	s.invalidateCache(ctx, "api:/api/dashboard/*", "api:/api/albums*", "api:/api/track*")
 
 	if req.RunReconcile {
-		telemetry.GoSafeDetached(ctx, "artist_backfill_reconcile", func(asyncCtx context.Context) {
-			_ = s.RunFullStatsReconcile(asyncCtx)
-		})
+		telemetry.GoSafeDetached(
+			ctx, "artist_backfill_reconcile", func(asyncCtx context.Context) {
+				_ = s.RunFullStatsReconcile(asyncCtx)
+			},
+		)
 	}
 	return report, nil
 }

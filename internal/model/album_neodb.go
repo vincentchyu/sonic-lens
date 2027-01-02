@@ -28,6 +28,12 @@ type AlbumNeoDB struct {
 	RawJSON                string     `gorm:"column:raw_json;type:longtext" json:"raw_json"`
 	FetchedAt              time.Time  `gorm:"column:fetched_at;type:timestamp;default:CURRENT_TIMESTAMP" json:"fetched_at"`
 	ListenedMarkedAt       *time.Time `gorm:"column:listened_marked_at;type:timestamp;default:null" json:"listened_marked_at,omitempty"`
+	ReviewUUID             string     `gorm:"column:review_uuid;type:varchar(64);not null;default:''" json:"review_uuid,omitempty"`
+	ReviewURL              string     `gorm:"column:review_url;type:varchar(255);not null;default:''" json:"review_url,omitempty"`
+	ReviewTitle            string     `gorm:"column:review_title;type:varchar(255);not null;default:''" json:"review_title,omitempty"`
+	ReviewContent          string     `gorm:"column:review_content;type:longtext" json:"review_content,omitempty"`
+	ReviewVisibility       int        `gorm:"column:review_visibility;type:tinyint;not null;default:0" json:"review_visibility"`
+	ReviewSyncedAt         *time.Time `gorm:"column:review_synced_at;type:timestamp;default:null" json:"review_synced_at,omitempty"`
 	CreatedAt              time.Time  `gorm:"column:created_at;type:timestamp;default:CURRENT_TIMESTAMP" json:"created_at"`
 	UpdatedAt              time.Time  `gorm:"column:updated_at;type:timestamp;default:CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP" json:"updated_at"`
 }
@@ -62,8 +68,19 @@ func UpsertAlbumNeoDB(ctx context.Context, record *AlbumNeoDB) error {
 	if err == nil {
 		record.ID = existing.ID
 		record.CreatedAt = existing.CreatedAt
-		if record.ListenedMarkedAt == nil && record.NeoDBUUID == existing.NeoDBUUID {
-			record.ListenedMarkedAt = existing.ListenedMarkedAt
+		if record.NeoDBUUID == existing.NeoDBUUID {
+			if record.ListenedMarkedAt == nil {
+				record.ListenedMarkedAt = existing.ListenedMarkedAt
+			}
+			// 刷新远端专辑元数据时保留本地已记录的个人长评快照。
+			if record.ReviewSyncedAt == nil && existing.ReviewSyncedAt != nil {
+				record.ReviewUUID = existing.ReviewUUID
+				record.ReviewURL = existing.ReviewURL
+				record.ReviewTitle = existing.ReviewTitle
+				record.ReviewContent = existing.ReviewContent
+				record.ReviewVisibility = existing.ReviewVisibility
+				record.ReviewSyncedAt = existing.ReviewSyncedAt
+			}
 		}
 		return db.Save(record).Error
 	}
@@ -81,6 +98,33 @@ func MarkAlbumNeoDBListened(ctx context.Context, albumID int64, markedAt time.Ti
 	return GetDB().WithContext(ctx).Model(&AlbumNeoDB{}).
 		Where("album_id = ?", albumID).
 		Update("listened_marked_at", markedAt).Error
+}
+
+// SaveAlbumNeoDBReview 持久化已发布或从远端同步的 NeoDB 长评快照，方便离线查看与防丢备份。
+func SaveAlbumNeoDBReview(
+	ctx context.Context,
+	albumID int64,
+	reviewUUID string,
+	reviewURL string,
+	title string,
+	content string,
+	visibility int,
+	syncedAt time.Time,
+) error {
+	if albumID <= 0 {
+		return errors.New("专辑 ID 必须大于 0")
+	}
+	updates := map[string]any{
+		"review_uuid":       reviewUUID,
+		"review_url":        reviewURL,
+		"review_title":      title,
+		"review_content":    content,
+		"review_visibility": visibility,
+		"review_synced_at":  syncedAt,
+	}
+	return GetDB().WithContext(ctx).Model(&AlbumNeoDB{}).
+		Where("album_id = ?", albumID).
+		Updates(updates).Error
 }
 
 // DeleteAlbumNeoDBByAlbumID 解除并删除指定专辑的 NeoDB 绑定快照。

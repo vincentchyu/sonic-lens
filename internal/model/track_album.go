@@ -15,9 +15,9 @@ type TrackAlbum struct {
 	TrackID                int64     `gorm:"column:track_id;type:bigint;not null;index:idx_ta_track_album" json:"track_id"`
 	AlbumID                int64     `gorm:"column:album_id;type:bigint;not null;index:idx_ta_track_album;index:idx_ta_album_disc_track" json:"album_id"`
 	TrackNumber            int8      `gorm:"column:track_number;type:tinyint;index:idx_ta_album_disc_track" json:"track_number"`
-	DiscNumber             int8      `gorm:"column:disc_number;type:tinyint;default:1;index:idx_ta_album_disc_track" json:"disc_number"` // 碟号
-	MusicBrainzRecordingID string    `gorm:"column:mb_recording_id;type:varchar(255)" json:"mb_recording_id"`                            // MusicBrainz Recording ID 冗余
-	Track                  string    `gorm:"column:track;type:varchar(255)" json:"track"`                                                // track 冗余
+	DiscNumber             int8      `gorm:"column:disc_number;type:tinyint;default:1;index:idx_ta_album_disc_track" json:"disc_number"`            // 碟号
+	MusicBrainzRecordingID string    `gorm:"column:mb_recording_id;type:varchar(255);index:idx_track_album_mb_recording_id" json:"mb_recording_id"` // MusicBrainz Recording ID 冗余
+	Track                  string    `gorm:"column:track;type:varchar(255)" json:"track"`                                                           // track 冗余
 	CreatedAt              time.Time `gorm:"column:created_at;type:timestamp;default:CURRENT_TIMESTAMP" json:"created_at"`
 	UpdatedAt              time.Time `gorm:"column:updated_at;type:timestamp;default:CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP;index:idx_ta_updated_at" json:"updated_at"`
 }
@@ -208,6 +208,12 @@ func UpsertTrackAlbumTx(tx *gorm.DB, ta *TrackAlbum, isCreate bool) error {
 	return upsertTrackAlbumTx(tx, ta, isCreate, false)
 }
 
+// ForceUpsertTrackAlbumTx 供人工精选维护正式专辑（sync_status=3）时绕过播放链路布局锁，
+// 但保留全部物理位置冲突校验与变更日志记录。
+func ForceUpsertTrackAlbumTx(tx *gorm.DB, ta *TrackAlbum, isCreate bool) error {
+	return upsertTrackAlbumTx(tx, ta, isCreate, true)
+}
+
 func GetOrCreateTrackAlbum(ctx context.Context, ta *TrackAlbum) error {
 	return upsertTrackAlbumTx(GetDB().WithContext(ctx), ta, false, false)
 }
@@ -291,9 +297,21 @@ func ClearTrackAlbumMBRecordingIDByAlbumID(ctx context.Context, albumID int64) e
 	return ClearTrackAlbumMBRecordingIDByAlbumIDTx(GetDB().WithContext(ctx), albumID)
 }
 
-// ClearTrackAlbumMBRecordingIDByAlbumIDTx 在事务内清空专辑下全部 TrackAlbum 的 MusicBrainz 录音 ID。
+// ClearTrackAlbumMBRecordingIDByAlbumIDTx 在事务内清空专辑下全部 TrackAlbum 的 MusicBrainz 录音 ID，并同步清理关联 Track 的 music_brainz_id。
 func ClearTrackAlbumMBRecordingIDByAlbumIDTx(tx *gorm.DB, albumID int64) error {
-	return tx.Model(&TrackAlbum{}).Where("album_id = ?", albumID).Update("mb_recording_id", "").Error
+	var trackIDs []int64
+	if err := tx.Model(&TrackAlbum{}).Where("album_id = ?", albumID).Pluck("track_id", &trackIDs).Error; err != nil {
+		return err
+	}
+	if err := tx.Model(&TrackAlbum{}).Where("album_id = ?", albumID).Update("mb_recording_id", "").Error; err != nil {
+		return err
+	}
+	if len(trackIDs) > 0 {
+		if err := tx.Model(&Track{}).Where("id IN ?", trackIDs).Update("music_brainz_id", "").Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // SaveTrackAlbumTx 在事务内保存 TrackAlbum 记录。

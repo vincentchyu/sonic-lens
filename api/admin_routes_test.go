@@ -43,7 +43,7 @@ func TestAdminRoutesWhitelistAndOverview(t *testing.T) {
 
 	router := gin.New()
 	adminService := admin.NewService(admin.Dependencies{})
-	registerAdminRoutes(router, adminService)
+	registerAdminRoutes(router, adminService, nil)
 
 	// 1. 非白名单快照表名必须返回 400
 	reqBad := httptest.NewRequest(http.MethodGet, "/api/admin/stats-tables/not_allowed_table", nil)

@@ -225,3 +225,58 @@ func TestParseJSONStepReclaimsEscapedTopLevelSections(t *testing.T) {
 	require.NotContains(t, res.AnalysisBySection, "background_info")
 	require.NotContains(t, res.AnalysisBySection, "era_context")
 }
+
+func TestExecuteAlbumAnalysisWithRetryReportsRetryProgress(t *testing.T) {
+	oldSleep := albumAnalysisRetrySleep
+	albumAnalysisRetrySleep = func(_ context.Context, _ time.Duration) error {
+		return nil
+	}
+	t.Cleanup(
+		func() {
+			albumAnalysisRetrySleep = oldSleep
+		},
+	)
+
+	var events []common.InsightJobProgressEvent
+	ctx := common.WithInsightJobProgressReporter(
+		t.Context(),
+		func(_ context.Context, event common.InsightJobProgressEvent) {
+			events = append(events, event)
+		},
+	)
+
+	attempts := 0
+	res, err := executeAlbumAnalysisWithRetry(
+		ctx, "gemini", func(_ context.Context) (*AlbumAnalysisResult, error) {
+			attempts++
+			switch attempts {
+			case 1:
+				return nil, errors.New("unexpected EOF")
+			case 2:
+				return &AlbumAnalysisResult{AnalysisSummary: "..."}, nil
+			default:
+				return &AlbumAnalysisResult{AnalysisSummary: "整专完成有效综合分析。"}, nil
+			}
+		},
+	)
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	require.Equal(t, "整专完成有效综合分析。", res.AnalysisSummary)
+	require.Equal(t, 3, attempts)
+	require.Len(t, events, 2)
+	require.Equal(t, common.InsightJobStepAlbumSynthesis, events[0].StepCode)
+	require.Equal(t, common.InsightJobStepStatusRunning, events[0].Status)
+	require.Equal(t, 1, events[0].Attempt)
+	require.Equal(t, 2, events[1].Attempt)
+
+	// 验证 context.Canceled 不会无意义重试
+	canceledAttempts := 0
+	_, cancelErr := executeAlbumAnalysisWithRetry(
+		t.Context(), "gemini", func(_ context.Context) (*AlbumAnalysisResult, error) {
+			canceledAttempts++
+			return nil, context.Canceled
+		},
+	)
+	require.ErrorIs(t, cancelErr, context.Canceled)
+	require.Equal(t, 1, canceledAttempts)
+}

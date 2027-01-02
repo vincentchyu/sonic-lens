@@ -23,13 +23,23 @@ import (
 
 var (
 	scrobbleDispatchScrobble         = defaultScrobbleDispatch
-	scrobbleDispatchScrobbleDetailed = func(ctx context.Context, req scrobbleprovider.TrackPayload) map[scrobbleprovider.ProviderName]scrobbleprovider.ScrobbleProviderResult { return scrobbleprovider.DefaultDispatcher().ScrobbleDetailed(ctx, req) }
-	scrobbleDispatchNowPlaying       = func(ctx context.Context, req scrobbleprovider.TrackPayload) error { return scrobbleprovider.DefaultDispatcher().UpdateNowPlaying(ctx, req) }
-	scrobbleDispatchProbeFavs        = func(ctx context.Context, req scrobbleprovider.TrackPayload) map[scrobbleprovider.ProviderName]scrobbleprovider.FavoriteProbeResult { return scrobbleprovider.DefaultDispatcher().ProbeFavorites(ctx, req) }
-	artworkEnsureAlbumCover          = artworklogic.EnsureAlbumCover
-	cacheGetEnglishGenre             = cache.GetEnglishGenre
-	timeNow                          = time.Now
-	playbackInsertRetryDelays        = []time.Duration{2 * time.Second, 5 * time.Second}
+	scrobbleDispatchScrobbleDetailed = func(
+		ctx context.Context, req scrobbleprovider.TrackPayload,
+	) map[scrobbleprovider.ProviderName]scrobbleprovider.ScrobbleProviderResult {
+		return scrobbleprovider.DefaultDispatcher().ScrobbleDetailed(ctx, req)
+	}
+	scrobbleDispatchNowPlaying = func(ctx context.Context, req scrobbleprovider.TrackPayload) error {
+		return scrobbleprovider.DefaultDispatcher().UpdateNowPlaying(ctx, req)
+	}
+	scrobbleDispatchProbeFavs = func(
+		ctx context.Context, req scrobbleprovider.TrackPayload,
+	) map[scrobbleprovider.ProviderName]scrobbleprovider.FavoriteProbeResult {
+		return scrobbleprovider.DefaultDispatcher().ProbeFavorites(ctx, req)
+	}
+	artworkEnsureAlbumCover   = artworklogic.EnsureAlbumCover
+	cacheGetEnglishGenre      = cache.GetEnglishGenre
+	timeNow                   = time.Now
+	playbackInsertRetryDelays = []time.Duration{2 * time.Second, 5 * time.Second}
 )
 
 func defaultScrobbleDispatch(ctx context.Context, req scrobbleprovider.TrackPayload) error {
@@ -41,6 +51,19 @@ const (
 	lastfmFavoriteNegativeProbeMax      = 2 * time.Minute
 	mobileScrobbleDuplicateWindow       = 60 * time.Second
 )
+
+// resolveCanonicalAlbumForPlayback 返回用于收藏探测、NowPlaying、封面解析与 Scrobble 外发的权威专辑名；
+// 落库 track_play_records.album 必须继续使用 input.Album 原始上报值。
+func resolveCanonicalAlbumForPlayback(input PlaybackEventInput) string {
+	owner := fallbackAlbumArtist(input.AlbumArtist, input.Artist)
+	if owner == "" || strings.TrimSpace(input.Album) == "" {
+		return input.Album
+	}
+	if res, ok := common.ResolveAlbumAlias(owner, input.Album); ok && strings.TrimSpace(res.CanonicalTitle) != "" {
+		return strings.TrimSpace(res.CanonicalTitle)
+	}
+	return input.Album
+}
 
 func allowsLastfmNowPlaying(playerSource common.PlayerType) bool {
 	return playerSource != common.PlayerFoobar2000
@@ -247,9 +270,10 @@ func (s *TrackServiceImpl) ProbeAndSyncTrackFavorite(
 	result := TrackFavoriteProbeResult{
 		Confidence: input.Metadata.Confidence,
 	}
+	canonicalAlbum := resolveCanonicalAlbumForPlayback(input)
 	projectionInput := FavoriteProjectionInput{
 		Artist:        input.Artist,
-		Album:         input.Album,
+		Album:         canonicalAlbum,
 		AlbumSubtitle: input.AlbumSubtitle,
 		Track:         input.Track,
 		TrackNumber:   input.TrackNumber,
@@ -326,7 +350,8 @@ func (s *TrackServiceImpl) ProbeAndSyncTrackFavorite(
 	if err := s.withLikeWriteLock(
 		ctx, lockKey, func() error {
 			currentTrack, _ := modelGetTrackByIdentityWithSubtitle(
-				ctx, input.Artist, input.Album, input.AlbumSubtitle, input.Track, input.TrackNumber, input.DiscNumber,
+				ctx, input.Artist, canonicalAlbum, input.AlbumSubtitle, input.Track, input.TrackNumber,
+				input.DiscNumber,
 			)
 			trackAppleFav := currentTrack != nil && currentTrack.IsAppleMusicFav
 			trackLastFmFav := currentTrack != nil && currentTrack.IsLastFmFav
@@ -340,7 +365,7 @@ func (s *TrackServiceImpl) ProbeAndSyncTrackFavorite(
 					projection, err := s.SetTrackFavorite(
 						ctx,
 						input.Artist,
-						input.Album,
+						canonicalAlbum,
 						input.Track,
 						model.TrackFavoriteEventSourceAppleMusic,
 						true,
@@ -353,7 +378,7 @@ func (s *TrackServiceImpl) ProbeAndSyncTrackFavorite(
 				projection, err := s.SetTrackFavorite(
 					ctx,
 					input.Artist,
-					input.Album,
+					canonicalAlbum,
 					input.Track,
 					model.TrackFavoriteEventSourceLastFm,
 					true,
@@ -427,12 +452,13 @@ func (s *TrackServiceImpl) HandleNowPlayingStarted(ctx context.Context, input Pl
 		)
 		return
 	}
+	canonicalAlbum := resolveCanonicalAlbumForPlayback(input)
 	mbids := resolvedMBIDsForInput(ctx, input, 0)
 	req := scrobbleprovider.TrackPayload{
 		Artist:        input.Artist,
 		AlbumArtist:   fallbackAlbumArtist(input.AlbumArtist, input.Artist),
 		Track:         input.Track,
-		Album:         input.Album,
+		Album:         canonicalAlbum,
 		TrackNumber:   int64(input.TrackNumber),
 		DiscNumber:    int64(input.DiscNumber),
 		DurationSec:   input.Duration,
@@ -468,6 +494,7 @@ func (s *TrackServiceImpl) HandleTrackPlaybackThreshold(
 		zap.Int8("track_number", input.TrackNumber),
 		zap.Int8("disc_number", input.DiscNumber),
 	)
+	canonicalAlbum := resolveCanonicalAlbumForPlayback(input)
 	playedAt := input.PlaybackStartedAt.UTC()
 	albumArtist := fallbackAlbumArtist(input.AlbumArtist, input.Artist)
 	initialMBIDs := resolvedMBIDsForInput(ctx, input, 0)
@@ -543,7 +570,9 @@ func (s *TrackServiceImpl) HandleTrackPlaybackThreshold(
 		if playRecord != nil {
 			storedGenre = playRecord.Genre
 		}
-		genreName := modelNormalizeGenre(nil, cmp.Or(strings.TrimSpace(storedGenre), strings.TrimSpace(input.Metadata.Genre)))
+		genreName := modelNormalizeGenre(
+			nil, cmp.Or(strings.TrimSpace(storedGenre), strings.TrimSpace(input.Metadata.Genre)),
+		)
 		if genreName != "" {
 			if genreErr := modelIncrementGenrePlayCount(ctx, genreName); genreErr != nil {
 				log.Warn(ctx, "HandleTrackPlaybackThreshold increment genre play count err", zap.Error(genreErr))
@@ -570,7 +599,7 @@ func (s *TrackServiceImpl) HandleTrackPlaybackThreshold(
 							AlbumID:           stored.AlbumID,
 							AlbumArtist:       input.AlbumArtist,
 							Artist:            input.Artist,
-							Album:             input.Album,
+							Album:             canonicalAlbum,
 							AlbumSubtitle:     input.Metadata.AlbumSubtitle,
 							CoverArtURL:       input.CoverArtURL,
 							CoverArtMime:      input.CoverArtMime,
@@ -581,10 +610,15 @@ func (s *TrackServiceImpl) HandleTrackPlaybackThreshold(
 					}
 				}
 
-				if metadataErr := modelUpdateAlbumTitleMetadataByID(
-					ctx, stored.AlbumID, input.AlbumTitleMetadata,
-				); metadataErr != nil {
-					log.Warn(ctx, "HandleTrackPlaybackThreshold update album title metadata err", zap.Error(metadataErr))
+				// 仅在原报与规范名一致时回写标题元数据，防止本地化译名覆盖权威专辑元信息。
+				if canonicalAlbum == input.Album {
+					if metadataErr := modelUpdateAlbumTitleMetadataByID(
+						ctx, stored.AlbumID, input.AlbumTitleMetadata,
+					); metadataErr != nil {
+						log.Warn(
+							ctx, "HandleTrackPlaybackThreshold update album title metadata err", zap.Error(metadataErr),
+						)
+					}
 				}
 			}
 		}
@@ -593,7 +627,7 @@ func (s *TrackServiceImpl) HandleTrackPlaybackThreshold(
 	// 4. 本地流水与归因就绪后，补齐规范曲名与 MBID 并经调度中枢推送（任一端成功即回写 scrobbled=true）
 	if allowsLastfmScrobble(input.PlayerSource) {
 		scrobbleArtist := input.Artist
-		scrobbleAlbum := input.Album
+		scrobbleAlbum := canonicalAlbum
 		scrobbleTrack := input.Track
 		if resolvedTrackID > 0 && modelGetTrackByID != nil {
 			if canonicalTrack, err := modelGetTrackByID(ctx, resolvedTrackID); err == nil && canonicalTrack != nil {
@@ -678,7 +712,7 @@ func (s *TrackServiceImpl) HandleTrackPlaybackThreshold(
 		if _, favErr := s.SetTrackFavorite(
 			ctx,
 			input.Artist,
-			input.Album,
+			canonicalAlbum,
 			input.Track,
 			model.TrackFavoriteEventSourceAppleMusic,
 			true,
@@ -799,7 +833,9 @@ func (s *TrackServiceImpl) IngestAppleMusicPlaybackBatch(
 			PlayTime: time.Unix(eventInput.PlaybackStartedAt.UTC().Unix(), 0),
 			Source:   string(common.PlayerAppleMusic),
 		}
-		if isDup, dupErr := modelIsDuplicateTrackPlayRecord(ctx, probeRecord, mobileScrobbleDuplicateWindow); dupErr != nil {
+		if isDup, dupErr := modelIsDuplicateTrackPlayRecord(
+			ctx, probeRecord, mobileScrobbleDuplicateWindow,
+		); dupErr != nil {
 			log.Warn(
 				ctx,
 				"IngestAppleMusicPlaybackBatch 检查重复听歌流水失败",
@@ -966,7 +1002,7 @@ func resolvedMBIDsForInput(ctx context.Context, input PlaybackEventInput, knownA
 	return resolveScrobbleMBIDs(
 		ctx,
 		input.Artist,
-		input.Album,
+		resolveCanonicalAlbumForPlayback(input),
 		input.AlbumSubtitle,
 		input.Track,
 		input.TrackNumber,
@@ -981,11 +1017,12 @@ func (s *TrackServiceImpl) backfillListenBrainzFavorite(
 	input PlaybackEventInput,
 	projectionInput FavoriteProjectionInput,
 ) (TrackFavoriteProjection, bool, error) {
+	canonicalAlbum := resolveCanonicalAlbumForPlayback(input)
 	mbids := resolvedMBIDsForInput(ctx, input, 0)
 	payload := scrobbleprovider.TrackPayload{
 		Artist:        input.Artist,
 		AlbumArtist:   fallbackAlbumArtist(input.AlbumArtist, input.Artist),
-		Album:         input.Album,
+		Album:         canonicalAlbum,
 		Track:         input.Track,
 		TrackNumber:   int64(input.TrackNumber),
 		DiscNumber:    int64(input.DiscNumber),
@@ -1025,7 +1062,7 @@ func (s *TrackServiceImpl) backfillListenBrainzFavorite(
 	params := model.SetFavoriteParams{
 		Ctx:           ctx,
 		Artist:        input.Artist,
-		Album:         input.Album,
+		Album:         canonicalAlbum,
 		Track:         input.Track,
 		IsFavorite:    true,
 		TrackMetadata: metadata,
@@ -1087,7 +1124,10 @@ func (s *TrackServiceImpl) probeLastfmFavorite(
 			continue
 		}
 		if res.Err != nil && !res.Degraded {
-			log.Warn(ctx, "ProbeAndSyncTrackFavorite 远端收藏探测失败", zap.String("provider", string(provider)), zap.Error(res.Err))
+			log.Warn(
+				ctx, "ProbeAndSyncTrackFavorite 远端收藏探测失败", zap.String("provider", string(provider)),
+				zap.Error(res.Err),
+			)
 			continue
 		}
 		if res.Known {
@@ -1154,7 +1194,9 @@ func (s *TrackServiceImpl) getCachedLastfmFavorite(
 	return cached.probe, true
 }
 
-func (s *TrackServiceImpl) getLastfmFavoriteSnapshot(cacheKey string, version uint64) (remoteFavoriteProbeSnapshot, bool) {
+func (s *TrackServiceImpl) getLastfmFavoriteSnapshot(cacheKey string, version uint64) (
+	remoteFavoriteProbeSnapshot, bool,
+) {
 	s.lastfmFavoriteMu.Lock()
 	defer s.lastfmFavoriteMu.Unlock()
 

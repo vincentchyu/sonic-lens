@@ -41,6 +41,17 @@ func newGeminiProvider(cfg config.GeminiConfig) (LLMProvider, error) {
 	return newGeminiProviderFactory(cfg).Create("")
 }
 
+func newGeminiHTTPTransport() http.RoundTripper {
+	if defaultTransport, ok := http.DefaultTransport.(*http.Transport); ok {
+		cloned := defaultTransport.Clone()
+		cloned.Proxy = http.ProxyFromEnvironment
+		return cloned
+	}
+	return &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+	}
+}
+
 func newGeminiProviderFactory(cfg config.GeminiConfig) providerFactory {
 	factory := &geminiProviderFactory{cfg: cfg}
 	if !factory.hasConfig() {
@@ -51,9 +62,7 @@ func newGeminiProviderFactory(cfg config.GeminiConfig) providerFactory {
 			APIKey: resolveGeminiAPIKey(cfg),
 			HTTPClient: telemetry.WrapHTTPClient(
 				&http.Client{
-					Transport: &http.Transport{
-						Proxy: http.ProxyFromEnvironment,
-					},
+					Transport: newGeminiHTTPTransport(),
 				},
 			),
 			HTTPOptions: genai.HTTPOptions{
@@ -273,8 +282,18 @@ func (p *GeminiProvider) analyzeTrackSingleStep(
 	return result, nil
 }
 
-// AnalyzeAlbum 调 Gemini API，对专辑聚合上下文进行深度解析。
+// AnalyzeAlbum 调 Gemini API，对专辑聚合上下文进行深度解析（含统一退避重试与结果校验）。
 func (p *GeminiProvider) AnalyzeAlbum(
+	ctx context.Context, req AlbumAnalysisRequest,
+) (*AlbumAnalysisResult, error) {
+	return executeAlbumAnalysisWithRetry(
+		ctx, p.ProviderName, func(attemptCtx context.Context) (*AlbumAnalysisResult, error) {
+			return p.analyzeAlbumOnce(attemptCtx, req)
+		},
+	)
+}
+
+func (p *GeminiProvider) analyzeAlbumOnce(
 	ctx context.Context, req AlbumAnalysisRequest,
 ) (*AlbumAnalysisResult, error) {
 	startTime := time.Now()
@@ -332,9 +351,137 @@ func (p *GeminiProvider) AnalyzeAlbum(
 		p.SaveAlbumCallLog(ctx, req, requestJSON, respJSON, err, startTime, "sync")
 		return nil, err
 	}
+	if err := result.Validate(); err != nil {
+		log.Warn(ctx, "校验Gemini专辑分析响应未通过", zap.Error(err), zap.String("raw", raw))
+		p.SaveAlbumCallLog(ctx, req, requestJSON, respJSON, err, startTime, "sync")
+		return nil, err
+	}
 
 	p.SaveAlbumCallLog(ctx, req, requestJSON, respJSON, nil, startTime, "sync")
 	result.LLMProvider = "gemini:" + p.model
+	return result, nil
+}
+
+// DistillFeedback 调 Gemini API 将长文/多轮用户评价提纯为自包含修订指令。
+func (p *GeminiProvider) DistillFeedback(
+	ctx context.Context, req FeedbackDistillRequest,
+) (*FeedbackDistillResult, error) {
+	startTime := time.Now()
+	userPrompt := buildFeedbackDistillUserPrompt(req)
+	systemPrompt := buildFeedbackDistillSystemPromptWithoutSchema(req)
+	requestPayload := map[string]any{
+		"model":                p.model,
+		"contents":             []string{userPrompt},
+		"system_instruction":   systemPrompt,
+		"response_mime_type":   "application/json",
+		"response_json_schema": GetFeedbackDistillSchema(),
+		"thinking_config": map[string]any{
+			"include_thoughts": false,
+			"thinking_level":   "low",
+		},
+	}
+	requestBytes, _ := json.Marshal(requestPayload)
+	requestJSON := string(requestBytes)
+
+	gResult, err := p.client.Models.GenerateContent(
+		ctx,
+		p.model,
+		genai.Text(userPrompt),
+		&genai.GenerateContentConfig{
+			Temperature: genai.Ptr(float32(DefaultInsightTemperature)),
+			ThinkingConfig: &genai.ThinkingConfig{
+				IncludeThoughts: false,
+				ThinkingLevel:   genai.ThinkingLevelLow,
+			},
+			SystemInstruction:  genai.NewContentFromText(systemPrompt, genai.RoleUser),
+			ResponseMIMEType:   "application/json",
+			ResponseJsonSchema: GetFeedbackDistillSchema(),
+		},
+	)
+	if err != nil {
+		log.Warn(ctx, "调用Gemini反馈提纯失败", zap.Error(err))
+		p.SaveFeedbackDistillCallLog(ctx, req, requestJSON, "", err, startTime)
+		return nil, err
+	}
+
+	respText := gResult.Text()
+	respBytes, _ := json.Marshal(gResult)
+	respJSON := string(respBytes)
+
+	result, raw, err := ParseFeedbackDistillResult(respText)
+	if err != nil {
+		log.Warn(ctx, "解析Gemini反馈提纯响应失败", zap.Error(err), zap.String("raw", raw))
+		p.SaveFeedbackDistillCallLog(ctx, req, requestJSON, respJSON, err, startTime)
+		return nil, err
+	}
+	if err := result.Validate(); err != nil {
+		log.Warn(ctx, "校验Gemini反馈提纯响应未通过", zap.Error(err), zap.String("raw", raw))
+		p.SaveFeedbackDistillCallLog(ctx, req, requestJSON, respJSON, err, startTime)
+		return nil, err
+	}
+
+	p.SaveFeedbackDistillCallLog(ctx, req, requestJSON, respJSON, nil, startTime)
+	return result, nil
+}
+
+// FactCheck 调 Gemini API 对曲目或专辑音眸执行客观事实核查，返回局部 Diff 报告。
+func (p *GeminiProvider) FactCheck(ctx context.Context, req FactCheckRequest) (*FactCheckResult, error) {
+	startTime := time.Now()
+	userPrompt := buildFactCheckUserPrompt(req)
+	systemPrompt := buildFactCheckSystemPromptWithoutSchema(req)
+	requestPayload := map[string]any{
+		"model":                p.model,
+		"contents":             []string{userPrompt},
+		"system_instruction":   systemPrompt,
+		"response_mime_type":   "application/json",
+		"response_json_schema": GetFactCheckSchema(),
+		"thinking_config": map[string]any{
+			"include_thoughts": false,
+			"thinking_level":   "low",
+		},
+	}
+	requestBytes, _ := json.Marshal(requestPayload)
+	requestJSON := string(requestBytes)
+
+	gResult, err := p.client.Models.GenerateContent(
+		ctx,
+		p.model,
+		genai.Text(userPrompt),
+		&genai.GenerateContentConfig{
+			Temperature: genai.Ptr(float32(0.2)),
+			ThinkingConfig: &genai.ThinkingConfig{
+				IncludeThoughts: false,
+				ThinkingLevel:   genai.ThinkingLevelLow,
+			},
+			SystemInstruction:  genai.NewContentFromText(systemPrompt, genai.RoleUser),
+			ResponseMIMEType:   "application/json",
+			ResponseJsonSchema: GetFactCheckSchema(),
+		},
+	)
+	if err != nil {
+		log.Warn(ctx, "调用Gemini事实核查失败", zap.Error(err))
+		p.SaveFactCheckCallLog(ctx, req, requestJSON, "", err, startTime)
+		return nil, err
+	}
+
+	respText := gResult.Text()
+	respBytes, _ := json.Marshal(gResult)
+	respJSON := string(respBytes)
+
+	result, raw, err := ParseFactCheckResult(respText)
+	if err != nil {
+		log.Warn(ctx, "解析Gemini事实核查响应失败", zap.Error(err), zap.String("raw", raw))
+		p.SaveFactCheckCallLog(ctx, req, requestJSON, respJSON, err, startTime)
+		return nil, err
+	}
+	if err := result.Validate(); err != nil {
+		log.Warn(ctx, "校验Gemini事实核查响应未通过", zap.Error(err), zap.String("raw", raw))
+		p.SaveFactCheckCallLog(ctx, req, requestJSON, respJSON, err, startTime)
+		return nil, err
+	}
+
+	result.CheckerProvider = "gemini:" + p.model
+	p.SaveFactCheckCallLog(ctx, req, requestJSON, respJSON, nil, startTime)
 	return result, nil
 }
 

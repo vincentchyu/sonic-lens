@@ -23,7 +23,9 @@ var allowedPendingWorkItemUpdateFields = []string{
 }
 
 // UpdatePendingWorkItem 修正待归因工单底层字段或草稿 JSON。
-func (s *Service) UpdatePendingWorkItem(ctx context.Context, id int64, fields map[string]any) (*model.PendingAlbumWorkItem, error) {
+func (s *Service) UpdatePendingWorkItem(
+	ctx context.Context, id int64, fields map[string]any,
+) (*model.PendingAlbumWorkItem, error) {
 	filtered := filterAllowedFields(fields, allowedPendingWorkItemUpdateFields)
 	if len(filtered) == 0 {
 		return nil, errors.New("未提供任何可更新的工单字段")
@@ -33,14 +35,18 @@ func (s *Service) UpdatePendingWorkItem(ctx context.Context, id int64, fields ma
 
 // ResetPendingWorkItem 将卡死或失败的待归因工单重置为 pending 状态并清空错误信息。
 func (s *Service) ResetPendingWorkItem(ctx context.Context, id int64) (*model.PendingAlbumWorkItem, error) {
-	return model.AdminUpdatePendingWorkItem(ctx, id, map[string]any{
-		"status":     "pending",
-		"last_error": "",
-	})
+	return model.AdminUpdatePendingWorkItem(
+		ctx, id, map[string]any{
+			"status":     "pending",
+			"last_error": "",
+		},
+	)
 }
 
 // ListReleaseMBs 分页检索 MusicBrainz 发行缓存。
-func (s *Service) ListReleaseMBs(ctx context.Context, keyword string, albumID int64, limit, offset int) ([]*model.ReleaseMB, int64, error) {
+func (s *Service) ListReleaseMBs(
+	ctx context.Context, keyword string, albumID int64, limit, offset int,
+) ([]*model.ReleaseMB, int64, error) {
 	return model.AdminListReleaseMBs(ctx, keyword, albumID, limit, offset)
 }
 
@@ -76,15 +82,23 @@ func (s *Service) RefreshReleaseMB(ctx context.Context, id int64) (*model.Releas
 	return model.AdminGetReleaseMBByID(ctx, id)
 }
 
-// LookupReleaseMBDetail 通过 MusicBrainz Lookup 接口拉取包含碟片与曲目列表的完整发行详情；
-// 若传入的 releaseMBID 在库中存在则同步回写最新缓存。
+// LookupReleaseMBDetail 优先命中 core/musicbrainz 统一 7 天缓存，未命中时拉取完整发行详情并写回缓存。
 func (s *Service) LookupReleaseMBDetail(ctx context.Context, releaseMBID int64, mbid string) (*model.ReleaseMB, error) {
+	item, _, err := s.LookupReleaseMBDetailWithOptions(ctx, releaseMBID, mbid, false, false)
+	return item, err
+}
+
+// LookupReleaseMBDetailWithOptions 通过 core/musicbrainz 统一缓存网关拉取发行详情；
+// cacheOnly=true 时仅查缓存不回源，forceRefresh=true 时强制跳过缓存重新拉取并刷新 TTL。
+func (s *Service) LookupReleaseMBDetailWithOptions(
+	ctx context.Context, releaseMBID int64, mbid string, forceRefresh, cacheOnly bool,
+) (*model.ReleaseMB, bool, error) {
 	trimmedMBID := strings.TrimSpace(mbid)
 	var existing *model.ReleaseMB
 	if releaseMBID > 0 {
 		row, err := model.AdminGetReleaseMBByID(ctx, releaseMBID)
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, fmt.Errorf("查询 release_mb %d 失败: %w", releaseMBID, err)
+			return nil, false, fmt.Errorf("查询 release_mb %d 失败: %w", releaseMBID, err)
 		}
 		// 仅当未传 mbid 或库中记录的 mbid 与请求 mbid 一致时才复用该缓存行，
 		// 防止未落库候选的序号 ID 误撞库中其他专辑的历史记录并覆写其 JSON。
@@ -94,32 +108,50 @@ func (s *Service) LookupReleaseMBDetail(ctx context.Context, releaseMBID int64, 
 		}
 	}
 	if trimmedMBID == "" {
-		return nil, errors.New("mbid 必填")
+		return nil, false, errors.New("mbid 必填")
+	}
+
+	var fromCache bool
+	lookupCtx := coremusicbrainz.WithCacheObserver(ctx, &fromCache)
+	if forceRefresh {
+		lookupCtx = coremusicbrainz.WithForceRefresh(lookupCtx)
+	} else if cacheOnly {
+		lookupCtx = coremusicbrainz.WithCacheOnly(lookupCtx)
 	}
 
 	release, err := coremusicbrainz.LookupRelease(
-		ctx,
+		lookupCtx,
 		mbtypes.MBID(trimmedMBID),
 		musicbrainzws2.IncludesFilter{
 			Includes: []string{"recordings", "media", "artist-credits", "genres", "release-groups"},
 		},
 	)
 	if err != nil {
-		return nil, fmt.Errorf("从 MusicBrainz 拉取发行版 %s 详情失败: %w", trimmedMBID, err)
+		if errors.Is(err, coremusicbrainz.ErrCacheMiss) {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("从 MusicBrainz 拉取发行版 %s 详情失败: %w", trimmedMBID, err)
 	}
 	raw, err := json.Marshal(release)
 	if err != nil {
-		return nil, fmt.Errorf("序列化 MusicBrainz 发行版 %s 详情失败: %w", trimmedMBID, err)
+		return nil, false, fmt.Errorf("序列化 MusicBrainz 发行版 %s 详情失败: %w", trimmedMBID, err)
 	}
 	jsonData := string(raw)
 
-	if existing != nil {
+	if fromCache && existing != nil {
+		copied := *existing
+		copied.Name = cmp.Or(release.Title, copied.Name)
+		copied.JSONData = jsonData
+		return &copied, true, nil
+	}
+
+	if !fromCache && existing != nil {
 		updated, updateErr := model.AdminUpdateReleaseMBDetail(ctx, existing.ID, release.Title, jsonData)
 		if updateErr != nil {
-			return nil, fmt.Errorf("回写 release_mb %d 详情缓存失败: %w", existing.ID, updateErr)
+			return nil, false, fmt.Errorf("回写 release_mb %d 详情缓存失败: %w", existing.ID, updateErr)
 		}
 		s.invalidateCache(ctx, "api:/api/musicbrainz/*")
-		return updated, nil
+		return updated, false, nil
 	}
 
 	return &model.ReleaseMB{
@@ -127,11 +159,13 @@ func (s *Service) LookupReleaseMBDetail(ctx context.Context, releaseMBID int64, 
 		MBID:     trimmedMBID,
 		Name:     release.Title,
 		JSONData: jsonData,
-	}, nil
+	}, fromCache, nil
 }
 
 // ListAlbumReleaseMBs 全局联表分页查询专辑与 MB 的绑定关系。
-func (s *Service) ListAlbumReleaseMBs(ctx context.Context, keyword string, confirmed *bool, limit, offset int) ([]model.AdminAlbumReleaseMBRow, int64, error) {
+func (s *Service) ListAlbumReleaseMBs(
+	ctx context.Context, keyword string, confirmed *bool, limit, offset int,
+) ([]model.AdminAlbumReleaseMBRow, int64, error) {
 	return model.AdminListAlbumReleaseMBs(ctx, keyword, confirmed, limit, offset)
 }
 
@@ -147,7 +181,9 @@ func (s *Service) CreateAlbumReleaseMB(ctx context.Context, item *model.AlbumRel
 var allowedAlbumReleaseMBUpdateFields = []string{"release_mb_id", "mbid", "confirmed"}
 
 // UpdateAlbumReleaseMB 更新专辑 MB 绑定确认状态或 MBID。
-func (s *Service) UpdateAlbumReleaseMB(ctx context.Context, id int64, fields map[string]any) (*model.AlbumReleaseMB, error) {
+func (s *Service) UpdateAlbumReleaseMB(ctx context.Context, id int64, fields map[string]any) (
+	*model.AlbumReleaseMB, error,
+) {
 	filtered := filterAllowedFields(fields, allowedAlbumReleaseMBUpdateFields)
 	if len(filtered) == 0 {
 		return nil, errors.New("未提供任何可更新的绑定字段")
@@ -170,7 +206,9 @@ func (s *Service) DeleteAlbumReleaseMB(ctx context.Context, id int64) error {
 }
 
 // ListAlbumNeoDBs 全局联表分页查询 NeoDB 绑定资料。
-func (s *Service) ListAlbumNeoDBs(ctx context.Context, keyword string, confirmed *bool, limit, offset int) ([]model.AdminAlbumNeoDBRow, int64, error) {
+func (s *Service) ListAlbumNeoDBs(
+	ctx context.Context, keyword string, confirmed *bool, limit, offset int,
+) ([]model.AdminAlbumNeoDBRow, int64, error) {
 	return model.AdminListAlbumNeoDBs(ctx, keyword, confirmed, limit, offset)
 }
 

@@ -22,9 +22,14 @@ type ArtistProfile struct {
 	AvatarMime          string `gorm:"column:avatar_mime;type:varchar(128)" json:"avatar_mime"`
 	AvatarObjectKey     string `gorm:"column:avatar_object_key;type:varchar(512);index:idx_artist_profile_avatar_object_key" json:"avatar_object_key"`
 	// AvatarSourceMeta 保存最近一次外部头像拉取的原始响应 JSON，用于溯源核对来源与候选图片。
-	AvatarSourceMeta string    `gorm:"column:avatar_source_meta;type:text" json:"avatar_source_meta"`
-	CreatedAt        time.Time `gorm:"column:created_at;type:timestamp;default:CURRENT_TIMESTAMP" json:"created_at"`
-	UpdatedAt        time.Time `gorm:"column:updated_at;type:timestamp;default:CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP" json:"updated_at"`
+	AvatarSourceMeta string     `gorm:"column:avatar_source_meta;type:text" json:"avatar_source_meta"`
+	Bio              string     `gorm:"column:bio;type:text" json:"bio"`
+	BioSource        string     `gorm:"column:bio_source;type:varchar(64);not null;default:''" json:"bio_source"`
+	BioSourceURL     string     `gorm:"column:bio_source_url;type:varchar(512);not null;default:''" json:"bio_source_url"`
+	BioUpdatedAt     *time.Time `gorm:"column:bio_updated_at;type:timestamp;default:null" json:"bio_updated_at"`
+	BioMeta          string     `gorm:"column:bio_meta;type:text" json:"bio_meta"`
+	CreatedAt        time.Time  `gorm:"column:created_at;type:timestamp;default:CURRENT_TIMESTAMP" json:"created_at"`
+	UpdatedAt        time.Time  `gorm:"column:updated_at;type:timestamp;default:CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP" json:"updated_at"`
 }
 
 func (ArtistProfile) TableName() string {
@@ -37,7 +42,28 @@ func ListArtistProfiles(ctx context.Context, limit, offset int, keyword string) 
 }
 
 // ListArtistProfilesWithFilter 返回支持缺头像筛选的艺术家资料分页结果。
-func ListArtistProfilesWithFilter(ctx context.Context, limit, offset int, keyword string, missingAvatarOnly bool) ([]ArtistProfile, int64, error) {
+func ListArtistProfilesWithFilter(
+	ctx context.Context, limit, offset int, keyword string, missingAvatarOnly bool,
+) ([]ArtistProfile, int64, error) {
+	return ListArtistProfilesWithOptions(ctx, limit, offset, keyword, missingAvatarOnly, "")
+}
+
+// resolveArtistProfileOrder 将排序参数安全映射为 SQL ORDER BY 子句（白名单防注入）。
+func resolveArtistProfileOrder(sort string) string {
+	switch strings.ToLower(strings.TrimSpace(sort)) {
+	case "id_asc":
+		return "id ASC"
+	case "id_desc":
+		return "id DESC"
+	default:
+		return "updated_at DESC, id DESC"
+	}
+}
+
+// ListArtistProfilesWithOptions 返回支持缺头像筛选与安全排序（id_asc / id_desc / updated_desc）的艺术家资料分页结果。
+func ListArtistProfilesWithOptions(
+	ctx context.Context, limit, offset int, keyword string, missingAvatarOnly bool, sort string,
+) ([]ArtistProfile, int64, error) {
 	if limit <= 0 {
 		limit = 20
 	}
@@ -58,7 +84,9 @@ func ListArtistProfilesWithFilter(ctx context.Context, limit, offset int, keywor
 		normalized := NormalizeArtistProfileKey(keyword)
 		if idVal, ok := parsePositiveID(keyword); ok {
 			if normalized != "" {
-				db = db.Where("id = ? OR artist_name LIKE ? OR normalized_artist_key LIKE ?", idVal, like, "%"+normalized+"%")
+				db = db.Where(
+					"id = ? OR artist_name LIKE ? OR normalized_artist_key LIKE ?", idVal, like, "%"+normalized+"%",
+				)
 			} else {
 				db = db.Where("id = ? OR artist_name LIKE ?", idVal, like)
 			}
@@ -75,7 +103,7 @@ func ListArtistProfilesWithFilter(ctx context.Context, limit, offset int, keywor
 	}
 
 	var rows []ArtistProfile
-	if err := db.Order("updated_at DESC, id DESC").Limit(limit).Offset(offset).Find(&rows).Error; err != nil {
+	if err := db.Order(resolveArtistProfileOrder(sort)).Limit(limit).Offset(offset).Find(&rows).Error; err != nil {
 		return nil, 0, err
 	}
 	return rows, total, nil
@@ -212,7 +240,9 @@ func GetArtistProfilesByNames(ctx context.Context, artistNames []string) (map[st
 	}
 
 	var rows []ArtistProfile
-	if err := GetDB().WithContext(ctx).Where("normalized_artist_key IN ?", normalizedKeys).Find(&rows).Error; err != nil {
+	if err := GetDB().WithContext(ctx).Where(
+		"normalized_artist_key IN ?", normalizedKeys,
+	).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	for _, row := range rows {
@@ -302,23 +332,27 @@ func upsertArtistProfileTx(tx *gorm.DB, profile *ArtistProfile) error {
 		profile.CreatedAt = now
 	}
 
-	if err := tx.Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "normalized_artist_key"}},
-		DoUpdates: clause.Assignments(map[string]interface{}{
-			"artist_name":           profile.ArtistName,
-			"normalized_artist_key": profile.NormalizedArtistKey,
-			"avatar_url":            profile.AvatarURL,
-			"avatar_mime":           profile.AvatarMime,
-			"avatar_object_key":     profile.AvatarObjectKey,
-			"avatar_source_meta":    profile.AvatarSourceMeta,
-			// artist_mbid 仅在数据库原值为空且传入非空时补齐，绝不覆盖人工维护的权威 MBID。
-			"artist_mbid": gorm.Expr(
-				"CASE WHEN (artist_mbid = '' OR artist_mbid IS NULL) AND ? <> '' THEN ? ELSE artist_mbid END",
-				profile.ArtistMBID, profile.ArtistMBID,
+	if err := tx.Clauses(
+		clause.OnConflict{
+			Columns: []clause.Column{{Name: "normalized_artist_key"}},
+			DoUpdates: clause.Assignments(
+				map[string]interface{}{
+					"artist_name":           profile.ArtistName,
+					"normalized_artist_key": profile.NormalizedArtistKey,
+					"avatar_url":            profile.AvatarURL,
+					"avatar_mime":           profile.AvatarMime,
+					"avatar_object_key":     profile.AvatarObjectKey,
+					"avatar_source_meta":    profile.AvatarSourceMeta,
+					// artist_mbid 仅在数据库原值为空且传入非空时补齐，绝不覆盖人工维护的权威 MBID。
+					"artist_mbid": gorm.Expr(
+						"CASE WHEN (artist_mbid = '' OR artist_mbid IS NULL) AND ? <> '' THEN ? ELSE artist_mbid END",
+						profile.ArtistMBID, profile.ArtistMBID,
+					),
+					"updated_at": now,
+				},
 			),
-			"updated_at": now,
-		}),
-	}).Create(profile).Error; err != nil {
+		},
+	).Create(profile).Error; err != nil {
 		return err
 	}
 
@@ -352,19 +386,23 @@ func GetArtistProfileByID(ctx context.Context, id int64) (*ArtistProfile, error)
 }
 
 // UpdateArtistProfileAvatar 仅更新头像三字段与溯源 JSON，不触碰 artist_name/artist_mbid 等其他列。
-func UpdateArtistProfileAvatar(ctx context.Context, normalizedKey string, avatarURL, avatarMime, avatarObjectKey, sourceMeta string) error {
+func UpdateArtistProfileAvatar(
+	ctx context.Context, normalizedKey string, avatarURL, avatarMime, avatarObjectKey, sourceMeta string,
+) error {
 	if strings.TrimSpace(normalizedKey) == "" {
 		return fmt.Errorf("normalized artist key is required")
 	}
 	return GetDB().WithContext(ctx).Model(&ArtistProfile{}).
 		Where("normalized_artist_key = ?", strings.TrimSpace(normalizedKey)).
-		Updates(map[string]interface{}{
-			"avatar_url":         strings.TrimSpace(avatarURL),
-			"avatar_mime":        strings.TrimSpace(avatarMime),
-			"avatar_object_key":  strings.TrimSpace(avatarObjectKey),
-			"avatar_source_meta": strings.TrimSpace(sourceMeta),
-			"updated_at":         time.Now(),
-		}).Error
+		Updates(
+			map[string]interface{}{
+				"avatar_url":         strings.TrimSpace(avatarURL),
+				"avatar_mime":        strings.TrimSpace(avatarMime),
+				"avatar_object_key":  strings.TrimSpace(avatarObjectKey),
+				"avatar_source_meta": strings.TrimSpace(sourceMeta),
+				"updated_at":         time.Now(),
+			},
+		).Error
 }
 
 // UpdateArtistProfileMBID 仅在档案 MBID 为空时回填，避免覆盖人工确认过的权威 MBID。
@@ -375,6 +413,42 @@ func UpdateArtistProfileMBID(ctx context.Context, id int64, mbid string) error {
 	return GetDB().WithContext(ctx).Model(&ArtistProfile{}).
 		Where("id = ? AND (artist_mbid = '' OR artist_mbid IS NULL)", id).
 		Update("artist_mbid", strings.TrimSpace(mbid)).Error
+}
+
+// UpdateArtistProfileBio 仅更新艺术家简介相关字段（含结构化 Infobox JSON），不触碰头像、MBID 等其他档案字段。
+func UpdateArtistProfileBio(ctx context.Context, id int64, bio, source, sourceURL, bioMeta string) (
+	*ArtistProfile, error,
+) {
+	if id <= 0 {
+		return nil, gorm.ErrRecordNotFound
+	}
+	now := time.Now()
+	var updated ArtistProfile
+	err := InTx(
+		ctx, func(tx *gorm.DB) error {
+			if err := tx.First(&updated, id).Error; err != nil {
+				return err
+			}
+			updates := map[string]any{
+				"bio":            strings.TrimSpace(bio),
+				"bio_source":     strings.TrimSpace(source),
+				"bio_source_url": strings.TrimSpace(sourceURL),
+				"bio_updated_at": now,
+				"updated_at":     now,
+			}
+			if strings.TrimSpace(bioMeta) != "" {
+				updates["bio_meta"] = strings.TrimSpace(bioMeta)
+			}
+			if err := tx.Model(&updated).Updates(updates).Error; err != nil {
+				return err
+			}
+			return tx.First(&updated, id).Error
+		},
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &updated, nil
 }
 
 // GetArtistProfileByNormalizedKey 按归一化索引键查询艺术家资料。
@@ -389,4 +463,54 @@ func GetArtistProfileByNormalizedKey(ctx context.Context, normalizedKey string) 
 		return nil, err
 	}
 	return &profile, nil
+}
+
+// ArtistCatalogDigest 描述客户端艺术家目录快照的轻量变更指纹，避免全量拉取。
+type ArtistCatalogDigest struct {
+	Total        int64  `gorm:"column:total"`
+	SumID        int64  `gorm:"column:sum_id"`
+	AvatarCount  int64  `gorm:"column:avatar_count"`
+	MaxUpdatedAt string `gorm:"column:max_updated_at"`
+}
+
+// ArtistCatalogItem 描述客户端艺术家目录快照的精简列，排除 bio/bio_meta/avatar_source_meta 等重字段。
+type ArtistCatalogItem struct {
+	ID                  int64  `gorm:"column:id"`
+	ArtistName          string `gorm:"column:artist_name"`
+	NormalizedArtistKey string `gorm:"column:normalized_artist_key"`
+	ArtistMBID          string `gorm:"column:artist_mbid"`
+	AvatarURL           string `gorm:"column:avatar_url"`
+	AvatarObjectKey     string `gorm:"column:avatar_object_key"`
+}
+
+// GetArtistCatalogDigest 通过单条聚合 SQL 计算已建档艺术家目录的变更指纹。
+func GetArtistCatalogDigest(ctx context.Context) (ArtistCatalogDigest, error) {
+	var digest ArtistCatalogDigest
+	err := GetDB().WithContext(ctx).
+		Table("artist_profile").
+		Select(
+			`COUNT(*) AS total,
+			COALESCE(SUM(id), 0) AS sum_id,
+			COALESCE(SUM(CASE WHEN (avatar_url <> '' AND avatar_url IS NOT NULL) OR (avatar_object_key <> '' AND avatar_object_key IS NOT NULL) THEN 1 ELSE 0 END), 0) AS avatar_count,
+			COALESCE(MAX(updated_at), '') AS max_updated_at`,
+		).
+		Scan(&digest).Error
+	if err != nil {
+		return ArtistCatalogDigest{}, err
+	}
+	return digest, nil
+}
+
+// ListArtistCatalogItems 查询面向客户端目录快照的全部精简艺术家记录。
+func ListArtistCatalogItems(ctx context.Context) ([]ArtistCatalogItem, error) {
+	var rows []ArtistCatalogItem
+	err := GetDB().WithContext(ctx).
+		Table("artist_profile").
+		Select("id, artist_name, normalized_artist_key, artist_mbid, avatar_url, avatar_object_key").
+		Order("artist_name ASC, id ASC").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	return rows, nil
 }

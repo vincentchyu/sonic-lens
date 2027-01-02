@@ -23,7 +23,8 @@ func newPendingAlbumServiceTestDB(t *testing.T, name string) *gorm.DB {
 	require.NoError(t, err)
 
 	require.NoError(
-		t, db.Exec(`
+		t, db.Exec(
+			`
 			CREATE TABLE track (
 				id INTEGER PRIMARY KEY AUTOINCREMENT,
 				artist TEXT NOT NULL,
@@ -50,11 +51,13 @@ func newPendingAlbumServiceTestDB(t *testing.T, name string) *gorm.DB {
 				created_at DATETIME,
 				updated_at DATETIME
 			)
-		`).Error,
+		`,
+		).Error,
 	)
 	require.NoError(
 		t,
-		db.Exec(`
+		db.Exec(
+			`
 			CREATE TABLE library_change_log (
 				id INTEGER PRIMARY KEY AUTOINCREMENT,
 				entity_type TEXT NOT NULL,
@@ -62,10 +65,12 @@ func newPendingAlbumServiceTestDB(t *testing.T, name string) *gorm.DB {
 				operation TEXT NOT NULL,
 				created_at DATETIME
 			)
-		`).Error,
+		`,
+		).Error,
 	)
 	require.NoError(
-		t, db.Exec(`
+		t, db.Exec(
+			`
 			CREATE TABLE track_album (
 				id INTEGER PRIMARY KEY AUTOINCREMENT,
 				track_id INTEGER NOT NULL,
@@ -77,10 +82,12 @@ func newPendingAlbumServiceTestDB(t *testing.T, name string) *gorm.DB {
 				created_at DATETIME,
 				updated_at DATETIME
 			)
-		`).Error,
+		`,
+		).Error,
 	)
 	require.NoError(
-		t, db.Exec(`
+		t, db.Exec(
+			`
 			CREATE TABLE album (
 				id INTEGER PRIMARY KEY AUTOINCREMENT,
 				name TEXT NOT NULL,
@@ -105,10 +112,12 @@ func newPendingAlbumServiceTestDB(t *testing.T, name string) *gorm.DB {
 				created_at DATETIME,
 				updated_at DATETIME
 			)
-		`).Error,
+		`,
+		).Error,
 	)
 	require.NoError(
-		t, db.Exec(`
+		t, db.Exec(
+			`
 			CREATE TABLE genre (
 				id INTEGER PRIMARY KEY AUTOINCREMENT,
 				name TEXT NOT NULL,
@@ -118,10 +127,12 @@ func newPendingAlbumServiceTestDB(t *testing.T, name string) *gorm.DB {
 				created_at DATETIME,
 				updated_at DATETIME
 			)
-		`).Error,
+		`,
+		).Error,
 	)
 	require.NoError(
-		t, db.Exec(`
+		t, db.Exec(
+			`
 			CREATE TABLE track_play_records (
 				id INTEGER PRIMARY KEY AUTOINCREMENT,
 				artist TEXT NOT NULL,
@@ -150,10 +161,12 @@ func newPendingAlbumServiceTestDB(t *testing.T, name string) *gorm.DB {
 				created_at DATETIME,
 				updated_at DATETIME
 			)
-		`).Error,
+		`,
+		).Error,
 	)
 	require.NoError(
-		t, db.Exec(`
+		t, db.Exec(
+			`
 			CREATE TABLE track_favorite_event (
 				id INTEGER PRIMARY KEY AUTOINCREMENT,
 				source TEXT NOT NULL,
@@ -176,10 +189,12 @@ func newPendingAlbumServiceTestDB(t *testing.T, name string) *gorm.DB {
 				created_at DATETIME,
 				updated_at DATETIME
 			)
-		`).Error,
+		`,
+		).Error,
 	)
 	require.NoError(
-		t, db.Exec(`
+		t, db.Exec(
+			`
 			CREATE TABLE pending_album_work_item (
 				id INTEGER PRIMARY KEY AUTOINCREMENT,
 				artist TEXT NOT NULL,
@@ -199,10 +214,12 @@ func newPendingAlbumServiceTestDB(t *testing.T, name string) *gorm.DB {
 				created_at DATETIME,
 				updated_at DATETIME
 			)
-		`).Error,
+		`,
+		).Error,
 	)
 	require.NoError(
-		t, db.Exec(`
+		t, db.Exec(
+			`
 			CREATE TABLE release_mb (
 				id INTEGER PRIMARY KEY AUTOINCREMENT,
 				mbid TEXT NOT NULL,
@@ -212,10 +229,12 @@ func newPendingAlbumServiceTestDB(t *testing.T, name string) *gorm.DB {
 				created_at DATETIME,
 				updated_at DATETIME
 			)
-		`).Error,
+		`,
+		).Error,
 	)
 	require.NoError(
-		t, db.Exec(`
+		t, db.Exec(
+			`
 			CREATE TABLE album_release_mb (
 				id INTEGER PRIMARY KEY AUTOINCREMENT,
 				album_id INTEGER NOT NULL,
@@ -224,10 +243,12 @@ func newPendingAlbumServiceTestDB(t *testing.T, name string) *gorm.DB {
 				confirmed BOOLEAN DEFAULT 1,
 				created_at DATETIME
 			)
-		`).Error,
+		`,
+		).Error,
 	)
 	require.NoError(
-		t, db.Exec(`
+		t, db.Exec(
+			`
 			CREATE TABLE track_insight (
 				id INTEGER PRIMARY KEY AUTOINCREMENT,
 				track_id INTEGER DEFAULT 0,
@@ -236,7 +257,8 @@ func newPendingAlbumServiceTestDB(t *testing.T, name string) *gorm.DB {
 				track TEXT NOT NULL,
 				is_disabled BOOLEAN DEFAULT 0
 			)
-		`).Error,
+		`,
+		).Error,
 	)
 
 	prevConfig := *config.ConfigObj
@@ -246,11 +268,13 @@ func newPendingAlbumServiceTestDB(t *testing.T, name string) *gorm.DB {
 	model.GlobalDBForMysql = db
 	corelog.Logger = zap.NewNop()
 
-	t.Cleanup(func() {
-		*config.ConfigObj = prevConfig
-		model.GlobalDBForMysql = prevMySQL
-		corelog.Logger = prevLogger
-	})
+	t.Cleanup(
+		func() {
+			*config.ConfigObj = prevConfig
+			model.GlobalDBForMysql = prevMySQL
+			corelog.Logger = prevLogger
+		},
+	)
 	return db
 }
 
@@ -262,32 +286,36 @@ func TestManualMaintainPendingAlbumWorkItemCreatesAlbumAndAppliesContext(t *test
 
 	require.NoError(
 		t,
-		db.Create(&model.TrackPlayRecord{
-			ID:          1,
-			Artist:      "崔健",
-			AlbumArtist: "崔健",
-			Album:       "飞狗",
-			Track:       "继续",
-			TrackNumber: 1,
-			DiscNumber:  1,
-			Source:      "Apple Music",
-			PlayTime:    now,
-		}).Error,
+		db.Create(
+			&model.TrackPlayRecord{
+				ID:          1,
+				Artist:      "崔健",
+				AlbumArtist: "崔健",
+				Album:       "飞狗",
+				Track:       "继续",
+				TrackNumber: 1,
+				DiscNumber:  1,
+				Source:      "Apple Music",
+				PlayTime:    now,
+			},
+		).Error,
 	)
 	require.NoError(
 		t,
-		db.Create(&model.TrackFavoriteEvent{
-			ID:               2,
-			Source:           model.TrackFavoriteEventSourceAppleMusic,
-			ProviderFavorite: true,
-			Artist:           "崔健",
-			AlbumArtist:      "崔健",
-			Album:            "飞狗",
-			Track:            "继续",
-			TrackNumber:      1,
-			DiscNumber:       1,
-			ResolutionStatus: model.TrackFavoriteEventResolutionPending,
-		}).Error,
+		db.Create(
+			&model.TrackFavoriteEvent{
+				ID:               2,
+				Source:           model.TrackFavoriteEventSourceAppleMusic,
+				ProviderFavorite: true,
+				Artist:           "崔健",
+				AlbumArtist:      "崔健",
+				Album:            "飞狗",
+				Track:            "继续",
+				TrackNumber:      1,
+				DiscNumber:       1,
+				ResolutionStatus: model.TrackFavoriteEventResolutionPending,
+			},
+		).Error,
 	)
 
 	groups, err := model.GetPendingAlbumGroups(ctx, 10)
@@ -370,27 +398,31 @@ func TestManualMaintainPendingAlbumWorkItemReusesCuratedAlbum(t *testing.T) {
 
 	require.NoError(
 		t,
-		db.Create(&model.Album{
-			ID:         88,
-			Name:       "飞狗",
-			Artist:     "崔健",
-			SyncStatus: 3,
-			TotalDiscs: 1,
-		}).Error,
+		db.Create(
+			&model.Album{
+				ID:         88,
+				Name:       "飞狗",
+				Artist:     "崔健",
+				SyncStatus: 3,
+				TotalDiscs: 1,
+			},
+		).Error,
 	)
 	require.NoError(
 		t,
-		db.Create(&model.TrackPlayRecord{
-			ID:          11,
-			Artist:      "崔健",
-			AlbumArtist: "崔健",
-			Album:       "飞狗",
-			Track:       "继续",
-			TrackNumber: 1,
-			DiscNumber:  1,
-			Source:      "Apple Music",
-			PlayTime:    time.Date(2026, 3, 30, 9, 0, 0, 0, time.UTC),
-		}).Error,
+		db.Create(
+			&model.TrackPlayRecord{
+				ID:          11,
+				Artist:      "崔健",
+				AlbumArtist: "崔健",
+				Album:       "飞狗",
+				Track:       "继续",
+				TrackNumber: 1,
+				DiscNumber:  1,
+				Source:      "Apple Music",
+				PlayTime:    time.Date(2026, 3, 30, 9, 0, 0, 0, time.UTC),
+			},
+		).Error,
 	)
 
 	groups, err := model.GetPendingAlbumGroups(ctx, 10)
@@ -423,7 +455,9 @@ func TestManualMaintainPendingAlbumWorkItemReusesCuratedAlbum(t *testing.T) {
 	require.Equal(t, int64(88), report.ResolvedAlbumID)
 
 	var albumCount int64
-	require.NoError(t, db.Model(&model.Album{}).Where("artist = ? AND name = ?", "崔健", "飞狗").Count(&albumCount).Error)
+	require.NoError(
+		t, db.Model(&model.Album{}).Where("artist = ? AND name = ?", "崔健", "飞狗").Count(&albumCount).Error,
+	)
 	require.Equal(t, int64(1), albumCount)
 }
 
@@ -434,15 +468,17 @@ func TestManualMaintainPendingAlbumWorkItemRejectsDuplicatedTrackPosition(t *tes
 
 	require.NoError(
 		t,
-		db.Create(&model.TrackPlayRecord{
-			ID:          21,
-			Artist:      "崔健",
-			AlbumArtist: "崔健",
-			Album:       "飞狗",
-			Track:       "继续",
-			Source:      "Apple Music",
-			PlayTime:    time.Date(2026, 3, 30, 10, 0, 0, 0, time.UTC),
-		}).Error,
+		db.Create(
+			&model.TrackPlayRecord{
+				ID:          21,
+				Artist:      "崔健",
+				AlbumArtist: "崔健",
+				Album:       "飞狗",
+				Track:       "继续",
+				Source:      "Apple Music",
+				PlayTime:    time.Date(2026, 3, 30, 10, 0, 0, 0, time.UTC),
+			},
+		).Error,
 	)
 
 	groups, err := model.GetPendingAlbumGroups(ctx, 10)
@@ -468,7 +504,9 @@ func TestManualMaintainPendingAlbumWorkItemRejectsDuplicatedTrackPosition(t *tes
 	require.Contains(t, err.Error(), "duplicated disc/track position")
 
 	var albumCount int64
-	require.NoError(t, db.Model(&model.Album{}).Where("artist = ? AND name = ?", "崔健", "飞狗").Count(&albumCount).Error)
+	require.NoError(
+		t, db.Model(&model.Album{}).Where("artist = ? AND name = ?", "崔健", "飞狗").Count(&albumCount).Error,
+	)
 	require.Zero(t, albumCount)
 
 	var storedItem model.PendingAlbumWorkItem
@@ -484,32 +522,36 @@ func TestManualMaintainPendingAlbumWorkItemUsesManualTitleWhenReusingResolvedTra
 
 	require.NoError(
 		t,
-		db.Create(&model.Track{
-			ID:          31,
-			Artist:      "达达乐队",
-			Album:       "黄金时代",
-			Track:       "黄金时代",
-			AlbumArtist: "达达乐队",
-			TrackNumber: 2,
-			DiscNumber:  1,
-			Version:     1,
-		}).Error,
+		db.Create(
+			&model.Track{
+				ID:          31,
+				Artist:      "达达乐队",
+				Album:       "黄金时代",
+				Track:       "黄金时代",
+				AlbumArtist: "达达乐队",
+				TrackNumber: 2,
+				DiscNumber:  1,
+				Version:     1,
+			},
+		).Error,
 	)
 	require.NoError(
 		t,
-		db.Create(&model.TrackPlayRecord{
-			ID:               41,
-			Artist:           "达达乐队",
-			AlbumArtist:      "达达乐队",
-			Album:            "黄金时代",
-			Track:            "黄金时代",
-			TrackNumber:      2,
-			DiscNumber:       1,
-			Source:           "Apple Music",
-			PlayTime:         now,
-			ResolvedTrackID:  31,
-			ResolutionStatus: model.TrackPlayRecordResolutionResolved,
-		}).Error,
+		db.Create(
+			&model.TrackPlayRecord{
+				ID:               41,
+				Artist:           "达达乐队",
+				AlbumArtist:      "达达乐队",
+				Album:            "黄金时代",
+				Track:            "黄金时代",
+				TrackNumber:      2,
+				DiscNumber:       1,
+				Source:           "Apple Music",
+				PlayTime:         now,
+				ResolvedTrackID:  31,
+				ResolutionStatus: model.TrackPlayRecordResolutionResolved,
+			},
+		).Error,
 	)
 
 	groups, err := model.GetPendingAlbumGroups(ctx, 10)
@@ -565,32 +607,36 @@ func TestManualMaintainPendingAlbumWorkItemUsesManualTitleForCreatedTrackAndBind
 
 	require.NoError(
 		t,
-		db.Create(&model.TrackPlayRecord{
-			ID:          51,
-			Artist:      "达达乐队",
-			AlbumArtist: "达达乐队",
-			Album:       "黄金时代",
-			Track:       "黄金时代",
-			TrackNumber: 2,
-			DiscNumber:  1,
-			Source:      "Apple Music",
-			PlayTime:    now,
-		}).Error,
+		db.Create(
+			&model.TrackPlayRecord{
+				ID:          51,
+				Artist:      "达达乐队",
+				AlbumArtist: "达达乐队",
+				Album:       "黄金时代",
+				Track:       "黄金时代",
+				TrackNumber: 2,
+				DiscNumber:  1,
+				Source:      "Apple Music",
+				PlayTime:    now,
+			},
+		).Error,
 	)
 	require.NoError(
 		t,
-		db.Create(&model.TrackFavoriteEvent{
-			ID:               52,
-			Source:           model.TrackFavoriteEventSourceAppleMusic,
-			ProviderFavorite: true,
-			Artist:           "达达乐队",
-			AlbumArtist:      "达达乐队",
-			Album:            "黄金时代",
-			Track:            "黄金时代",
-			TrackNumber:      2,
-			DiscNumber:       1,
-			ResolutionStatus: model.TrackFavoriteEventResolutionPending,
-		}).Error,
+		db.Create(
+			&model.TrackFavoriteEvent{
+				ID:               52,
+				Source:           model.TrackFavoriteEventSourceAppleMusic,
+				ProviderFavorite: true,
+				Artist:           "达达乐队",
+				AlbumArtist:      "达达乐队",
+				Album:            "黄金时代",
+				Track:            "黄金时代",
+				TrackNumber:      2,
+				DiscNumber:       1,
+				ResolutionStatus: model.TrackFavoriteEventResolutionPending,
+			},
+		).Error,
 	)
 
 	groups, err := model.GetPendingAlbumGroups(ctx, 10)
@@ -692,9 +738,11 @@ func TestApplyPendingAlbumStructureTxKeepsMusicBrainzLinkingBehavior(t *testing.
 
 	require.NoError(
 		t,
-		db.Transaction(func(tx *gorm.DB) error {
-			return applyPendingAlbumStructureTx(tx, detail, material, report)
-		}),
+		db.Transaction(
+			func(tx *gorm.DB) error {
+				return applyPendingAlbumStructureTx(tx, detail, material, report)
+			},
+		),
 	)
 	require.Positive(t, report.ResolvedAlbumID)
 	require.Equal(t, 1, report.CreatedTracks)
@@ -846,18 +894,20 @@ func TestManualMaintainPendingAlbumWorkItemPreservesAlbumSubtitleAndReleaseType(
 
 	require.NoError(
 		t,
-		db.Create(&model.TrackPlayRecord{
-			ID:            101,
-			Artist:        "Dire Straits",
-			AlbumArtist:   "Dire Straits",
-			Album:         "Communiqué",
-			AlbumSubtitle: "Remastered",
-			Track:         "Once Upon a Time in the West",
-			TrackNumber:   1,
-			DiscNumber:    1,
-			Source:        "Apple Music",
-			PlayTime:      now,
-		}).Error,
+		db.Create(
+			&model.TrackPlayRecord{
+				ID:            101,
+				Artist:        "Dire Straits",
+				AlbumArtist:   "Dire Straits",
+				Album:         "Communiqué",
+				AlbumSubtitle: "Remastered",
+				Track:         "Once Upon a Time in the West",
+				TrackNumber:   1,
+				DiscNumber:    1,
+				Source:        "Apple Music",
+				PlayTime:      now,
+			},
+		).Error,
 	)
 
 	groups, err := model.GetPendingAlbumGroups(ctx, 10)
@@ -922,18 +972,20 @@ func TestManualMaintainPendingAlbumWorkItemInheritsSubtitleAndParsesSuffix(t *te
 
 	require.NoError(
 		t,
-		db.Create(&model.TrackPlayRecord{
-			ID:            201,
-			Artist:        "Artist X",
-			AlbumArtist:   "Artist X",
-			Album:         "Flowers",
-			AlbumSubtitle: "Deluxe",
-			Track:         "Track A",
-			TrackNumber:   1,
-			DiscNumber:    1,
-			Source:        "Apple Music",
-			PlayTime:      now,
-		}).Error,
+		db.Create(
+			&model.TrackPlayRecord{
+				ID:            201,
+				Artist:        "Artist X",
+				AlbumArtist:   "Artist X",
+				Album:         "Flowers",
+				AlbumSubtitle: "Deluxe",
+				Track:         "Track A",
+				TrackNumber:   1,
+				DiscNumber:    1,
+				Source:        "Apple Music",
+				PlayTime:      now,
+			},
+		).Error,
 	)
 
 	groups, err := model.GetPendingAlbumGroups(ctx, 10)
@@ -988,25 +1040,29 @@ func TestServiceGetPendingAlbumGroupsWithOptions(t *testing.T) {
 	now := time.Date(2026, 3, 17, 12, 0, 0, 0, time.UTC)
 	require.NoError(
 		t,
-		db.Create(&model.TrackPlayRecord{
-			ID:          1,
-			Artist:      "ArtistA",
-			AlbumArtist: "ArtistA",
-			Album:       "AlbumA",
-			Track:       "Track1",
-			PlayTime:    now,
-		}).Error,
+		db.Create(
+			&model.TrackPlayRecord{
+				ID:          1,
+				Artist:      "ArtistA",
+				AlbumArtist: "ArtistA",
+				Album:       "AlbumA",
+				Track:       "Track1",
+				PlayTime:    now,
+			},
+		).Error,
 	)
 	require.NoError(
 		t,
-		db.Create(&model.TrackPlayRecord{
-			ID:          2,
-			Artist:      "ArtistB",
-			AlbumArtist: "ArtistB",
-			Album:       "AlbumB",
-			Track:       "Track2",
-			PlayTime:    now.Add(-time.Hour),
-		}).Error,
+		db.Create(
+			&model.TrackPlayRecord{
+				ID:          2,
+				Artist:      "ArtistB",
+				AlbumArtist: "ArtistB",
+				Album:       "AlbumB",
+				Track:       "Track2",
+				PlayTime:    now.Add(-time.Hour),
+			},
+		).Error,
 	)
 
 	// 给 AlbumA 建立工单
@@ -1014,20 +1070,24 @@ func TestServiceGetPendingAlbumGroupsWithOptions(t *testing.T) {
 	require.NoError(t, err)
 
 	// 查未建单
-	uncreated, err := svc.GetPendingAlbumGroupsWithOptions(ctx, model.PendingAlbumGroupQueryOptions{
-		Filter: "uncreated",
-		Limit:  10,
-	})
+	uncreated, err := svc.GetPendingAlbumGroupsWithOptions(
+		ctx, model.PendingAlbumGroupQueryOptions{
+			Filter: "uncreated",
+			Limit:  10,
+		},
+	)
 	require.NoError(t, err)
 	require.Len(t, uncreated, 1)
 	require.Equal(t, "AlbumB", uncreated[0].Album)
 	require.Equal(t, int64(0), uncreated[0].OpenWorkItemID)
 
 	// 查已建单
-	created, err := svc.GetPendingAlbumGroupsWithOptions(ctx, model.PendingAlbumGroupQueryOptions{
-		Filter: "created",
-		Limit:  10,
-	})
+	created, err := svc.GetPendingAlbumGroupsWithOptions(
+		ctx, model.PendingAlbumGroupQueryOptions{
+			Filter: "created",
+			Limit:  10,
+		},
+	)
 	require.NoError(t, err)
 	require.Len(t, created, 1)
 	require.Equal(t, "AlbumA", created[0].Album)
@@ -1040,21 +1100,251 @@ func TestServiceGetPendingAlbumGroupsPageWithOptions(t *testing.T) {
 	ctx := t.Context()
 
 	now := time.Date(2026, 12, 5, 22, 0, 0, 0, time.UTC)
-	require.NoError(t, db.Create(&model.TrackPlayRecord{
-		ID: 1, Artist: "白象", AlbumArtist: "白象", Album: "如意里", Track: "洞", PlayTime: now,
-	}).Error)
-	require.NoError(t, db.Create(&model.TrackPlayRecord{
-		ID: 2, Artist: "ArtistB", AlbumArtist: "ArtistB", Album: "AlbumB", Track: "Track2", PlayTime: now.Add(-time.Hour),
-	}).Error)
+	require.NoError(
+		t, db.Create(
+			&model.TrackPlayRecord{
+				ID: 1, Artist: "白象", AlbumArtist: "白象", Album: "如意里", Track: "洞", PlayTime: now,
+			},
+		).Error,
+	)
+	require.NoError(
+		t, db.Create(
+			&model.TrackPlayRecord{
+				ID: 2, Artist: "ArtistB", AlbumArtist: "ArtistB", Album: "AlbumB", Track: "Track2",
+				PlayTime: now.Add(-time.Hour),
+			},
+		).Error,
+	)
 
-	groups, total, err := svc.GetPendingAlbumGroupsPageWithOptions(ctx, model.PendingAlbumGroupQueryOptions{
-		Keyword: "如意",
-		Sort:    "latest_play",
-		Limit:   10,
-		Offset:  0,
-	})
+	groups, total, err := svc.GetPendingAlbumGroupsPageWithOptions(
+		ctx, model.PendingAlbumGroupQueryOptions{
+			Keyword: "如意",
+			Sort:    "latest_play",
+			Limit:   10,
+			Offset:  0,
+		},
+	)
 	require.NoError(t, err)
 	require.Equal(t, int64(1), total)
 	require.Len(t, groups, 1)
 	require.Equal(t, "如意里", groups[0].Album)
+}
+
+func TestManualMaintainPendingAlbumWorkItemMultiDiscDuplicateTitles(t *testing.T) {
+	db := newPendingAlbumServiceTestDB(t, t.Name())
+	ctx := context.Background()
+	svc := NewService()
+	now := time.Date(2027, 1, 1, 22, 58, 0, 0, time.UTC)
+
+	// 历史无轨号已听曲目 + 播放流水（模拟 Disc 1 的 Bargain）
+	legacyTrack := &model.Track{
+		Artist:        "The Who",
+		AlbumArtist:   "The Who",
+		Album:         "Who's Next : Life House",
+		AlbumSubtitle: "Super Deluxe",
+		Track:         "Bargain",
+		DiscNumber:    1,
+		TrackNumber:   0,
+		PlayCount:     2,
+	}
+	require.NoError(t, db.Create(legacyTrack).Error)
+	require.NoError(
+		t,
+		db.Create(
+			&model.TrackPlayRecord{
+				ID:               501,
+				Artist:           "The Who",
+				AlbumArtist:      "The Who",
+				Album:            "Who's Next : Life House",
+				AlbumSubtitle:    "Super Deluxe",
+				Track:            "Bargain",
+				DiscNumber:       1,
+				TrackNumber:      0,
+				Source:           "Apple Music",
+				PlayTime:         now,
+				ResolvedTrackID:  legacyTrack.ID,
+				ResolutionStatus: "resolved",
+			},
+		).Error,
+	)
+
+	groups, err := model.GetPendingAlbumGroups(ctx, 10)
+	require.NoError(t, err)
+	require.Len(t, groups, 1)
+
+	item, err := svc.CreateOrGetPendingAlbumWorkItem(ctx, groups[0].IdentityKey)
+	require.NoError(t, err)
+
+	tracks := []ManualPendingAlbumTrackInput{
+		{DiscNumber: 1, TrackNumber: 2, Title: "Bargain", Artist: "The Who", Duration: 334, MusicBrainzID: "mb-d1-t2"},
+		{
+			DiscNumber: 2, TrackNumber: 6, Title: "Bargain", Artist: "Pete Townshend", Duration: 271,
+			MusicBrainzID: "mb-d2-t6",
+		},
+		{
+			DiscNumber: 4, TrackNumber: 5, Title: "Pure and Easy", Artist: "The Who", Duration: 333,
+			MusicBrainzID: "mb-d4-t5",
+		},
+		{
+			DiscNumber: 5, TrackNumber: 1, Title: "Pure and Easy", Artist: "The Who", Duration: 333,
+			MusicBrainzID: "mb-d5-t1",
+		},
+		{
+			DiscNumber: 7, TrackNumber: 2, Title: "Pure and Easy", Artist: "The Who", Duration: 332,
+			MusicBrainzID: "mb-d7-t2",
+		},
+		{
+			DiscNumber: 6, TrackNumber: 6, Title: "Naked Eye", Artist: "The Who", Duration: 320,
+			MusicBrainzID: "mb-d6-t6",
+		},
+		{
+			DiscNumber: 8, TrackNumber: 7, Title: "Naked Eye", Artist: "The Who", Duration: 315,
+			MusicBrainzID: "mb-d8-t7",
+		},
+		{
+			DiscNumber: 10, TrackNumber: 8, Title: "Naked Eye", Artist: "The Who", Duration: 310,
+			MusicBrainzID: "mb-d10-t8",
+		},
+		{
+			DiscNumber: 4, TrackNumber: 4, Title: "Won't Get Fooled Again", Artist: "The Who", Duration: 510,
+			MusicBrainzID: "mb-d4-t4",
+		},
+		{
+			DiscNumber: 8, TrackNumber: 9, Title: "Won't Get Fooled Again", Artist: "The Who", Duration: 515,
+			MusicBrainzID: "mb-d8-t9",
+		},
+		{
+			DiscNumber: 9, TrackNumber: 9, Title: "Won't Get Fooled Again", Artist: "The Who", Duration: 520,
+			MusicBrainzID: "mb-d9-t9",
+		},
+	}
+
+	report, err := svc.ManualMaintainPendingAlbumWorkItem(
+		ctx,
+		item.ID,
+		ManualPendingAlbumInput{
+			ManualAlbum: ManualPendingAlbumAlbumInput{
+				Name:          "Who's Next : Life House",
+				AlbumSubtitle: "Super Deluxe",
+				ReleaseType:   "album",
+				AlbumArtist:   "The Who",
+				DisplayArtist: "The Who",
+				ReleaseDate:   "2023-09-15",
+				Genre:         "Rock",
+			},
+			ManualTracks: tracks,
+		},
+	)
+	require.NoError(t, err)
+	require.Equal(t, 1, report.ReusedHeardTracks)
+	require.Equal(t, len(tracks)-1, report.CreatedTracks)
+	require.Equal(t, len(tracks), report.TrackAlbumWrites)
+
+	var tas []model.TrackAlbum
+	require.NoError(t, db.Where("album_id = ?", report.ResolvedAlbumID).Find(&tas).Error)
+	require.Len(t, tas, len(tracks))
+
+	posToMBID := make(map[string]string, len(tas))
+	trackIDSet := make(map[int64]struct{}, len(tas))
+	for _, ta := range tas {
+		posToMBID[fmt.Sprintf("%d|%d", ta.DiscNumber, ta.TrackNumber)] = ta.MusicBrainzRecordingID
+		trackIDSet[ta.TrackID] = struct{}{}
+	}
+	require.Len(t, trackIDSet, len(tracks))
+	for _, tr := range tracks {
+		key := fmt.Sprintf("%d|%d", tr.DiscNumber, tr.TrackNumber)
+		require.Equal(t, tr.MusicBrainzID, posToMBID[key], "position %s mismatch", key)
+	}
+	require.Contains(t, trackIDSet, legacyTrack.ID)
+}
+
+func TestApplyAlbumMBMaintenanceRepairsMissingMultiDiscTracks(t *testing.T) {
+	db := newPendingAlbumServiceTestDB(t, t.Name())
+	ctx := context.Background()
+	svc := NewService()
+
+	album := &model.Album{
+		ID:           4920,
+		Artist:       "The Who",
+		Name:         "Who's Next : Life House",
+		NameSubtitle: "Super Deluxe",
+		ReleaseType:  "album",
+		ReleaseDate:  "2023-09-15",
+		TotalDiscs:   7,
+		DiscInfos:    `{"4":1,"5":1,"7":1}`,
+		SyncStatus:   3,
+	}
+	require.NoError(t, db.Create(album).Error)
+
+	// 模拟受损状态：仅剩 Disc 7 Track 2（被前两碟覆盖搬移后留下的那一条）
+	existingTrack := &model.Track{
+		ID:            7438,
+		Artist:        "The Who",
+		AlbumArtist:   "The Who",
+		Album:         "Who's Next : Life House",
+		AlbumSubtitle: "Super Deluxe",
+		Track:         "Pure and Easy",
+		DiscNumber:    7,
+		TrackNumber:   2,
+		Duration:      332,
+		PlayCount:     3,
+		MusicBrainzID: "mb-d7-t2",
+	}
+	require.NoError(t, db.Create(existingTrack).Error)
+	require.NoError(
+		t, db.Create(
+			&model.TrackAlbum{
+				TrackID:                7438,
+				AlbumID:                4920,
+				DiscNumber:             7,
+				TrackNumber:            2,
+				Track:                  "Pure and Easy",
+				MusicBrainzRecordingID: "mb-d7-t2",
+			},
+		).Error,
+	)
+
+	input := &ManualPendingAlbumInput{
+		ManualAlbum: ManualPendingAlbumAlbumInput{
+			Name:          "Who's Next : Life House",
+			AlbumSubtitle: "Super Deluxe",
+			ReleaseType:   "album",
+			AlbumArtist:   "The Who",
+			ReleaseDate:   "2023-09-15",
+			Genre:         "Rock",
+		},
+		ManualTracks: []ManualPendingAlbumTrackInput{
+			{
+				DiscNumber: 4, TrackNumber: 5, Title: "Pure and Easy", Artist: "The Who", Duration: 333,
+				MusicBrainzID: "mb-d4-t5",
+			},
+			{
+				DiscNumber: 5, TrackNumber: 1, Title: "Pure and Easy", Artist: "The Who", Duration: 333,
+				MusicBrainzID: "mb-d5-t1",
+			},
+			{
+				DiscNumber: 7, TrackNumber: 2, Title: "Pure and Easy", Artist: "The Who", Duration: 332,
+				MusicBrainzID: "mb-d7-t2",
+			},
+		},
+	}
+
+	require.NoError(t, svc.ApplyAlbumMBMaintenance(ctx, 4920, input))
+
+	var tas []model.TrackAlbum
+	require.NoError(t, db.Where("album_id = ?", 4920).Find(&tas).Error)
+	require.Len(t, tas, 3)
+
+	posToTrackID := make(map[string]int64, 3)
+	for _, ta := range tas {
+		posToTrackID[fmt.Sprintf("%d|%d", ta.DiscNumber, ta.TrackNumber)] = ta.TrackID
+	}
+	require.Equal(t, int64(7438), posToTrackID["7|2"])
+	require.NotEqual(t, int64(7438), posToTrackID["4|5"])
+	require.NotEqual(t, int64(7438), posToTrackID["5|1"])
+	require.NotEqual(t, posToTrackID["4|5"], posToTrackID["5|1"])
+
+	var preserved model.Track
+	require.NoError(t, db.First(&preserved, 7438).Error)
+	require.EqualValues(t, 3, preserved.PlayCount)
 }

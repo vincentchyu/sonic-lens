@@ -53,7 +53,9 @@ struct AlbumNavigationTrigger<Label: View>: View {
     }
 }
 
-/// 跨端统一的「艺术家 · 专辑」副标题行：仅当存在有效 `albumID` 时才将专辑名渲染为可点击跳转链接。
+/// 跨端统一的「艺术家 · 专辑」副标题行：
+/// - 仅当 `artistEnabled` 为 `true` 且艺术家名非空时渲染为可点击的艺术家详情链接；
+/// - 仅当存在有效 `albumID` 时才将专辑名渲染为可点击跳转链接。
 struct ClickableArtistAlbumLine: View {
     let artist: String
     let album: String?
@@ -63,7 +65,13 @@ struct ClickableArtistAlbumLine: View {
     var albumLinkColor: Color = SonicTheme.primary
     var lineLimit: Int? = 2
     var centered: Bool = false
+    var artistEnabled: Bool = true
+    var onOpenArtist: ((String) -> Void)? = nil
     var onOpenAlbum: ((Int64) -> Void)? = nil
+
+    private var trimmedArtist: String {
+        artist.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     private var trimmedAlbum: String? {
         guard let trimmed = album?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -78,17 +86,31 @@ struct ClickableArtistAlbumLine: View {
         return albumID
     }
 
+    @ViewBuilder
+    private func artistLabel(lineLimit: Int?, multilineAlignment: TextAlignment = .leading) -> some View {
+        if artistEnabled && !trimmedArtist.isEmpty {
+            ArtistNavigationTrigger(artistName: artist, onOpenArtist: onOpenArtist) {
+                Text(artist)
+                    .font(font)
+                    .foregroundStyle(artistColor)
+                    .lineLimit(lineLimit)
+                    .multilineTextAlignment(multilineAlignment)
+                    .contentShape(Rectangle())
+            }
+        } else {
+            Text(artist)
+                .font(font)
+                .foregroundStyle(artistColor)
+                .lineLimit(lineLimit)
+                .multilineTextAlignment(multilineAlignment)
+        }
+    }
+
     var body: some View {
         if let trimmedAlbum {
             if let validAlbumID {
                 HStack(spacing: 4) {
-                    ArtistNavigationTrigger(artistName: artist) {
-                        Text(artist)
-                            .font(font)
-                            .foregroundStyle(artistColor)
-                            .lineLimit(1)
-                            .contentShape(Rectangle())
-                    }
+                    artistLabel(lineLimit: 1)
                     Text("·")
                         .font(font)
                         .foregroundStyle(artistColor)
@@ -110,13 +132,7 @@ struct ClickableArtistAlbumLine: View {
                 .frame(maxWidth: centered ? .infinity : nil, alignment: centered ? .center : .leading)
             } else {
                 HStack(spacing: 4) {
-                    ArtistNavigationTrigger(artistName: artist) {
-                        Text(artist)
-                            .font(font)
-                            .foregroundStyle(artistColor)
-                            .lineLimit(1)
-                            .contentShape(Rectangle())
-                    }
+                    artistLabel(lineLimit: 1)
                     Text("· \(trimmedAlbum)")
                         .font(font)
                         .foregroundStyle(artistColor)
@@ -125,14 +141,7 @@ struct ClickableArtistAlbumLine: View {
                 .frame(maxWidth: centered ? .infinity : nil, alignment: centered ? .center : .leading)
             }
         } else {
-            ArtistNavigationTrigger(artistName: artist) {
-                Text(artist)
-                    .font(font)
-                    .foregroundStyle(artistColor)
-                    .lineLimit(lineLimit)
-                    .multilineTextAlignment(centered ? .center : .leading)
-                    .contentShape(Rectangle())
-            }
+            artistLabel(lineLimit: lineLimit, multilineAlignment: centered ? .center : .leading)
         }
     }
 }
@@ -283,6 +292,9 @@ struct AlbumDetailView: View {
         .task(id: insightJobTaskToken) {
             guard let server = store.currentServer else { return }
             await viewModel.syncInsightJob(matchingInsightJob, using: server, albumID: albumID)
+        }
+        .onDisappear {
+            insightCoordinator.clearTerminalJobIfMatching(albumID: albumID)
         }
         .onReceive(NotificationCenter.default.publisher(for: .librarySyncDidUpdate)) { _ in
             guard let server = store.currentServer, viewModel.detail != nil else { return }
@@ -968,6 +980,8 @@ private struct AlbumDetailContentView: View {
                 presentation: trackPresentation,
                 isCompact: heroLayout == .phone,
                 favoriteTrackIDs: favoriteTrackIDs,
+                albumID: detail.id,
+                albumTitle: detail.name,
                 albumArtist: detail.artist
             )
 
@@ -1393,6 +1407,8 @@ struct AlbumTrackListSection: View {
     let presentation: AlbumTrackPresentation
     let isCompact: Bool
     let favoriteTrackIDs: Set<Int64>
+    var albumID: Int64? = nil
+    var albumTitle: String? = nil
     var albumArtist: String? = nil
 
     var body: some View {
@@ -1463,7 +1479,8 @@ struct AlbumTrackListSection: View {
         LazyVStack(spacing: 0) {
             ForEach(Array(tracks.enumerated()), id: \.element.id) { index, track in
                 let isFavorite = favoriteTrackIDs.contains(track.id)
-                NavigationLink(value: AppRoute.trackDetail(track: track)) {
+                let contextualTrack = track.withAlbumContext(albumID: albumID, albumTitle: albumTitle)
+                NavigationLink(value: AppRoute.trackDetail(track: contextualTrack)) {
                     AlbumTrackRow(
                         track: track,
                         compact: isCompact,

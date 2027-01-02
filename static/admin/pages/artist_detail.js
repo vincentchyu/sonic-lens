@@ -1,5 +1,5 @@
-import { api } from '../core/api.js';
-import { navigate } from '../core/router.js';
+import {api} from '../core/api.js';
+import {navigate} from '../core/router.js';
 import {
     albumSyncStatusMeta,
     esc,
@@ -8,9 +8,17 @@ import {
     fmtTime,
     mediaURL,
     pendingWorkStatusMeta,
-    prettyJSON,
     releaseTypeMeta,
 } from '../core/format.js';
+import {openEditDrawer} from '../components/edit_drawer.js';
+import {
+    bioSourceLabel,
+    openArtistBioModal,
+    parseBioMeta,
+    renderArtistInfoboxHTML
+} from '../components/artist_bio_modal.js';
+import {mountJSONViewer} from '../components/json_viewer.js';
+import {showToast} from '../components/toast.js';
 
 function formatSourceLabel(src) {
     const raw = String(src || '');
@@ -19,8 +27,6 @@ function formatSourceLabel(src) {
     if (raw.startsWith('file://')) return raw.split('/').pop() || raw;
     return `${raw.slice(0, 22)}…`;
 }
-import { openEditDrawer } from '../components/edit_drawer.js';
-import { showToast } from '../components/toast.js';
 
 const TABS = [
     { key: 'profile', label: '基础资料 & 溯源' },
@@ -93,6 +99,7 @@ export async function renderArtistDetail(root, ctx) {
                 </div>
                 <div class="entity-actions">
                     <button class="btn" id="arDetailBackBtn">← 返回艺术家库</button>
+                    <button class="btn btn-primary" id="arDetailBioBtn">编辑简介</button>
                     <button class="btn" id="arDetailEditBtn">编辑资料</button>
                     <a class="btn" href="#/albums?keyword=${encodeURIComponent(p.artist_name || '')}">筛选专辑</a>
                 </div>
@@ -116,11 +123,17 @@ export async function renderArtistDetail(root, ctx) {
         `;
 
         root.querySelector('#arDetailBackBtn').onclick = () => navigate('/artists');
+        root.querySelector('#arDetailBioBtn').onclick = () => {
+            openArtistBioModal({
+                profile: p,
+                onSaved: () => load(),
+            });
+        };
         root.querySelector('#arDetailEditBtn').onclick = () => {
             openEditDrawer({
                 title: `编辑艺术家资料 · #${p.id}`,
-                subtitle: p.artist_name,
-                values: p,
+                initial: p,
+                wide: true,
                 fields: [
                     { name: 'artist_name', label: '艺术家名称 (artist_name)' },
                     { name: 'normalized_artist_key', label: '归一化 Key (normalized_artist_key)' },
@@ -128,7 +141,16 @@ export async function renderArtistDetail(root, ctx) {
                     { name: 'avatar_url', label: '头像 URL (avatar_url)' },
                     { name: 'avatar_mime', label: '头像 MIME (avatar_mime)' },
                     { name: 'avatar_object_key', label: '头像对象存储 Key (avatar_object_key)' },
-                    { name: 'avatar_source_meta', label: '头像溯源 JSON (avatar_source_meta)', type: 'textarea', rows: 6 },
+                    {name: 'bio_source', label: '简介来源 (bio_source)'},
+                    {name: 'bio_source_url', label: '简介来源链接 (bio_source_url)'},
+                    {name: 'bio', label: '艺术家简介 (bio)', type: 'textarea', rows: 6, full: true},
+                    {
+                        name: 'avatar_source_meta',
+                        label: '头像溯源 JSON (avatar_source_meta)',
+                        type: 'textarea',
+                        rows: 8,
+                        full: true
+                    },
                 ],
                 onSave: async (data) => {
                     await api.put(`/api/admin/artist-profiles/${p.id}`, data);
@@ -175,38 +197,94 @@ export async function renderArtistDetail(root, ctx) {
 }
 
 function renderProfileTab(body, p) {
-    const rawMeta = p.avatar_source_meta ? prettyJSON(p.avatar_source_meta) : '';
+    const hasMeta = p.avatar_source_meta !== null && p.avatar_source_meta !== undefined && String(p.avatar_source_meta).trim() !== '';
+    const hasBio = Boolean(p.bio && String(p.bio).trim());
+    const bioMeta = parseBioMeta(p.bio_meta);
+    const infoboxSubtitle = p.bio_source ? bioSourceLabel(p.bio_source) : '';
+    const infoboxHTML = bioMeta ? renderArtistInfoboxHTML(bioMeta, {subtitle: infoboxSubtitle}) : '';
     const avatarLink = p.avatar_url ? mediaURL(p.avatar_url) : '';
-    body.innerHTML = `
-        <div class="split-grid">
-            <section class="panel">
-                <div class="panel-header"><h3 class="panel-title">主表字段 (artist_profile)</h3></div>
-                <div class="table-wrap">
-                    <table class="data-table">
-                        <tbody>
-                            <tr><th style="width:180px;">ID</th><td class="cell-mono">${esc(p.id)}</td></tr>
-                            <tr><th>名称 (artist_name)</th><td><strong>${esc(p.artist_name || '-')}</strong></td></tr>
-                            <tr><th>归一化 Key</th><td class="code-inline">${esc(p.normalized_artist_key || '-')}</td></tr>
-                            <tr><th>Artist MBID</th><td class="cell-mono">${p.artist_mbid ? `<a href="https://musicbrainz.org/artist/${encodeURIComponent(p.artist_mbid)}" target="_blank" rel="noopener">${esc(p.artist_mbid)} ↗</a>` : '-'}</td></tr>
-                            <tr><th>头像 URL</th><td class="cell-mono" style="word-break:break-all;">${avatarLink ? `<a href="${esc(avatarLink)}" target="_blank" rel="noopener">${esc(p.avatar_url)}</a>` : '-'}</td></tr>
-                            <tr><th>头像 MIME</th><td class="cell-mono">${esc(p.avatar_mime || '-')}</td></tr>
-                            <tr><th>对象存储 Key</th><td class="code-inline" style="word-break:break-all;">${esc(p.avatar_object_key || '-')}</td></tr>
-                            <tr><th>创建时间</th><td>${fmtTime(p.created_at)}</td></tr>
-                            <tr><th>更新时间</th><td>${fmtTime(p.updated_at)}</td></tr>
-                        </tbody>
-                    </table>
+    const bioSourceChip = p.bio_source ? `<span class="chip ok">${esc(bioSourceLabel(p.bio_source))}</span>` : '';
+    const bioSourceLink = p.bio_source_url
+        ? `<a class="form-hint" href="${esc(p.bio_source_url)}" target="_blank" rel="noopener">查看原文 ↗</a>`
+        : '';
+
+    const bioPanelHTML = `
+        <section class="panel">
+            <div class="panel-header" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <h3 class="panel-title">艺术家简介</h3>
+                    ${bioSourceChip}
+                    ${bioSourceLink}
                 </div>
-            </section>
-            <section class="panel">
-                <div class="panel-header"><h3 class="panel-title">头像溯源元数据 (avatar_source_meta)</h3></div>
-                <div style="padding:12px;">
-                    ${rawMeta
-                        ? `<pre style="margin:0;max-height:420px;overflow:auto;font-size:11.5px;line-height:1.5;background:rgba(0,0,0,0.2);padding:12px;border-radius:8px;">${esc(rawMeta)}</pre>`
-                        : '<div class="empty-state" style="padding:28px 0;">暂无外部头像溯源记录</div>'}
-                </div>
-            </section>
-        </div>
+                ${p.bio_updated_at ? `<span class="form-hint">更新于 ${fmtTime(p.bio_updated_at)}</span>` : ''}
+            </div>
+            <div style="padding:14px 16px;">
+                ${hasBio
+        ? `<div style="font-size:14px;line-height:1.75;white-space:pre-wrap;color:var(--text-1);">${esc(p.bio)}</div>`
+        : `<div class="empty-state" style="padding:20px 0;">暂无艺术家简介，可点击右上角「编辑简介」从 Wikipedia / TheAudioDB 获取或手动填写。</div>`}
+            </div>
+        </section>
     `;
+
+    const primaryFieldsPanelHTML = `
+        <section class="panel">
+            <div class="panel-header"><h3 class="panel-title">主表字段 (artist_profile)</h3></div>
+            <div class="table-wrap">
+                <table class="data-table">
+                    <tbody>
+                        <tr><th style="width:180px;">ID</th><td class="cell-mono">${esc(p.id)}</td></tr>
+                        <tr><th>名称 (artist_name)</th><td><strong>${esc(p.artist_name || '-')}</strong></td></tr>
+                        <tr><th>归一化 Key</th><td><span class="code-inline">${esc(p.normalized_artist_key || '-')}</span></td></tr>
+                        <tr><th>Artist MBID</th><td class="cell-mono">${p.artist_mbid ? `<a href="https://musicbrainz.org/artist/${encodeURIComponent(p.artist_mbid)}" target="_blank" rel="noopener">${esc(p.artist_mbid)} ↗</a>` : '-'}</td></tr>
+                        <tr><th>头像 URL</th><td class="cell-mono" style="word-break:break-all;">${avatarLink ? `<a href="${esc(avatarLink)}" target="_blank" rel="noopener">${esc(p.avatar_url)}</a>` : '-'}</td></tr>
+                        <tr><th>头像 MIME</th><td class="cell-mono">${esc(p.avatar_mime || '-')}</td></tr>
+                        <tr><th>对象存储 Key</th><td><span class="code-inline" style="word-break:break-all;">${esc(p.avatar_object_key || '-')}</span></td></tr>
+                        <tr><th>创建时间</th><td>${fmtTime(p.created_at)}</td></tr>
+                        <tr><th>更新时间</th><td>${fmtTime(p.updated_at)}</td></tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    `;
+
+    const metaPanelHTML = `
+        <section class="panel">
+            <div class="panel-header"><h3 class="panel-title">头像溯源元数据 (avatar_source_meta)</h3></div>
+            <div style="padding:12px;max-height:520px;overflow:auto;" id="adAvatarMetaHost">
+                ${hasMeta ? '' : '<div class="empty-state" style="padding:28px 0;">暂无外部头像溯源记录</div>'}
+            </div>
+        </section>
+    `;
+
+    if (infoboxHTML) {
+        // 右侧存在 Infobox 时，将主表字段收拢到左栏简介下方，避免左栏留白失衡并让首屏完整呈献核心档案。
+        body.innerHTML = `
+            <div style="display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:14px;align-items:start;margin-bottom:14px;">
+                <div style="display:flex;flex-direction:column;gap:14px;min-width:0;">
+                    ${bioPanelHTML}
+                    ${primaryFieldsPanelHTML}
+                </div>
+                <div style="min-width:0;">
+                    ${infoboxHTML}
+                </div>
+            </div>
+            ${metaPanelHTML}
+        `;
+    } else {
+        body.innerHTML = `
+            <div style="margin-bottom:14px;">
+                ${bioPanelHTML}
+            </div>
+            <div class="split-grid">
+                ${primaryFieldsPanelHTML}
+                ${metaPanelHTML}
+            </div>
+        `;
+    }
+    if (hasMeta) {
+        const host = body.querySelector('#adAvatarMetaHost');
+        mountJSONViewer(host, p.avatar_source_meta, {expandDepth: 2});
+    }
 }
 
 function renderAliasesTab(body, aliases) {
@@ -223,7 +301,7 @@ function renderAliasesTab(body, aliases) {
                         <tr>
                             <th>ID</th>
                             <th>别名</th>
-                            <th>归一化 Key</th>
+                            <th title="normalized_alias_key：alias_name 经繁简与小写归一后的唯一匹配键，用于匹配外部播放器上报的别名">别名匹配 Key</th>
                             <th>作用域</th>
                             <th>MBID</th>
                             <th>来源</th>
@@ -239,7 +317,7 @@ function renderAliasesTab(body, aliases) {
                                 <tr>
                                     <td class="cell-mono">${esc(a.id)}</td>
                                     <td><strong>${esc(a.alias_name)}</strong></td>
-                                    <td class="code-inline">${esc(a.normalized_alias_key || '-')}</td>
+                                    <td><span class="code-inline">${esc(a.normalized_alias_key || '-')}</span></td>
                                     <td><span class="chip">${esc(ALIAS_SCOPE_LABELS[a.scope] || a.scope || '-')}</span></td>
                                     <td class="cell-mono">${a.artist_mbid ? `${esc(a.artist_mbid.slice(0, 8))}…` : '-'}</td>
                                     <td><span class="chip info">${esc(a.source || '-')}</span></td>

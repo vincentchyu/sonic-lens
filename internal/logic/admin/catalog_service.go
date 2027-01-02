@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/vincentchyu/sonic-lens/common"
 	"github.com/vincentchyu/sonic-lens/core/objectstorage"
@@ -106,7 +107,9 @@ var allowedAlbumUpdateFields = []string{
 }
 
 // UpdateAlbum 按白名单字段更新专辑并清理缓存。
-func (s *Service) UpdateAlbum(ctx context.Context, id int64, fields map[string]any, skipNormalize bool) (*model.Album, error) {
+func (s *Service) UpdateAlbum(ctx context.Context, id int64, fields map[string]any, skipNormalize bool) (
+	*model.Album, error,
+) {
 	filtered := filterAllowedFields(fields, allowedAlbumUpdateFields)
 	if len(filtered) == 0 {
 		return nil, errors.New("未提供任何可更新的专辑字段")
@@ -121,13 +124,17 @@ func (s *Service) UpdateAlbum(ctx context.Context, id int64, fields map[string]a
 }
 
 // MergeAlbums 执行专辑事务安全合并（Dry-Run 预演或落库执行）。
-func (s *Service) MergeAlbums(ctx context.Context, sourceID, targetID int64, dryRun bool) (*model.AlbumMergeReport, error) {
+func (s *Service) MergeAlbums(ctx context.Context, sourceID, targetID int64, dryRun bool) (
+	*model.AlbumMergeReport, error,
+) {
 	report, err := model.MergeAlbums(ctx, sourceID, targetID, dryRun)
 	if err != nil {
 		return nil, err
 	}
 	if !dryRun {
-		s.invalidateCache(ctx, "api:/api/albums*", "api:/api/track*", "api:/api/artwork/resolve*", "api:/api/dashboard/*")
+		s.invalidateCache(
+			ctx, "api:/api/albums*", "api:/api/track*", "api:/api/artwork/resolve*", "api:/api/dashboard/*",
+		)
 	}
 	return report, nil
 }
@@ -135,6 +142,13 @@ func (s *Service) MergeAlbums(ctx context.Context, sourceID, targetID int64, dry
 // ListTracks 分页多维查询曲目列表。
 func (s *Service) ListTracks(ctx context.Context, filter model.AdminTrackFilter) ([]*model.Track, int64, error) {
 	return model.AdminListTracks(ctx, filter)
+}
+
+// ListTrackAlbumGroups 按专辑分页聚合曲目统计列表。
+func (s *Service) ListTrackAlbumGroups(
+	ctx context.Context, filter model.AdminTrackFilter,
+) ([]*model.AdminTrackAlbumGroup, int64, error) {
+	return model.AdminListTrackAlbumGroups(ctx, filter)
 }
 
 // GetTrack 读取单条曲目详情。
@@ -171,7 +185,9 @@ var allowedTrackUpdateFields = []string{
 }
 
 // UpdateTrack 更新单条曲目受控字段。
-func (s *Service) UpdateTrack(ctx context.Context, id int64, fields map[string]any, skipNormalize bool) (*model.Track, error) {
+func (s *Service) UpdateTrack(ctx context.Context, id int64, fields map[string]any, skipNormalize bool) (
+	*model.Track, error,
+) {
 	filtered := filterAllowedFields(fields, allowedTrackUpdateFields)
 	if len(filtered) == 0 {
 		return nil, errors.New("未提供任何可更新的曲目字段")
@@ -186,7 +202,9 @@ func (s *Service) UpdateTrack(ctx context.Context, id int64, fields map[string]a
 }
 
 // BatchUpdateTracks 批量更新曲目受控字段。
-func (s *Service) BatchUpdateTracks(ctx context.Context, ids []int64, fields map[string]any, skipNormalize bool) (int64, error) {
+func (s *Service) BatchUpdateTracks(ctx context.Context, ids []int64, fields map[string]any, skipNormalize bool) (
+	int64, error,
+) {
 	filtered := filterAllowedFields(fields, allowedTrackUpdateFields)
 	if len(filtered) == 0 {
 		return 0, errors.New("未提供任何可批量更新的曲目字段")
@@ -201,7 +219,9 @@ func (s *Service) BatchUpdateTracks(ctx context.Context, ids []int64, fields map
 }
 
 // MergeTracks 执行曲目事务安全合并（Dry-Run 预演或落库执行）。
-func (s *Service) MergeTracks(ctx context.Context, sourceID, targetID int64, dryRun bool) (*model.TrackMergeReport, error) {
+func (s *Service) MergeTracks(ctx context.Context, sourceID, targetID int64, dryRun bool) (
+	*model.TrackMergeReport, error,
+) {
 	report, err := model.MergeTracks(ctx, sourceID, targetID, dryRun)
 	if err != nil {
 		return nil, err
@@ -223,11 +243,13 @@ func (s *Service) SyncTrackFavorite(
 	if err != nil {
 		return nil, nil, err
 	}
-	results, err := track.SyncTrackFavoriteToProviders(ctx, track.TrackFavoriteSyncInput{
-		Track:      t,
-		Providers:  providers,
-		IsFavorite: isFavorite,
-	})
+	results, err := track.SyncTrackFavoriteToProviders(
+		ctx, track.TrackFavoriteSyncInput{
+			Track:      t,
+			Providers:  providers,
+			IsFavorite: isFavorite,
+		},
+	)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -240,7 +262,9 @@ func (s *Service) SyncTrackFavorite(
 }
 
 // ListTrackAlbums 联表分页检索曲目专辑关联。
-func (s *Service) ListTrackAlbums(ctx context.Context, albumID, trackID int64, keyword string, limit, offset int, sortBy ...string) ([]model.AdminTrackAlbumRow, int64, error) {
+func (s *Service) ListTrackAlbums(
+	ctx context.Context, albumID, trackID int64, keyword string, limit, offset int, sortBy ...string,
+) ([]model.AdminTrackAlbumRow, int64, error) {
 	return model.AdminListTrackAlbums(ctx, albumID, trackID, keyword, limit, offset, sortBy...)
 }
 
@@ -290,7 +314,9 @@ func (s *Service) DeleteTrackAlbum(ctx context.Context, id int64) error {
 }
 
 // MergeGenres 合并冗余流派至标准流派并在非 Dry-Run 时刷新 GenreCache。
-func (s *Service) MergeGenres(ctx context.Context, sourceID, targetID int64, dryRun bool) (*model.GenreMergeReport, error) {
+func (s *Service) MergeGenres(ctx context.Context, sourceID, targetID int64, dryRun bool) (
+	*model.GenreMergeReport, error,
+) {
 	report, err := model.MergeGenres(ctx, sourceID, targetID, dryRun)
 	if err != nil {
 		return nil, err
@@ -303,7 +329,9 @@ func (s *Service) MergeGenres(ctx context.Context, sourceID, targetID int64, dry
 }
 
 // ListArtistProfiles 分页检索艺术家资料。
-func (s *Service) ListArtistProfiles(ctx context.Context, limit, offset int, keyword string) ([]model.ArtistProfile, int64, error) {
+func (s *Service) ListArtistProfiles(ctx context.Context, limit, offset int, keyword string) (
+	[]model.ArtistProfile, int64, error,
+) {
 	return model.ListArtistProfiles(ctx, limit, offset, keyword)
 }
 
@@ -349,20 +377,32 @@ func (s *Service) InvalidateArtistAvatarCaches(ctx context.Context) {
 }
 
 var allowedArtistProfileUpdateFields = []string{
-	"artist_name", "normalized_artist_key", "artist_mbid", "avatar_url", "avatar_mime", "avatar_object_key", "avatar_source_meta",
+	"artist_name", "normalized_artist_key", "artist_mbid", "avatar_url", "avatar_mime", "avatar_object_key",
+	"avatar_source_meta",
+	"bio", "bio_source", "bio_source_url", "bio_updated_at", "bio_meta",
 }
 
 // UpdateArtistProfile 更新艺术家资料。
-func (s *Service) UpdateArtistProfile(ctx context.Context, id int64, fields map[string]any) (*model.ArtistProfile, error) {
+func (s *Service) UpdateArtistProfile(ctx context.Context, id int64, fields map[string]any) (
+	*model.ArtistProfile, error,
+) {
 	filtered := filterAllowedFields(fields, allowedArtistProfileUpdateFields)
 	if len(filtered) == 0 {
 		return nil, errors.New("未提供任何可更新的艺术家资料字段")
+	}
+	if _, hasBio := filtered["bio"]; hasBio {
+		if rawSource, ok := filtered["bio_source"]; !ok || strings.TrimSpace(fmt.Sprint(rawSource)) == "" {
+			filtered["bio_source"] = string(common.ArtistBioSourceManual)
+		}
+		if _, hasUpdatedAt := filtered["bio_updated_at"]; !hasUpdatedAt {
+			filtered["bio_updated_at"] = time.Now()
+		}
 	}
 	updated, err := model.AdminUpdateArtistProfile(ctx, id, filtered)
 	if err != nil {
 		return nil, err
 	}
-	s.invalidateCache(ctx, "api:/api/dashboard/top-artists*")
+	s.invalidateCache(ctx, "api:/api/artist-profiles*", "api:/api/dashboard/top-artists*")
 	return updated, nil
 }
 
@@ -371,6 +411,6 @@ func (s *Service) DeleteArtistProfile(ctx context.Context, id int64) error {
 	if err := model.AdminDeleteArtistProfile(ctx, id); err != nil {
 		return fmt.Errorf("删除艺术家资料失败: %w", err)
 	}
-	s.invalidateCache(ctx, "api:/api/dashboard/top-artists*")
+	s.invalidateCache(ctx, "api:/api/artist-profiles*", "api:/api/dashboard/top-artists*")
 	return nil
 }

@@ -52,25 +52,45 @@ func normalizeTrackLyricsForStorage(lyrics *TrackLyrics) {
 	lyrics.Track = normalizeTrackStorageText(lyrics.Track)
 }
 
-// GetTrackLyricsByLookup 查询歌词，优先按 track_id 命中
-func GetTrackLyricsByLookup(ctx context.Context, lookup TrackLyricsLookup) (*TrackLyrics, error) {
+// getTrackLyricsByLookup 按「本 track_id -> 同 Recording MBID 兄弟 track_id（可选） -> 三元组」顺序查询歌词。
+func getTrackLyricsByLookup(ctx context.Context, lookup TrackLyricsLookup, allowSiblingFallback bool) (
+	*TrackLyrics, error,
+) {
 	lookup = normalizeTrackLyricsLookup(lookup)
 	var lyrics TrackLyrics
 	db := GetDB().WithContext(ctx)
-	var err error
 	if lookup.TrackID > 0 {
-		err = db.Where("track_id = ?", lookup.TrackID).First(&lyrics).Error
-		if err == nil {
+		if err := db.Where("track_id = ?", lookup.TrackID).First(&lyrics).Error; err == nil {
 			return &lyrics, nil
 		}
+		if allowSiblingFallback {
+			if siblingIDs, sibErr := GetSiblingTrackIDsByMBID(
+				ctx, lookup.TrackID,
+			); sibErr == nil && len(siblingIDs) > 0 {
+				if err := db.Where(
+					"track_id IN ?", siblingIDs,
+				).Order("updated_at DESC, id DESC").First(&lyrics).Error; err == nil {
+					return &lyrics, nil
+				}
+			}
+		}
 	}
-	err = db.Where(
+	if err := db.Where(
 		"artist = ? AND album = ? AND track = ?", lookup.Artist, lookup.Album, lookup.Track,
-	).First(&lyrics).Error
-	if err != nil {
+	).First(&lyrics).Error; err != nil {
 		return nil, err
 	}
 	return &lyrics, nil
+}
+
+// GetTrackLyricsByLookup 查询歌词，优先按 track_id 命中，未命中时允许穿透同 Recording MBID 兄弟曲目共享 LRC。
+func GetTrackLyricsByLookup(ctx context.Context, lookup TrackLyricsLookup) (*TrackLyrics, error) {
+	return getTrackLyricsByLookup(ctx, lookup, true)
+}
+
+// GetTrackLyricsExactByLookup 仅精确查询当前曲目自己的歌词记录（不穿透兄弟），供写入/覆盖分支使用以免误改兄弟曲目。
+func GetTrackLyricsExactByLookup(ctx context.Context, lookup TrackLyricsLookup) (*TrackLyrics, error) {
+	return getTrackLyricsByLookup(ctx, lookup, false)
 }
 
 // GetTrackLyrics 查询歌词
@@ -93,18 +113,16 @@ func UpdateTrackLyrics(ctx context.Context, lyrics *TrackLyrics) error {
 	return GetDB().WithContext(ctx).Save(lyrics).Error
 }
 
-// GetOrCreateTrackLyrics 获取或创建歌词记录(用于并发安全的获取)
+// GetOrCreateTrackLyrics 获取或创建歌词记录(用于并发安全的获取，写入时不穿透兄弟曲目)
 func GetOrCreateTrackLyrics(ctx context.Context, lyrics *TrackLyrics) (*TrackLyrics, error) {
 	normalizeTrackLyricsForStorage(lyrics)
-	existing, err := GetTrackLyricsByLookup(
-		ctx,
-		TrackLyricsLookup{
-			TrackID: lyrics.TrackID,
-			Artist:  lyrics.Artist,
-			Album:   lyrics.Album,
-			Track:   lyrics.Track,
-		},
-	)
+	lookup := TrackLyricsLookup{
+		TrackID: lyrics.TrackID,
+		Artist:  lyrics.Artist,
+		Album:   lyrics.Album,
+		Track:   lyrics.Track,
+	}
+	existing, err := GetTrackLyricsExactByLookup(ctx, lookup)
 	if err == nil {
 		return existing, nil
 	}
@@ -112,15 +130,7 @@ func GetOrCreateTrackLyrics(ctx context.Context, lyrics *TrackLyrics) (*TrackLyr
 	// 如果不存在,创建新记录
 	if err := CreateTrackLyrics(ctx, lyrics); err != nil {
 		// 可能是并发插入导致的唯一索引冲突,再次查询
-		existing, err = GetTrackLyricsByLookup(
-			ctx,
-			TrackLyricsLookup{
-				TrackID: lyrics.TrackID,
-				Artist:  lyrics.Artist,
-				Album:   lyrics.Album,
-				Track:   lyrics.Track,
-			},
-		)
+		existing, err = GetTrackLyricsExactByLookup(ctx, lookup)
 		if err != nil {
 			return nil, err
 		}

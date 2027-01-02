@@ -1,9 +1,10 @@
-import { api } from '../core/api.js';
-import { esc, fmtTime, mediaURL } from '../core/format.js';
-import { renderDataTable } from '../components/data_table.js';
-import { openEditDrawer } from '../components/edit_drawer.js';
-import { confirmAction } from '../components/confirm_modal.js';
-import { showToast } from '../components/toast.js';
+import {api} from '../core/api.js';
+import {esc, fmtTime, mediaURL} from '../core/format.js';
+import {renderDataTable} from '../components/data_table.js';
+import {openEditDrawer} from '../components/edit_drawer.js';
+import {openArtistBioModal} from '../components/artist_bio_modal.js';
+import {confirmAction} from '../components/confirm_modal.js';
+import {showToast} from '../components/toast.js';
 
 const SCOPE_LABELS = {
     both: '曲目 + 专辑',
@@ -141,7 +142,10 @@ function openAvatarSourceModal({ artistName, currentAvatarURL = '', initialTab =
                     ${currentAvatarURL ? `<div style="display:flex;align-items:center;gap:8px;"><span class="form-hint">当前头像</span><img src="${esc(mediaURL(currentAvatarURL))}" style="width:32px;height:32px;border-radius:50%;object-fit:cover;border:1px solid var(--border);" /></div>` : '<span class="chip">当前无头像</span>'}
                 </div>
                 <div id="avExternalPane" style="display:${initialTab === 'external' ? 'flex' : 'none'};flex-direction:column;gap:12px;">
-                    <div id="avStatus" class="form-hint">正在按配置顺序检索外部头像源...</div>
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+                        <div id="avStatus" class="form-hint">正在读取已保存的头像存档...</div>
+                        <button class="btn btn-sm" id="avRefreshBtn" type="button">刷新外部源</button>
+                    </div>
                     <div id="avSourceErrors" style="display:none;flex-direction:column;gap:4px;"></div>
                     <div id="avCandidates" style="display:flex;flex-direction:column;gap:14px;"></div>
                     <details id="avRawWrap" style="display:none;">
@@ -184,20 +188,54 @@ function openAvatarSourceModal({ artistName, currentAvatarURL = '', initialTab =
 
     const saveBtn = backdrop.querySelector('#avSaveBtn');
     const localUploadBtn = backdrop.querySelector('#avLocalUploadBtn');
+    const refreshBtn = backdrop.querySelector('#avRefreshBtn');
     const footerHint = backdrop.querySelector('#avFooterHint');
 
-    const loadExternalCandidates = async () => {
-        if (externalLoaded) return;
+    const loadExternalCandidates = async (forceRefresh = false) => {
+        if (!forceRefresh && externalLoaded) return;
         externalLoaded = true;
+        selectedCandidate = null;
+        saveBtn.disabled = true;
+        const statusEl = backdrop.querySelector('#avStatus');
+        const errEl = backdrop.querySelector('#avSourceErrors');
+        const host = backdrop.querySelector('#avCandidates');
+        const rawWrap = backdrop.querySelector('#avRawWrap');
+        const rawInput = backdrop.querySelector('#avRawJson');
+        if (refreshBtn) {
+            refreshBtn.disabled = true;
+            refreshBtn.textContent = forceRefresh ? '刷新中...' : '刷新外部源';
+        }
+        statusEl.textContent = forceRefresh ? '正在重新检索外部头像源...' : '正在读取已保存的头像存档...';
+        errEl.style.display = 'none';
+        errEl.innerHTML = '';
+        if (forceRefresh) {
+            host.innerHTML = '';
+            rawWrap.style.display = 'none';
+            rawInput.value = '';
+        }
         try {
-            const preview = await api.post('/api/admin/artist-profiles/avatar/preview', { artist_name: artistName });
-            const statusEl = backdrop.querySelector('#avStatus');
-            const errEl = backdrop.querySelector('#avSourceErrors');
-            const host = backdrop.querySelector('#avCandidates');
+            const preview = await api.post('/api/admin/artist-profiles/avatar/preview', {
+                artist_name: artistName,
+                force_refresh: forceRefresh,
+            });
             const providers = (preview.providers || []).map((p) => AVATAR_SOURCE_META[p]?.label || p).join(' → ');
             const candidates = preview.candidates || [];
             rawJsonPayload = preview.raw_json || '';
-            statusEl.innerHTML = `MBID：<span class="cell-mono">${esc(preview.mbid || '-')}</span> · 数据源：${esc(providers || '-')} · 共 ${candidates.length} 个候选`;
+            const sourceTag = preview.from_cache
+                ? '<span class="chip ok">已读本地存档</span>'
+                : '<span class="chip info">实时检索</span>';
+            const savedAtText = preview.from_cache && preview.saved_at
+                ? ` · 存档时间：${esc(preview.saved_at)}`
+                : '';
+            statusEl.innerHTML = `${sourceTag} MBID：<span class="cell-mono">${esc(preview.mbid || '-')}</span> · 数据源：${esc(providers || '-')} · 共 ${candidates.length} 个候选${savedAtText}`;
+
+            if (preview.from_cache) {
+                footerHint.textContent = '当前展示本地已保存的候选存档；如需重新搜索外部源，请点击「刷新外部源」。';
+            } else {
+                footerHint.textContent = currentAvatarURL
+                    ? '已展示最新搜索结果；选择一张头像后点击「保存选中头像」即可覆盖现有头像。'
+                    : '选择一张头像后点击保存。';
+            }
 
             if (preview.source_errors && preview.source_errors.length) {
                 errEl.style.display = 'flex';
@@ -219,6 +257,7 @@ function openAvatarSourceModal({ artistName, currentAvatarURL = '', initialTab =
                 grouped.get(c.source).push({ c, idx });
             });
 
+            const savedChosenURL = (preview.saved_chosen_url || '').trim();
             host.innerHTML = Array.from(grouped.entries()).map(([source, items]) => {
                 const meta = AVATAR_SOURCE_META[source] || { label: source, hint: '', cls: '' };
                 const cards = items.map(({ c, idx }) => {
@@ -228,13 +267,19 @@ function openAvatarSourceModal({ artistName, currentAvatarURL = '', initialTab =
                     const matchBadge = c.exact_match
                         ? '<span class="chip ok">精确匹配</span>'
                         : '<span class="chip warn">需核对</span>';
+                    const isSavedChosen = savedChosenURL && c.url === savedChosenURL;
+                    const chosenBadge = isSavedChosen
+                        ? '<span class="chip info">已选用</span>'
+                        : '';
+                    const borderColor = isSavedChosen ? 'var(--accent, #d97706)' : 'transparent';
                     return `
-                        <label class="panel" style="padding:8px;cursor:pointer;text-align:center;border:2px solid transparent;width:142px;" data-idx="${idx}">
+                        <label class="panel" style="padding:8px;cursor:pointer;text-align:center;border:2px solid ${borderColor};width:142px;" data-idx="${idx}">
                             <img src="${esc(mediaURL(c.url))}" referrerpolicy="no-referrer" style="width:122px;height:122px;object-fit:cover;border-radius:8px;display:block;margin:0 auto;" />
                             <div style="margin-top:6px;font-size:12px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(c.source_artist_name || artistName)}">${esc(c.source_artist_name || artistName)}</div>
                             <div style="margin-top:4px;display:flex;gap:4px;justify-content:center;flex-wrap:wrap;">
                                 <span class="chip ${meta.cls}">${esc(AVATAR_SIZE_LABELS[c.size] || c.size)}</span>
                                 ${matchBadge}
+                                ${chosenBadge}
                             </div>
                             ${stats ? `<div class="form-hint" style="margin-top:3px;font-size:11px;">${esc(stats)}</div>` : ''}
                         </label>
@@ -252,8 +297,8 @@ function openAvatarSourceModal({ artistName, currentAvatarURL = '', initialTab =
             }).join('');
 
             if (rawJsonPayload) {
-                backdrop.querySelector('#avRawWrap').style.display = '';
-                backdrop.querySelector('#avRawJson').value = rawJsonPayload;
+                rawWrap.style.display = '';
+                rawInput.value = rawJsonPayload;
             }
             host.querySelectorAll('[data-idx]').forEach((el) => {
                 el.addEventListener('click', () => {
@@ -263,10 +308,22 @@ function openAvatarSourceModal({ artistName, currentAvatarURL = '', initialTab =
                     saveBtn.disabled = false;
                 });
             });
+            if (forceRefresh) {
+                showToast('已从外部源重新拉取，请选择后决定是否覆盖', 'ok');
+            }
         } catch (err) {
-            backdrop.querySelector('#avStatus').innerHTML = `<span class="chip warn">拉取失败</span> ${esc(err.message || '')}`;
+            statusEl.innerHTML = `<span class="chip warn">拉取失败</span> ${esc(err.message || '')}`;
+        } finally {
+            if (refreshBtn) {
+                refreshBtn.disabled = false;
+                refreshBtn.textContent = '刷新外部源';
+            }
         }
     };
+
+    if (refreshBtn) {
+        refreshBtn.addEventListener('click', () => loadExternalCandidates(true));
+    }
 
     backdrop.querySelectorAll('[data-av-tab]').forEach((tabBtn) => {
         tabBtn.addEventListener('click', () => {
@@ -277,7 +334,7 @@ function openAvatarSourceModal({ artistName, currentAvatarURL = '', initialTab =
             saveBtn.style.display = isUpload ? 'none' : '';
             localUploadBtn.style.display = isUpload ? '' : 'none';
             footerHint.textContent = isUpload ? '确认预览无误后点击上传保存。' : '选择一张头像后点击保存；已有头像将被新选中的头像覆盖。';
-            if (!isUpload) loadExternalCandidates();
+            if (!isUpload) loadExternalCandidates(false);
         });
     });
 
@@ -340,7 +397,7 @@ function openAvatarSourceModal({ artistName, currentAvatarURL = '', initialTab =
     });
 
     if (initialTab === 'external') {
-        loadExternalCandidates();
+        loadExternalCandidates(false);
     }
 }
 
@@ -416,8 +473,9 @@ function openMBAliasModal({ profile, onImported }) {
 
         host.innerHTML = `
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-                <div><strong>多语言别名 (${currentAliases.length})</strong> <span class="form-hint">规范名：${esc(data.canonical_name)}</span></div>
+                <div><strong>多语言别名 (${currentAliases.length})</strong> <span class="form-hint">规范名：${esc(data.canonical_name)}</span>${data.from_cache ? ' <span class="chip ok">已读 Redis 缓存</span>' : ''}</div>
                 <div style="display:flex;gap:6px;">
+                    <button class="btn btn-sm" id="mbRefreshAliasesBtn">刷新别名</button>
                     <button class="btn btn-sm" id="mbSelectRecBtn">仅选推荐</button>
                     <button class="btn btn-sm" id="mbSelectAllBtn">全选未导入</button>
                     <button class="btn btn-sm" id="mbSelectNoneBtn">全不选</button>
@@ -457,6 +515,9 @@ function openMBAliasModal({ profile, onImported }) {
         host.querySelectorAll('input[data-mb-alias-idx]').forEach((cb) => {
             cb.addEventListener('change', updateImportButton);
         });
+        host.querySelector('#mbRefreshAliasesBtn').onclick = () => {
+            if (currentMBID) fetchAliases(currentMBID, true);
+        };
         host.querySelector('#mbSelectRecBtn').onclick = () => {
             host.querySelectorAll('input[data-mb-alias-idx]').forEach((cb) => {
                 cb.checked = Boolean(currentAliases[Number(cb.dataset.mbAliasIdx)]?.recommended);
@@ -476,17 +537,22 @@ function openMBAliasModal({ profile, onImported }) {
         updateImportButton();
     };
 
-    const fetchAliases = async (mbid) => {
+    const fetchAliases = async (mbid, forceRefresh = false) => {
         const target = (mbid || backdrop.querySelector('#mbArtistMbidInput').value || '').trim();
         if (!target) {
             showToast('请先搜索选择或填入 Artist MBID', 'warn');
             return;
         }
         const host = backdrop.querySelector('#mbAliasList');
-        host.innerHTML = '<div class="form-hint" style="padding:12px;">正在从 MusicBrainz 拉取多语言别名...</div>';
+        host.innerHTML = `<div class="form-hint" style="padding:12px;">${forceRefresh ? '正在重新从 MusicBrainz 拉取多语言别名...' : '正在拉取多语言别名...'}</div>`;
         try {
-            const data = await api.get(`/api/admin/artist-profiles/${profile.id}/mb-aliases`, { mbid: target });
+            const params = {mbid: target};
+            if (forceRefresh) params.force_refresh = '1';
+            const data = await api.get(`/api/admin/artist-profiles/${profile.id}/mb-aliases`, params);
             renderAliases(data);
+            if (forceRefresh) {
+                showToast('已重新从 MusicBrainz 拉取别名并刷新缓存', 'ok');
+            }
         } catch (err) {
             host.innerHTML = `<div class="chip danger">${esc(err.message || '拉取失败')}</div>`;
         }
@@ -823,6 +889,9 @@ export async function renderArtists(root, ctx) {
         { name: 'normalized_artist_key', label: '归一化 Key（留空自动生成）' },
         { name: 'avatar_url', label: '头像 URL', full: true },
         { name: 'avatar_object_key', label: '头像对象存储 Key', full: true },
+        {name: 'bio_source', label: '简介来源 (bio_source)'},
+        {name: 'bio_source_url', label: '简介来源链接 (bio_source_url)'},
+        {name: 'bio', label: '艺术家简介 (bio)', type: 'textarea', rows: 5, full: true},
     ];
 
     const aliasFields = [
@@ -874,7 +943,7 @@ export async function renderArtists(root, ctx) {
                 <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;position:relative;">
                     <div style="position:relative;min-width:280px;flex:1;max-width:460px;">
                         <input class="input" id="arCandidateSearch" placeholder="搜索全曲库歌手，或直接输入任意艺术家名称..." autocomplete="off" style="width:100%;" />
-                        <div id="arCandidateDropdown" style="display:none;position:absolute;top:100%;left:0;right:0;z-index:30;max-height:280px;overflow-y:auto;margin-top:4px;background:var(--bg-elevated, #1c1f26);border:1px solid var(--border, #2e3440);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,0.35);"></div>
+                        <div id="arCandidateDropdown" style="display:none;position:absolute;top:100%;left:0;right:0;z-index:30;max-height:280px;overflow-y:auto;margin-top:4px;background:var(--bg-surface);color:var(--text-main);border:1px solid var(--border);border-radius:8px;box-shadow:var(--shadow);"></div>
                     </div>
                     <button class="btn" id="arQuickAddBtn">加入资料库</button>
                     <button class="btn btn-primary" id="arQuickAddAndAvatarBtn">加入并设头像</button>
@@ -883,6 +952,11 @@ export async function renderArtists(root, ctx) {
             <div class="filter-bar">
                 <input class="input" id="arKeyword" placeholder="搜索艺术家或 ID..." value="${esc(state.keyword)}" style="width:220px;" />
                 <label class="checkbox-inline"><input type="checkbox" id="arOnlyMissingAvatar" ${state.missingAvatar ? 'checked' : ''} /> 仅看缺头像</label>
+                <select class="input" id="arSort" style="width:150px;" aria-label="排序方式">
+                    <option value="">最近更新</option>
+                    <option value="id_desc" ${state.sort === 'id_desc' ? 'selected' : ''}>ID 倒序（大→小）</option>
+                    <option value="id_asc" ${state.sort === 'id_asc' ? 'selected' : ''}>ID 正序（小→大）</option>
+                </select>
                 <button class="btn" id="arSearchBtn">查询</button>
             </div>
             <div id="arTableHost"></div>
@@ -1017,6 +1091,7 @@ export async function renderArtists(root, ctx) {
         const res = await api.get('/api/artist-profiles', {
             keyword: state.keyword,
             missing_avatar: state.missingAvatar ? '1' : '',
+            sort: state.sort || '',
             limit: state.limit,
             offset: state.offset,
         });
@@ -1048,6 +1123,11 @@ export async function renderArtists(root, ctx) {
                     openEditDrawer({
                         title: `编辑艺术家资料 #${row.id}`, initial: row, fields: profileFields,
                         onSave: async (p) => { await api.put(`/api/admin/artist-profiles/${row.id}`, p); showToast('已更新资料', 'ok'); loadProfiles(); loadTopArtists(); },
+                    });
+                } else if (act === 'bio') {
+                    openArtistBioModal({
+                        profile: row,
+                        onSaved: () => loadProfiles(),
                     });
                 } else if (act === 'mb_aliases') {
                     openMBAliasModal({
@@ -1089,7 +1169,11 @@ export async function renderArtists(root, ctx) {
                 },
                 { key: 'normalized_artist_key', label: '归一化 Key', cls: 'cell-mono' },
                 { key: 'updated_at', label: '更新时间', render: (r) => fmtTime(r.updated_at) },
-                { key: 'actions', label: '操作', render: () => `<div class="cell-actions"><button class="btn btn-sm" data-row-action="auto_avatar">头像管理</button><button class="btn btn-sm" data-row-action="mb_aliases">MB 别名</button><button class="btn btn-sm" data-row-action="backfill">纠偏</button><button class="btn btn-sm" data-row-action="edit">编辑</button><button class="btn btn-sm btn-danger" data-row-action="delete">删除</button></div>` },
+                {
+                    key: 'actions',
+                    label: '操作',
+                    render: () => `<div class="cell-actions"><button class="btn btn-sm" data-row-action="auto_avatar">头像管理</button><button class="btn btn-sm" data-row-action="bio">简介</button><button class="btn btn-sm" data-row-action="mb_aliases">MB 别名</button><button class="btn btn-sm" data-row-action="backfill">纠偏</button><button class="btn btn-sm" data-row-action="edit">编辑</button><button class="btn btn-sm btn-danger" data-row-action="delete">删除</button></div>`
+                },
             ],
         });
     };
@@ -1182,7 +1266,7 @@ export async function renderArtists(root, ctx) {
             const mbTag = c.artist_mbid ? '<span class="chip accent">MBID</span>' : '';
             const stats = `${c.track_count || 0}首 / ${c.play_count || 0}播`;
             return `
-                <div data-pick-artist="${esc(c.artist_name)}" style="padding:8px 12px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;border-bottom:1px solid rgba(255,255,255,0.06);">
+                <div data-pick-artist="${esc(c.artist_name)}" style="padding:8px 12px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;border-bottom:1px solid var(--border);color:var(--text-main);">
                     <div style="min-width:0;">
                         <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(c.artist_name)}</div>
                         <div class="form-hint">${esc(stats)}</div>
@@ -1306,6 +1390,13 @@ export async function renderArtists(root, ctx) {
     root.querySelector('#arQuickAddAndAvatarBtn').onclick = () => quickAddArtist(true);
     root.querySelector('#arOnlyMissingAvatar').onchange = (e) => {
         state.missingAvatar = Boolean(e.target.checked);
+        state.offset = 0;
+        state.selectedIds.clear();
+        state.selectedNames.clear();
+        loadProfiles();
+    };
+    root.querySelector('#arSort').onchange = (e) => {
+        state.sort = e.target.value;
         state.offset = 0;
         state.selectedIds.clear();
         state.selectedNames.clear();

@@ -43,19 +43,39 @@ func normalizeReplayAlbumTitle(raw string) string {
 	return normalizeTrackStorageText(meta.NormalizedDisplayTitle)
 }
 
-// findReplayAlbumsTx 先核对流水的结构化身份，存在多个发行版本时不按数据库排序猜测。
+// findReplayAlbumsTx 先核对流水的结构化身份；若未直接命中则通过已确认的 album_alias 规则反查目标专辑。
 func findReplayAlbumsTx(tx *gorm.DB, record *TrackPlayRecord) ([]Album, error) {
 	albumName := normalizeReplayAlbumTitle(record.Album)
 	if albumName == "" {
 		return nil, nil
 	}
+	ownerArtist := preferredPlaybackAlbumArtist(record.Artist, record.AlbumArtist)
 	var albums []Album
 	err := tx.Model(&Album{}).Select("id", "sync_status").Where(
 		"artist = ? AND name = ? AND COALESCE(name_subtitle, '') = ?",
-		preferredPlaybackAlbumArtist(record.Artist, record.AlbumArtist), albumName,
+		ownerArtist, albumName,
 		normalizeTrackStorageText(record.AlbumSubtitle),
 	).Find(&albums).Error
-	return albums, err
+	if err != nil || len(albums) > 0 {
+		return albums, err
+	}
+	if res, ok := common.ResolveAlbumAlias(ownerArtist, record.Album); ok && res.AlbumID > 0 {
+		if err := tx.Model(&Album{}).Select("id", "sync_status").Where(
+			"id = ?", res.AlbumID,
+		).Find(&albums).Error; err == nil && len(albums) > 0 {
+			return albums, nil
+		}
+	}
+	if aliasRow, aliasErr := FindConfirmedAlbumAliasTx(
+		tx, ownerArtist, record.Album,
+	); aliasErr == nil && aliasRow != nil && aliasRow.AlbumID > 0 {
+		if err := tx.Model(&Album{}).Select("id", "sync_status").Where(
+			"id = ?", aliasRow.AlbumID,
+		).Find(&albums).Error; err == nil && len(albums) > 0 {
+			return albums, nil
+		}
+	}
+	return albums, nil
 }
 
 func findReplayBindingsTx(tx *gorm.DB, albumIDs []int64) ([]replayTrackBinding, error) {
@@ -149,6 +169,7 @@ func inspectReplayAttributionTx(tx *gorm.DB, record *TrackPlayRecord, metadata T
 	replayAttribution, error,
 ) {
 	a := replayAttribution{confidence: metadataConfidence(metadata)}
+	canonicalAlbum, _ := resolveCanonicalAlbumForRecordTx(tx, record)
 	albums, err := findReplayAlbumsTx(tx, record)
 	if err != nil {
 		return a, fmt.Errorf("查询候选专辑: %w", err)
@@ -198,7 +219,7 @@ func inspectReplayAttributionTx(tx *gorm.DB, record *TrackPlayRecord, metadata T
 	matches := matchReplayBinding(bindings, record)
 	if len(matches) == 0 && record.TrackNumber > 0 && record.Duration > 0 {
 		trackNumber, discNumber := normalizeTrackAlbumPosition(record.TrackNumber, record.DiscNumber)
-		albumName := normalizeReplayAlbumTitle(record.Album)
+		albumName := normalizeReplayAlbumTitle(canonicalAlbum)
 		candidate, matchErr := FindTrackByFuzzyIdentityTx(
 			tx, TrackIdentity{
 				Artist: record.Artist, Album: albumName, AlbumSubtitle: normalizeTrackStorageText(record.AlbumSubtitle),
@@ -250,17 +271,17 @@ func inspectReplayAttributionTx(tx *gorm.DB, record *TrackPlayRecord, metadata T
 			a.notes, fmt.Sprintf("找到 %d 张同名同版本说明的专辑，且没有唯一的曲目绑定；请确认具体发行", len(albumIDs)),
 		)
 	default:
-		// 没有曲目表证据时，保留仍与原报身份一致的旧曲目，否则复用常规归因查找。
-		if oldTrack != nil && replayTrackMatchesSnapshot(oldTrack, record) {
+		// 没有曲目表证据时，保留仍与原报或别名规范身份一致的旧曲目，否则复用常规归因查找。
+		if oldTrack != nil && replayTrackMatchesSnapshot(oldTrack, record, canonicalAlbum) {
 			a.trackID = oldTrack.ID
 		} else {
 			track, _, confidence, err := resolveTrackForPlayRecord(
-				tx, record.Artist, record.Album, record.Track, metadata,
+				tx, record.Artist, canonicalAlbum, record.Track, metadata,
 			)
 			if err != nil {
 				return a, fmt.Errorf("查找替代曲目: %w", err)
 			}
-			if track != nil && replayTrackMatchesSnapshot(track, record) {
+			if track != nil && replayTrackMatchesSnapshot(track, record, canonicalAlbum) {
 				a.trackID, a.confidence = track.ID, confidence
 			}
 		}
@@ -280,9 +301,9 @@ func inspectReplayAttributionTx(tx *gorm.DB, record *TrackPlayRecord, metadata T
 			a.notes = append(
 				a.notes, fmt.Sprintf("旧曲目 #%d 与专辑 #%d 的有效曲目绑定不符", record.ResolvedTrackID, a.albumID),
 			)
-		} else if !replayTrackMatchesSnapshot(oldTrack, record) {
+		} else if !replayTrackMatchesSnapshot(oldTrack, record, canonicalAlbum) {
 			a.notes = append(a.notes, fmt.Sprintf("旧曲目 #%d 与流水的曲目身份不符", record.ResolvedTrackID))
-		} else if replayTrackMatchesSnapshot(oldTrack, record) {
+		} else {
 			// 仍有效且与流水快照一致的旧引用不因候选歧义而清空。
 			a.trackID = record.ResolvedTrackID
 		}
@@ -290,16 +311,19 @@ func inspectReplayAttributionTx(tx *gorm.DB, record *TrackPlayRecord, metadata T
 	return a, nil
 }
 
-func replayTrackMatchesSnapshot(track *Track, record *TrackPlayRecord) bool {
+func replayTrackMatchesSnapshot(track *Track, record *TrackPlayRecord, canonicalAlbum string) bool {
 	identity := normalizeTrackIdentity(
 		TrackIdentity{
 			Artist: record.Artist, Album: record.Album, AlbumSubtitle: record.AlbumSubtitle, Track: record.Track,
 		},
 	)
-	identity.Album = normalizeReplayAlbumTitle(record.Album)
+	rawNormAlbum := normalizeReplayAlbumTitle(record.Album)
+	canonicalNormAlbum := normalizeReplayAlbumTitle(canonicalAlbum)
+	trackNormAlbum := normalizeReplayAlbumTitle(track.Album)
+	albumMatched := trackNormAlbum == rawNormAlbum || (canonicalNormAlbum != "" && trackNormAlbum == canonicalNormAlbum)
 	title := common.NormalizeForIdentity(identity.Track)
 	return title != "" && normalizeTrackStorageText(track.Artist) == identity.Artist &&
-		normalizeReplayAlbumTitle(track.Album) == identity.Album && normalizeTrackStorageText(track.AlbumSubtitle) == identity.AlbumSubtitle &&
+		albumMatched && normalizeTrackStorageText(track.AlbumSubtitle) == identity.AlbumSubtitle &&
 		common.NormalizeForIdentity(track.Track) == title &&
 		(record.TrackNumber <= 0 || record.TrackNumber == track.TrackNumber) &&
 		(record.DiscNumber <= 0 || record.DiscNumber == track.DiscNumber) &&
@@ -337,9 +361,10 @@ func replayTrackPlayRecord(ctx context.Context, id int64, dryRun bool, result *R
 				result.AlbumMatchMode = "identity"
 			}
 			if !complete && a.permitCreation {
-				mutation, err := applyTrackPlayMutationTx(
-					tx, buildIncrementTrackPlayCountParamsFromRecord(ctx, &record, metadata),
-				)
+				canonicalAlbum, _ := resolveCanonicalAlbumForRecordTx(tx, &record)
+				mutationParams := buildIncrementTrackPlayCountParamsFromRecord(ctx, &record, metadata)
+				mutationParams.Album = canonicalAlbum
+				mutation, err := applyTrackPlayMutationTx(tx, mutationParams)
 				if err != nil {
 					return fmt.Errorf("应用高置信流水 #%d: %w", id, err)
 				}

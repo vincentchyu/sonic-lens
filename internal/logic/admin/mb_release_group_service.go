@@ -63,7 +63,9 @@ func formatArtistCredit(credits musicbrainzws2.ArtistCredit) string {
 }
 
 // summarizeMBMedia 将 Media 列表汇总为接近 MusicBrainz 官网风格的格式摘要与轨数摘要（如 3×Digital Media、11 + 11 + 12）。
-func summarizeMBMedia(media musicbrainzws2.MediaList) (formatSummary, tracksSummary string, discCount, totalTracks int) {
+func summarizeMBMedia(media musicbrainzws2.MediaList) (
+	formatSummary, tracksSummary string, discCount, totalTracks int,
+) {
 	if len(media) == 0 {
 		return "", "", 0, 0
 	}
@@ -149,7 +151,9 @@ func escapeMBLucene(value string) string {
 }
 
 // SearchMBReleaseGroups 按艺人+专辑（或自由关键词）搜索 MusicBrainz Release Group 候选列表。
-func (s *Service) SearchMBReleaseGroups(ctx context.Context, artist, album, keyword string) ([]MBReleaseGroupCandidate, error) {
+func (s *Service) SearchMBReleaseGroups(ctx context.Context, artist, album, keyword string) (
+	[]MBReleaseGroupCandidate, error,
+) {
 	kw := strings.TrimSpace(keyword)
 	cleanAlbum := strings.TrimSpace(album)
 	cleanArtist := strings.TrimSpace(artist)
@@ -163,7 +167,11 @@ func (s *Service) SearchMBReleaseGroups(ctx context.Context, artist, album, keyw
 			return nil, errors.New("请提供专辑名、艺人名或搜索关键词")
 		}
 		if cleanAlbum != "" && cleanArtist != "" {
-			queries = append(queries, fmt.Sprintf(`releasegroup:"%s" AND artist:"%s"`, escapeMBLucene(cleanAlbum), escapeMBLucene(cleanArtist)))
+			queries = append(
+				queries, fmt.Sprintf(
+					`releasegroup:"%s" AND artist:"%s"`, escapeMBLucene(cleanAlbum), escapeMBLucene(cleanArtist),
+				),
+			)
 		}
 		if cleanAlbum != "" {
 			queries = append(queries, fmt.Sprintf(`releasegroup:"%s"`, escapeMBLucene(cleanAlbum)))
@@ -195,33 +203,49 @@ func (s *Service) SearchMBReleaseGroups(ctx context.Context, artist, album, keyw
 
 	candidates := make([]MBReleaseGroupCandidate, 0, len(result.ReleaseGroups))
 	for _, rg := range result.ReleaseGroups {
-		candidates = append(candidates, MBReleaseGroupCandidate{
-			MBID:             string(rg.ID),
-			Title:            rg.Title,
-			PrimaryType:      rg.PrimaryType,
-			SecondaryTypes:   rg.SecondaryTypes,
-			FirstReleaseDate: rg.FirstReleaseDate.String(),
-			Artist:           formatArtistCredit(rg.ArtistCredit),
-			Disambiguation:   rg.Disambiguation,
-			Score:            rg.Score,
-		})
+		candidates = append(
+			candidates, MBReleaseGroupCandidate{
+				MBID:             string(rg.ID),
+				Title:            rg.Title,
+				PrimaryType:      rg.PrimaryType,
+				SecondaryTypes:   rg.SecondaryTypes,
+				FirstReleaseDate: rg.FirstReleaseDate.String(),
+				Artist:           formatArtistCredit(rg.ArtistCredit),
+				Disambiguation:   rg.Disambiguation,
+				Score:            rg.Score,
+			},
+		)
 	}
 	return candidates, nil
 }
 
-// ListReleasesByReleaseGroup 按 Release Group MBID 展开其全部发行版并生成结构化对比摘要。
+// ListReleasesByReleaseGroup 按 Release Group MBID 优先读取 core/musicbrainz 统一 7 天缓存展开全部发行版。
 func (s *Service) ListReleasesByReleaseGroup(ctx context.Context, releaseGroupMBID string) ([]MBReleaseSummary, error) {
+	items, _, err := s.ListReleasesByReleaseGroupWithOptions(ctx, releaseGroupMBID, false)
+	return items, err
+}
+
+// ListReleasesByReleaseGroupWithOptions 通过 core/musicbrainz 统一缓存网关展开作品组发行版；
+// forceRefresh=true 时跳过缓存重新向 MusicBrainz 拉取并刷新 TTL。
+func (s *Service) ListReleasesByReleaseGroupWithOptions(
+	ctx context.Context, releaseGroupMBID string, forceRefresh bool,
+) ([]MBReleaseSummary, bool, error) {
 	rgMBID := strings.TrimSpace(releaseGroupMBID)
 	if rgMBID == "" {
-		return nil, errors.New("release_group mbid 不能为空")
+		return nil, false, errors.New("release_group mbid 不能为空")
 	}
-	res, err := musicbrainz.BrowseReleasesByReleaseGroup(ctx, mbtypes.MBID(rgMBID), 50)
+	var fromCache bool
+	lookupCtx := musicbrainz.WithCacheObserver(ctx, &fromCache)
+	if forceRefresh {
+		lookupCtx = musicbrainz.WithForceRefresh(lookupCtx)
+	}
+	res, err := musicbrainz.BrowseReleasesByReleaseGroup(lookupCtx, mbtypes.MBID(rgMBID), 50)
 	if err != nil {
-		return nil, fmt.Errorf("展开 Release Group %s 发行版失败: %w", rgMBID, err)
+		return nil, false, fmt.Errorf("展开 Release Group %s 发行版失败: %w", rgMBID, err)
 	}
 	items := make([]MBReleaseSummary, 0, len(res.Releases))
 	for _, r := range res.Releases {
 		items = append(items, buildMBReleaseSummary(r, rgMBID))
 	}
-	return items, nil
+	return items, fromCache, nil
 }

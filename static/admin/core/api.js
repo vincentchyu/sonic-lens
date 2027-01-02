@@ -1,4 +1,4 @@
-import { showToast } from '../components/toast.js';
+import {showToast} from '../components/toast.js';
 
 export async function apiRequest(url, options = {}) {
     const opts = { ...options };
@@ -17,7 +17,9 @@ export async function apiRequest(url, options = {}) {
         err.status = resp.status;
         err.traceId = traceId;
         err.payload = data;
-        showToast(err.message, 'error');
+        if (!opts.silent) {
+            showToast(err.message, 'error');
+        }
         throw err;
     }
     return data;
@@ -35,8 +37,8 @@ export function buildQuery(params = {}) {
 }
 
 export const api = {
-    get: (url, params) => apiRequest(`${url}${buildQuery(params)}`),
-    post: (url, body) => apiRequest(url, { method: 'POST', body }),
-    put: (url, body) => apiRequest(url, { method: 'PUT', body }),
-    del: (url, params) => apiRequest(`${url}${buildQuery(params)}`, { method: 'DELETE' }),
+    get: (url, params, options) => apiRequest(`${url}${buildQuery(params)}`, options),
+    post: (url, body, options) => apiRequest(url, {...options, method: 'POST', body}),
+    put: (url, body, options) => apiRequest(url, {...options, method: 'PUT', body}),
+    del: (url, params, options) => apiRequest(`${url}${buildQuery(params)}`, {...options, method: 'DELETE'}),
 };

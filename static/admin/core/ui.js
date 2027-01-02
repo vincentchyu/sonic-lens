@@ -32,3 +32,38 @@ export async function withButtonBusy(btn, busyText, fn) {
         }
     }
 }
+
+/**
+ * 复制文本到剪贴板：优先使用 Clipboard API，在局域网 HTTP 等非安全上下文下自动降级为 execCommand('copy')。
+ * @param {string} text
+ * @returns {Promise<boolean>}
+ */
+export async function copyText(text) {
+    const value = String(text ?? '');
+    if (navigator.clipboard && window.isSecureContext) {
+        try {
+            await navigator.clipboard.writeText(value);
+            return true;
+        } catch {
+            // 降级到传统方式
+        }
+    }
+    const ta = document.createElement('textarea');
+    ta.value = value;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '-9999px';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    let ok = false;
+    try {
+        ok = document.execCommand('copy');
+    } catch {
+        ok = false;
+    } finally {
+        ta.remove();
+    }
+    return ok;
+}

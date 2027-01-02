@@ -1653,3 +1653,482 @@ table.data-table td.cell-sub .entity-wrap .entity-ellipsis {
 .drag-track-row.drag-over-bottom td {
     box-shadow: inset 0 -2px 0 0 var(--accent);
 }
+
+/* --- 音眸编辑部排版（对齐客户端 SoniclensBridge InsightPrimaryContentView） --- */
+.insight-editorial {
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+    padding: 4px 2px 12px;
+}
+
+.insight-editorial-provider {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-muted);
+    margin-bottom: -10px;
+}
+
+.insight-editorial-sparkle {
+    color: var(--accent);
+    font-size: 11px;
+    line-height: 1;
+}
+
+.insight-editorial-block {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.insight-editorial-block:not(.is-lead) {
+    padding-top: 20px;
+    border-top: 1px solid var(--border);
+}
+
+.insight-editorial-block-title {
+    margin: 0;
+    font-family: "Songti SC", "STSong", "Noto Serif SC", "Source Han Serif SC", Georgia, serif;
+    font-size: 19px;
+    font-weight: 600;
+    line-height: 1.35;
+    color: var(--text-main);
+    letter-spacing: 0.01em;
+}
+
+.insight-editorial-lead {
+    padding-left: 14px;
+    border-left: 2.5px solid var(--accent);
+}
+
+.insight-editorial-sections {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+}
+
+.insight-editorial-section {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.insight-editorial-section-title {
+    margin: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text-main);
+}
+
+.insight-editorial-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--accent);
+    flex-shrink: 0;
+}
+
+.insight-editorial-body {
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-size: 14px;
+    line-height: 1.75;
+    color: var(--text-main);
+}
+
+.insight-editorial-body + .insight-editorial-body,
+.insight-editorial-rows + .insight-editorial-body,
+.insight-editorial-body + .insight-editorial-rows,
+.insight-editorial-body + .insight-editorial-explain,
+.insight-editorial-explain + .insight-editorial-body,
+.insight-editorial-rows + .insight-editorial-explain,
+.insight-editorial-explain + .insight-editorial-rows {
+    margin-top: 12px;
+}
+
+.insight-editorial-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.insight-editorial-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+    padding: 2px 0;
+}
+
+@media (max-width: 720px) {
+    .insight-editorial-row {
+        grid-template-columns: 1fr;
+        gap: 6px;
+    }
+}
+
+.insight-editorial-original {
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 1.65;
+    color: var(--text-main);
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.insight-editorial-translation {
+    font-size: 14px;
+    line-height: 1.65;
+    color: var(--text-muted);
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.insight-editorial-explain {
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-size: 14px;
+    line-height: 1.72;
+    color: var(--text-main);
+    padding: 10px 12px 10px 14px;
+    background: var(--accent-soft);
+    border-radius: 10px;
+    border-left: 3px solid var(--accent);
+}
+
+/* --- NeoDB 我的记录状态条 & Tab 圆点 --- */
+.neodb-my-record {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 10px 14px;
+    background: var(--bg-surface-2);
+    border: 1px solid var(--border);
+    border-left: 2.5px solid var(--accent);
+    border-radius: 8px;
+}
+
+.neodb-my-record-lines {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+    flex: 1;
+}
+
+.neodb-my-record-item {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--text-main);
+    min-width: 0;
+}
+
+.neodb-my-record-item.is-listened .neodb-status-icon {
+    color: var(--ok);
+    font-weight: 700;
+}
+
+.neodb-my-record-item.is-reviewed .neodb-status-icon {
+    color: var(--accent);
+}
+
+.neodb-my-record-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.neodb-my-record-meta {
+    color: var(--text-muted);
+    font-size: 12px;
+    flex-shrink: 0;
+}
+
+.tab-dot {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    margin-left: 6px;
+    vertical-align: middle;
+}
+
+.entity-title-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 5px;
+    max-width: 100%;
+    min-width: 0;
+}
+
+.entity-title-row > .entity-link {
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.insight-dot {
+    display: inline-block;
+    flex: 0 0 auto;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    margin-left: 5px;
+    vertical-align: top;
+    margin-top: 2px;
+    box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.entity-title-row > .insight-dot {
+    margin-left: 0;
+    margin-top: 3px;
+}
+
+.insight-md-preview {
+    gap: 14px;
+}
+
+.insight-md-h2 {
+    margin-top: 8px;
+    padding-top: 16px;
+    border-top: 1px solid var(--border);
+}
+
+.insight-md-hr {
+    border: none;
+    border-top: 1px solid var(--border);
+    margin: 6px 0;
+}
+
+/* JSON KV Viewer */
+.jv-wrapper {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.jv-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.jv-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.jv-body {
+    min-width: 0;
+}
+
+.jv-list {
+    display: flex;
+    flex-direction: column;
+}
+
+.jv-list.jv-root {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg-input);
+    padding: 4px 0;
+}
+
+.jv-leaf-row {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+    padding: 5px 12px;
+    border-bottom: 1px solid var(--border);
+    min-width: 0;
+}
+
+.jv-leaf-row:last-child,
+.jv-block-row:last-child,
+.jv-branch:last-child {
+    border-bottom: none;
+}
+
+.jv-leaf-row > .jv-key {
+    flex: 0 0 auto;
+    min-width: 110px;
+    max-width: 220px;
+}
+
+.jv-leaf-row > .jv-val {
+    flex: 1 1 0;
+    min-width: 0;
+}
+
+.jv-block-row {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    min-width: 0;
+}
+
+.jv-branch {
+    border-bottom: 1px solid var(--border);
+    min-width: 0;
+}
+
+.jv-children {
+    margin: 0 0 6px 14px;
+    padding-left: 10px;
+    border-left: 1px solid var(--border-strong);
+    min-width: 0;
+}
+
+.jv-children .jv-leaf-row,
+.jv-children .jv-block-row {
+    padding-left: 6px;
+    padding-right: 10px;
+}
+
+.jv-key {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--accent);
+    word-break: break-word;
+    line-height: 1.5;
+}
+
+.jv-val {
+    min-width: 0;
+    font-size: 12.5px;
+    line-height: 1.55;
+    color: var(--text-main);
+    word-break: break-word;
+}
+
+.jv-str {
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.jv-text-block {
+    width: 100%;
+    white-space: pre-wrap;
+    word-break: break-word;
+    background: var(--bg-surface-2);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 10px 12px;
+    font-size: 12.5px;
+    line-height: 1.65;
+    color: var(--text-main);
+    max-height: 460px;
+    overflow: auto;
+}
+
+.jv-num {
+    font-family: var(--mono);
+    color: var(--info);
+}
+
+.jv-bool {
+    font-family: var(--mono);
+    font-weight: 600;
+}
+
+.jv-bool.is-true {
+    color: var(--ok);
+}
+
+.jv-bool.is-false {
+    color: var(--danger);
+}
+
+.jv-null,
+.jv-empty {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--text-dim);
+    font-style: italic;
+}
+
+.jv-details {
+    min-width: 0;
+}
+
+.jv-summary {
+    cursor: pointer;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    user-select: none;
+    padding: 6px 12px;
+}
+
+.jv-children .jv-summary {
+    padding-left: 6px;
+}
+
+.jv-summary:hover {
+    background: var(--bg-hover);
+}
+
+.jv-summary::-webkit-details-marker {
+    display: none;
+}
+
+.jv-summary::before {
+    content: '▸';
+    display: inline-block;
+    width: 12px;
+    flex: 0 0 12px;
+    font-size: 11px;
+    color: var(--text-dim);
+    transition: transform 0.12s ease;
+}
+
+.jv-details[open] > .jv-summary::before {
+    transform: rotate(90deg);
+}
+
+.jv-badge {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--text-muted);
+    background: var(--bg-surface-2);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 0 6px;
+}
+
+.jv-raw-pre {
+    max-height: none;
+    margin: 0;
+}
+
+@media (max-width: 720px) {
+    .jv-leaf-row {
+        flex-direction: column;
+        gap: 2px;
+    }
+
+    .jv-leaf-row > .jv-key {
+        min-width: 0;
+        max-width: none;
+    }
+}

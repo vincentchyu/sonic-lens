@@ -371,17 +371,15 @@ struct AppLayoutView: View {
                 return
             }
             Task { @MainActor in
-                do {
-                    let client = APIClient(baseURL: server.baseURL)
-                    let _: ArtistPublicDetail = try await client.getJSON(
-                        path: APIPath.artistProfileDetail,
-                        queryItems: [URLQueryItem(name: "name", value: artistName)]
-                    )
-                    showNowPlaying = false
-                    navigationCoordinator.push(.artistDetail(artistName: artistName))
-                } catch {
+                guard let detail = await ArtistDetailResolver.fetchExistingDetail(
+                    artistName: artistName,
+                    server: server
+                ) else {
                     ToastManager.shared.show("艺术家「\(artistName)」暂未建档或未加入资源库", style: .info, duration: 3.0)
+                    return
                 }
+                showNowPlaying = false
+                navigationCoordinator.push(.artistDetail(artistName: detail.artistName))
             }
 
         case .albums:
@@ -518,6 +516,10 @@ private struct MacPlaybackOverlayHostView: View {
                     isVisible: showNowPlaying,
                     onClose: {
                         showNowPlaying = false
+                    },
+                    onOpenArtist: { artistName in
+                        showNowPlaying = false
+                        navigationCoordinator.push(.artistDetail(artistName: artistName))
                     },
                     onOpenAlbum: { albumID in
                         showNowPlaying = false

@@ -13,7 +13,7 @@ enum APIPath {
     static let recentPlays = "/api/recent-plays"
 
     static let albums = "/api/albums"
-    static let artistProfiles = "/api/artist-profiles"
+    static let artists = "/api/artists"
     static let artistProfileDetail = "/api/artist-profiles/detail"
     static let track = "/api/track"
     static let tracks = "/api/tracks"

@@ -136,13 +136,15 @@ func TestIsInstrumentalOrEmptyLyrics(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			req := TrackAnalysisRequest{Lyrics: tt.lyrics}
-			got := IsInstrumentalOrEmptyLyrics(req)
-			if got != tt.expected {
-				t.Errorf("IsInstrumentalOrEmptyLyrics() = %v, expected %v", got, tt.expected)
-			}
-		})
+		t.Run(
+			tt.name, func(t *testing.T) {
+				req := TrackAnalysisRequest{Lyrics: tt.lyrics}
+				got := IsInstrumentalOrEmptyLyrics(req)
+				if got != tt.expected {
+					t.Errorf("IsInstrumentalOrEmptyLyrics() = %v, expected %v", got, tt.expected)
+				}
+			},
+		)
 	}
 }
 
@@ -173,7 +175,9 @@ func TestTrackInsightPromptAlbumContextInjection(t *testing.T) {
 	}
 
 	require.NotContains(t, buildTrackInsightSystemPromptWithSchema(baseReq), "【所属专辑客观背景参考】")
-	require.NotContains(t, buildTrackInsightStep3SystemPrompt(baseReq, "translated", "appreciate"), "【所属专辑客观背景参考】")
+	require.NotContains(
+		t, buildTrackInsightStep3SystemPrompt(baseReq, "translated", "appreciate"), "【所属专辑客观背景参考】",
+	)
 
 	withCtxReq := baseReq
 	withCtxReq.AlbumContext = &TrackAlbumContext{
@@ -202,4 +206,103 @@ func TestTrackInsightPromptAlbumContextInjection(t *testing.T) {
 		require.Contains(t, prompt, "摩登天空")
 		require.Contains(t, prompt, "切勿写成整张专辑的综述")
 	}
+}
+
+func TestFilterTrackFeedbackContextForStep(t *testing.T) {
+	t.Parallel()
+
+	distilled := `以下是由历史正负向评价提纯后的修订指令：
+应保留的优点：
+- 保持冷静克制的分析气质
+需规避的问题与禁忌：
+- 严禁混入无关外语词
+分区定向修订：
+- [musical_analysis] 仅写可确证的风格质感
+- [background_info] 统一主唱姓名
+- [literary_analysis] 聚焦宏观结构
+- [summary] 仅作整体判断收束
+- [translation_notes] 从汉语语域落差切入
+- [appreciate_analysis] 避免硬凑精确句数`
+
+	step1Filtered := filterTrackFeedbackContextForStep(distilled, []string{"lyrics_translation", "translation_notes"})
+	require.Contains(t, step1Filtered, "应保留的优点：")
+	require.Contains(t, step1Filtered, "分区定向修订：")
+	require.Contains(t, step1Filtered, "[translation_notes]")
+	require.NotContains(t, step1Filtered, "[musical_analysis]")
+	require.NotContains(t, step1Filtered, "[background_info]")
+	require.NotContains(t, step1Filtered, "[literary_analysis]")
+	require.NotContains(t, step1Filtered, "[summary]")
+	require.NotContains(t, step1Filtered, "[appreciate_analysis]")
+
+	step2Filtered := filterTrackFeedbackContextForStep(distilled, []string{"appreciate_analysis"})
+	require.Contains(t, step2Filtered, "分区定向修订：")
+	require.Contains(t, step2Filtered, "[appreciate_analysis]")
+	require.NotContains(t, step2Filtered, "[musical_analysis]")
+	require.NotContains(t, step2Filtered, "[background_info]")
+	require.NotContains(t, step2Filtered, "[literary_analysis]")
+	require.NotContains(t, step2Filtered, "[summary]")
+	require.NotContains(t, step2Filtered, "[translation_notes]")
+
+	noAppSection := `应保留的优点：
+- 保持冷静克制
+分区定向修订：
+- [musical_analysis] 仅写可确证的风格质感
+- [background_info] 统一主唱姓名`
+	step2NoHeader := filterTrackFeedbackContextForStep(noAppSection, []string{"appreciate_analysis"})
+	require.Contains(t, step2NoHeader, "应保留的优点：")
+	require.NotContains(t, step2NoHeader, "分区定向修订：")
+	require.NotContains(t, step2NoHeader, "[musical_analysis]")
+
+	directComment := "用户之前对历史分析提出过以下反馈：\n[负向反馈] 1：不要混入无关外语词"
+	require.Equal(t, directComment, filterTrackFeedbackContextForStep(directComment, []string{"appreciate_analysis"}))
+}
+
+func TestTrackInsightPromptGuardrails(t *testing.T) {
+	t.Parallel()
+
+	req := TrackAnalysisRequest{
+		Title:           "我爱你",
+		Artist:          "腰",
+		Album:           "相见恨晚",
+		Lyrics:          "作词 : 刘涛\n昔有爱人今已去",
+		LangSource:      "zh",
+		LangTarget:      "zh-CN",
+		FeedbackContext: "应保留的优点：\n- 保持锐利判断\n分区定向修订：\n- [musical_analysis] 仅写可确证信息",
+	}
+
+	step1Sys := buildTrackInsightStep1SystemPrompt(req)
+	step2Sys := buildTrackInsightStep2SystemPrompt(
+		req, "<original>昔有爱人今已去</original>\n<translation></translation>",
+	)
+	step3Sys := buildTrackInsightStep3SystemPrompt(req, "translated", "appreciate")
+	singleSys := buildTrackInsightSystemPromptWithSchema(req)
+
+	require.NotContains(t, step1Sys, "[musical_analysis]")
+	require.Contains(t, step1Sys, "本步仅负责歌词原文整理与双语翻译")
+
+	require.NotContains(t, step2Sys, "[musical_analysis]")
+	require.Contains(t, step2Sys, "严守歌词细读边界")
+	require.Contains(t, step2Sys, "跳过纯制作署名行")
+	require.Contains(t, step2Sys, "禁止凭空精确计数")
+	require.Contains(t, step2Sys, "隔空反驳")
+
+	require.Contains(t, step3Sys, "[musical_analysis]")
+	require.Contains(t, step3Sys, "无音频事实边界")
+	require.Contains(t, step3Sys, "禁止跨节复读")
+	require.Contains(t, step3Sys, "禁止凭空精确计数")
+	require.Contains(t, step3Sys, "隔空反驳")
+	require.NotContains(t, step3Sys, "不少于300字")
+
+	require.Contains(t, singleSys, "无音频事实边界")
+	require.Contains(t, singleSys, "禁止凭空精确计数")
+	require.Contains(t, singleSys, "隔空反驳")
+	require.NotContains(t, singleSys, "不少于300字")
+	require.NotContains(t, singleSys, "表用户的的惆怅")
+	require.NotContains(t, singleSys, "and 解读")
+
+	step3Props := GetTrackInsightStep3Schema()["properties"].(map[string]any)["analysis_by_section"].(map[string]any)["properties"].(map[string]any)
+	require.NotContains(t, step3Props["literary_analysis"].(map[string]any)["description"], "不少于300字")
+
+	singleProps := GetTrackInsightSchema()["properties"].(map[string]any)["analysis_by_section"].(map[string]any)["properties"].(map[string]any)
+	require.NotContains(t, singleProps["literary_analysis"].(map[string]any)["description"], "不少于300字")
 }

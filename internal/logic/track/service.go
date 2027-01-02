@@ -1,6 +1,7 @@
 package track
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/vincentchyu/sonic-lens/common"
 	"github.com/vincentchyu/sonic-lens/core/applemusic"
 	"github.com/vincentchyu/sonic-lens/core/log"
 	"github.com/vincentchyu/sonic-lens/core/scrobbleprovider"
@@ -20,11 +22,19 @@ import (
 )
 
 var (
-	appleMusicSetFavorite                  = applemusic.SetFavorite
-	scrobbleDispatchSetFavorites           = func(ctx context.Context, req scrobbleprovider.TrackPayload, favorited bool) map[scrobbleprovider.ProviderName]scrobbleprovider.FavoriteOpResult { return scrobbleprovider.DefaultDispatcher().SetFavorites(ctx, req, favorited) }
-	scrobbleDispatchHasFavoriteTarget      = func(name scrobbleprovider.ProviderName) bool { return scrobbleprovider.DefaultDispatcher().HasFavoriteTarget(name) }
-	scrobbleDispatchSetFavoriteToProvider  = func(ctx context.Context, name scrobbleprovider.ProviderName, req scrobbleprovider.TrackPayload, favorited bool) scrobbleprovider.FavoriteOpResult { return scrobbleprovider.DefaultDispatcher().SetFavoriteToProvider(ctx, name, req, favorited) }
-	lastfmExtendedAPIAvailable             = func() bool { return scrobbleprovider.DefaultDispatcher().HasFavoriteTarget(scrobbleprovider.ProviderListenBrainz) || scrobbleprovider.DefaultDispatcher().HasFavoriteTarget(scrobbleprovider.ProviderLastFM) }
+	appleMusicSetFavorite        = applemusic.SetFavorite
+	scrobbleDispatchSetFavorites = func(ctx context.Context, req scrobbleprovider.TrackPayload, favorited bool) map[scrobbleprovider.ProviderName]scrobbleprovider.FavoriteOpResult {
+		return scrobbleprovider.DefaultDispatcher().SetFavorites(ctx, req, favorited)
+	}
+	scrobbleDispatchHasFavoriteTarget = func(name scrobbleprovider.ProviderName) bool {
+		return scrobbleprovider.DefaultDispatcher().HasFavoriteTarget(name)
+	}
+	scrobbleDispatchSetFavoriteToProvider = func(ctx context.Context, name scrobbleprovider.ProviderName, req scrobbleprovider.TrackPayload, favorited bool) scrobbleprovider.FavoriteOpResult {
+		return scrobbleprovider.DefaultDispatcher().SetFavoriteToProvider(ctx, name, req, favorited)
+	}
+	lastfmExtendedAPIAvailable = func() bool {
+		return scrobbleprovider.DefaultDispatcher().HasFavoriteTarget(scrobbleprovider.ProviderListenBrainz) || scrobbleprovider.DefaultDispatcher().HasFavoriteTarget(scrobbleprovider.ProviderLastFM)
+	}
 	modelGetTrackByIdentity                = model.GetTrackByIdentity
 	modelGetTrackByID                      = model.GetTrackByID
 	modelGetTrackByIdentityWithSubtitle    = model.GetTrackByIdentityWithSubtitle
@@ -54,6 +64,8 @@ var (
 type TrackService interface {
 	GetTrackPlayCounts(ctx context.Context, limit, offset int, keyword string) ([]*model.Track, error)
 	GetTrack(ctx context.Context, artist, album, track string) (*model.Track, error)
+	GetTrackByID(ctx context.Context, trackID int64) (*model.Track, error)
+	GetAlbumByID(ctx context.Context, albumID int64) (*model.Album, error)
 	GetTrackByIdentity(
 		ctx context.Context, artist, album, track string, trackNumber, discNumber int8,
 	) (*model.Track, error)
@@ -201,6 +213,14 @@ func (s *TrackServiceImpl) GetTrack(ctx context.Context, artist, album, track st
 	*model.Track, error,
 ) {
 	return model.GetTrack(ctx, artist, album, track)
+}
+
+func (s *TrackServiceImpl) GetTrackByID(ctx context.Context, trackID int64) (*model.Track, error) {
+	return modelGetTrackByID(ctx, trackID)
+}
+
+func (s *TrackServiceImpl) GetAlbumByID(ctx context.Context, albumID int64) (*model.Album, error) {
+	return model.GetAlbum(ctx, albumID)
 }
 
 func (s *TrackServiceImpl) GetTrackByIdentity(
@@ -588,6 +608,10 @@ func (s *TrackServiceImpl) GetLastFmFavoriteByIdentity(
 func (s *TrackServiceImpl) SetTrackFavorite(
 	ctx context.Context, artist, album, track, source string, isFavorite bool, metadata model.TrackMetadata,
 ) (TrackFavoriteProjection, error) {
+	ownerArtist := cmp.Or(strings.TrimSpace(metadata.AlbumArtist), strings.TrimSpace(artist))
+	if res, ok := common.ResolveAlbumAlias(ownerArtist, album); ok && strings.TrimSpace(res.CanonicalTitle) != "" {
+		album = strings.TrimSpace(res.CanonicalTitle)
+	}
 	log.Info(
 		ctx,
 		"开始设置曲目喜欢状态",

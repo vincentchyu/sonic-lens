@@ -2,9 +2,11 @@ import {api} from '../core/api.js';
 import {navigate} from '../core/router.js';
 import {artistLinkHTML} from '../core/artist_nav.js';
 import {esc, fmtDuration, fmtTime} from '../core/format.js';
+import {downloadInsightMarkdown} from '../core/insight_editorial.js';
+import {openNeoDBReviewDrawer} from '../components/neodb_review_drawer.js';
 import {openEditDrawer} from '../components/edit_drawer.js';
 import {openInsightLauncher} from '../components/insight_launcher.js';
-import {openInsightViewer} from '../components/insight_viewer.js';
+import {openInsightViewer, renderInsightVersionHeader} from '../components/insight_viewer.js';
 import {openMergeModal} from '../components/merge_modal.js';
 import {confirmAction} from '../components/confirm_modal.js';
 import {openUnlinkModal} from '../components/unlink_modal.js';
@@ -324,19 +326,23 @@ export async function renderTrackDetail(root, ctx) {
         const t = state.track;
         const res = await api.get('/api/track-insight', { artist: t.artist, album: t.album, track: t.track, trackNumber: t.track_number, discNumber: t.disc_number });
         const insights = res.insights || [];
+        const recommendedId = res.recommended_insight_id || 0;
         body.innerHTML = `
             <section class="panel">
                 <div class="panel-header">
                     <h3 class="panel-title">曲目音眸版本 (${insights.length})</h3>
+                    <span style="font-size:12px;color:var(--text-dim);margin-right:auto;margin-left:10px;">按反馈评分降序，同分最新优先</span>
                     <button class="btn btn-primary btn-sm" id="tdNewInsBtn">+ 发起新音眸任务</button>
                 </div>
                 ${insights.length === 0 ? '<div class="empty-state">暂无曲目音眸解析</div>' : insights.map((ins) => `
                     <div class="cand-card" data-ins-id="${ins.id}">
-                        <div class="cand-title">#${ins.id} · ${esc(ins.llm_provider || 'AI')} ${ins.is_disabled ? '<span class="chip danger">禁用</span>' : '<span class="chip ok">启用</span>'}</div>
+                        ${renderInsightVersionHeader(ins, recommendedId)}
                         <div style="font-size:12.5px;color:var(--text-muted);">${esc((ins.analysis_summary || '').slice(0, 180))}...</div>
                         <div class="cell-actions">
                             <button class="btn btn-sm btn-primary" data-ins-act="view">阅读与审核</button>
                             <button class="btn btn-sm" data-ins-act="edit">在线修订</button>
+                            <button class="btn btn-sm" data-ins-act="export-md">导出 Markdown</button>
+                            <button class="btn btn-sm" data-ins-act="publish-neodb">发布到 NeoDB</button>
                             <button class="btn btn-sm" data-ins-act="toggle">切换启停</button>
                             <button class="btn btn-sm btn-danger" data-ins-act="delete">删除</button>
                         </div>
@@ -374,6 +380,14 @@ export async function renderTrackDetail(root, ctx) {
                     ],
                     onSave: async (p) => { await api.put(`/api/admin/insights/${id}?analysis_target_type=track`, p); showToast('已更新', 'ok'); renderInsightTab(body); },
                 });
+            } else if (act === 'export-md') {
+                const full = await api.get(`/api/insights/${id}`, {analysis_target_type: 'track'});
+                const filename = downloadInsightMarkdown(full, 'track');
+                showToast(`已导出 ${filename}`, 'ok');
+            } else if (act === 'publish-neodb') {
+                const full = await api.get(`/api/insights/${id}`, {analysis_target_type: 'track'});
+                const resolvedAlbumId = Number(full?.album_id || state.albums?.[0]?.id || 0);
+                openNeoDBReviewDrawer({albumId: resolvedAlbumId, insightData: full, targetType: 'track'});
             } else if (act === 'toggle') {
                 await api.post(`/api/insights/${id}/toggle-status?analysis_target_type=track`);
                 renderInsightTab(body);

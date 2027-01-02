@@ -1,9 +1,9 @@
-import { api } from '../core/api.js';
-import { esc, fmtTime, prettyJSON, llmLogStatusMeta, filterChip } from '../core/format.js';
-import { renderDataTable } from '../components/data_table.js';
-import { openJSONDrawer } from '../components/edit_drawer.js';
-import { confirmAction } from '../components/confirm_modal.js';
-import { showToast } from '../components/toast.js';
+import {api} from '../core/api.js';
+import {esc, filterChip, fmtTime, llmLogStatusMeta} from '../core/format.js';
+import {renderDataTable} from '../components/data_table.js';
+import {openJSONDrawer} from '../components/edit_drawer.js';
+import {confirmAction} from '../components/confirm_modal.js';
+import {showToast} from '../components/toast.js';
 
 export async function renderLLMLogs(root, ctx) {
     const state = {
@@ -58,8 +58,8 @@ export async function renderLLMLogs(root, ctx) {
                         data: {
                             id: full.id, job_id: full.job_id, status: full.status, duration_ms: full.duration_ms,
                             error_msg: full.error_msg,
-                            request: (() => { try { return JSON.parse(full.request_json); } catch { return full.request_json; } })(),
-                            response: (() => { try { return JSON.parse(full.response_json); } catch { return prettyJSON(full.response_json); } })(),
+                            request: full.request_json,
+                            response: full.response_json,
                         },
                     });
                 }
